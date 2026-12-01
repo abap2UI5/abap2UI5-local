@@ -1,0 +1,106 @@
+Third-party work in abap2UI5-local.
+
+abap2UI5-local is licensed under the MIT License (see LICENSE). It is
+abap2UI5 folded into the local classes of one global class: input/ on main
+holds the framework's sources, and the generated branches (standard, 702,
+cloud) hold them merged into the include
+src/z2ui5_cl_abap2ui5_local.clas.locals_imp.abap. Where the work of others
+is in those sources - copied into the framework and renamed, because ABAP
+has no dependency management - the notice and the licence of that work are
+given here, as the MIT License asks of every copy.
+
+This file is on main and in every generated branch.
+
+============================================================================
+ajson  -  MIT
+https://github.com/sbcgua/ajson
+============================================================================
+
+The classes of input/00/01 (z2ui5_cl_ui5_ajs*, z2ui5_if_ui5_ajs*,
+z2ui5_cx_ui5_ajs_error) are ajson, as abap2UI5 carries it; in a generated
+branch they are local classes of the include.
+
+MIT License
+
+Copyright (c) 2020 Alexander Tsybulsky
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+============================================================================
+S-RTTI  -  MIT
+https://github.com/sandraros/S-RTTI
+============================================================================
+
+The classes of input/00/02 (z2ui5_cl_ui5_srt_*, z2ui5_cx_ui5_srt*) are
+S-RTTI, as abap2UI5 carries it; in a generated branch they are local
+classes of the include.
+
+MIT License
+
+Copyright (c) 2019 sandraros
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+============================================================================
+abap-util technical-api (abap-toolkit)  -  MIT
+https://github.com/abap-util/technical-api
+============================================================================
+
+z2ui5_cl_ui5_util_context, z2ui5_cl_ui5_util_http and the exception class
+next to them in input/00/03 are copies of the utility classes of abap-util,
+as abap2UI5 carries them; in a generated branch they are local classes of
+the include.
+
+MIT License
+
+Copyright (c) 2024 oblomov-dev
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
