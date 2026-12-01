@@ -44,6 +44,10 @@ https://<service-binding-url>?app_start=<your_app_class>
 
 This branch is **generated** — the [generate_cloud](https://github.com/abap2UI5/abap2UI5-local/actions/workflows/generate_cloud.yaml) workflow merges the upstream sources with [abapmerge](https://github.com/larshp/abapmerge), lints them with [abaplint](https://abaplint.org) and force-pushes the result as a single commit on top of `main`. Do not open pull requests against it: changes belong in [`main`](https://github.com/abap2UI5/abap2UI5-local) (tooling) or in [abap2UI5](https://github.com/abap2UI5/abap2UI5) (framework).
 
+#### License
+
+MIT - see [LICENSE](LICENSE). The include still holds the work of others that abap2UI5 carries ([ajson](https://github.com/sbcgua/ajson), [S-RTTI](https://github.com/sandraros/S-RTTI), [abap-util](https://github.com/abap-util/technical-api)); their notices and licences are in [LICENSES-THIRD-PARTY.txt](LICENSES-THIRD-PARTY.txt).
+
 #### Issues
 
 For bug reports or feature requests, please open an issue in the [abap2UI5 repository](https://github.com/abap2UI5/abap2UI5/issues).

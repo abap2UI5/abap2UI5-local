@@ -81,6 +81,9 @@ jobs:
           # never pushed to by hand (AGENTS.md)
           rm -f work/src/z2ui5_t_98.tabl.xml
           sed 's/{{VERSION}}/${{ steps.version.outputs.version }}/g' 'main/.github/readme/${{ inputs.branch }}.md' > work/README.md
+          # the merged include still is ajson, S-RTTI and the abap-util classes:
+          # their notices go along with it
+          cp main/LICENSES-THIRD-PARTY.txt work/
           cd work
           npm ci
 

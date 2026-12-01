@@ -81,8 +81,8 @@ branch's base branch: `standard` for `standard` and `702`, `cloud` for
 `cloud`. It then does the following, in order:
 
 1. Builds the locals include with `build_locals_imp.py`.
-2. Writes the include and the rendered README template over the base
-   branch's tree.
+2. Writes the include, the rendered README template and
+   `LICENSES-THIRD-PARTY.txt` over the base branch's tree.
 3. For `702`, runs `npm run downport` from the base branch's `package.json`
    and strips trailing blanks.
 4. Lints with the branch's config: `.github/abaplint/abap_standard.jsonc`
@@ -90,10 +90,12 @@ branch's base branch: `standard` for `standard` and `702`, `cloud` for
 5. Pushes the tree as one commit whose parent is `main`'s head, or nothing
    when tree and parent are unchanged.
 
-So only the include and `README.md` come from `main`, and the rest of a
-branch's files (`.abapgit.xml`, the handler class, the tables, the ICF node
-or HTTP service, `package.json`, the branch's own lint workflows) is
-whatever its base branch carries. To change a branch README, edit
+So only the include, `README.md` and `LICENSES-THIRD-PARTY.txt` (the notices
+of ajson, S-RTTI and the abap-util classes, which the include still holds)
+come from `main`, and the rest of a branch's files (`.abapgit.xml`,
+`LICENSE`, the handler class, the tables, the ICF node or HTTP service,
+`package.json`, the branch's own lint workflows) is whatever its base branch
+carries. To change a branch README, edit
 `.github/readme/<branch>.md` on `main`.
 
 `build_locals_imp.py` does more than merge. Keep these behaviours, each of

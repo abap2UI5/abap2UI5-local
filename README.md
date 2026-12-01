@@ -84,6 +84,7 @@ python3 .github/scripts/build_locals_imp.py input /tmp/locals_imp.abap
 
 * Merged files created with [abapmerge](https://github.com/larshp/abapmerge) (fetched from npm by `build_locals_imp.py`)
 * `702` branch created with [abaplint](https://abaplint.org)
+* The sources hold the work of others that abap2UI5 carries - [ajson](https://github.com/sbcgua/ajson), [S-RTTI](https://github.com/sandraros/S-RTTI) and the utility classes of [abap-util](https://github.com/abap-util/technical-api); their notices and licences are in [LICENSES-THIRD-PARTY.txt](LICENSES-THIRD-PARTY.txt), on `main` and in every generated branch
 
 #### Compatibility
 
