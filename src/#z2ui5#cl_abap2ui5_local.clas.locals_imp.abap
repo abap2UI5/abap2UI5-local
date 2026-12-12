@@ -1666,7 +1666,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " names the custom controls bundle by its own digest - fixed
     " at generation time. Part of the ETag of
     " the page and of the bundle (z2ui5_cl_ui5_http_get=>_get_etag)
-    CONSTANTS build_hash TYPE string VALUE '017a04e65ae2fafa'.
+    CONSTANTS build_hash TYPE string VALUE '68cfa0e195274827'.
 
     " the digest of the script get( ) returns as a CSP hash source, without
     " the quotes around it:
@@ -1679,7 +1679,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " a digest of the devtools bundle get_devtools( ) returns - the files
     " of the developer tools the frontend bundle does not carry. The ETag of
     " that bundle carries it (z2ui5_cl_ui5_http_get=>_http_get_devtools)
-    CONSTANTS devtools_hash TYPE string VALUE 'cbe2bb3298414700'.
+    CONSTANTS devtools_hash TYPE string VALUE '45ffd563135d31a6'.
 
     " a digest of the custom controls bundle get_cc( ) returns. The
     " frontend bundle carries it too (the ccBundle of its z2ui5/embed
@@ -2772,7 +2772,7 @@ INTERFACE z2ui5_if_client.
   "!                  slot keys are those of cs_view, and an empty one searches
   "!                  every open slot. The getter takes no arguments on
   "!                  purpose - to CALL a control use cs_event-control_by_id,
-  "!                  which has a whitelist in front of it. Every miss (slot
+  "!                  which has a denylist in front of it. Every miss (slot
   "!                  closed, id unknown, no such method, a getter that raises)
   "!                  is logged and sent as the empty string: an argument
   "!                  expression is evaluated while UI5 dispatches the handler,
@@ -4120,7 +4120,7 @@ CLASS z2ui5_cl_ui5_app_start DEFINITION.
     METHODS reset_button_state.
 
     " home page - one method per section. These are public because they were
-    " shipped that way; new sections go into the private section below. This
+    " shipped that way; new sections go into the protected section below. This
     " class is NOT part of the guarded API (it lives in src/01/04, outside
     " the src/02 snapshot) - but it is a shipped demo app downstream apps
     " copy from, so its public surface is kept small as a courtesy.
@@ -4185,13 +4185,13 @@ CLASS z2ui5_cl_ui5_app_start DEFINITION.
         tooltip TYPE string
         press   TYPE string.
 
-    " Building blocks of the SimpleForm rows above. Private on purpose: not
+    " Building blocks of the SimpleForm rows above. Protected on purpose: not
     " because a contract guards them (the class sits in src/01/04, outside
     " the API snapshot), but because this is the demo app developers copy
     " from - a page internal published here gets imitated downstream.
 
     " the events of this class that no app has ever been given a name for.
-    " They stay private on purpose: cs_event above is what downstream code
+    " They stay protected on purpose: cs_event above is what downstream code
     " and bookmarks already name (kept stable as a courtesy, not by the API
     " gate), and what a start page does with its own popup is neither
     CONSTANTS c_event_system TYPE string VALUE `OPEN_SYSTEM`.
@@ -4335,8 +4335,8 @@ CLASS z2ui5_cl_ui5_client DEFINITION.
     " an attribute TYPE REF TO data. A reference is bound as what it points
     " to, because REF #( val ) of it would hand the model the reference
     " variable, which it refuses (NO DATA REFERENCES FOR BINDING ALLOWED).
-    " One place for the four callers, so the whole family takes both forms
-    " alike. Unwraps ONE level: a reference to a reference is what the
+    " One place for val and tab of _bind( ) - _bind_path( ) delegates to it -
+    " so the whole family takes both forms alike. Unwraps ONE level: a reference to a reference is what the
     " model refuses next, as before
     METHODS val_as_data_ref
       IMPORTING
@@ -4439,8 +4439,8 @@ CLASS z2ui5_cl_ui5_frontend DEFINITION CREATE PUBLIC.
     DATA mo_srv_event TYPE REF TO z2ui5_cl_ui5_srv_event.
 
     "! Build one framework action as its JSON array: [ t_arg..., opt? ].
-    "! The first argument is the whitelisted global target (VIEW_SLOTS,
-    "! MESSAGE_TOAST, ROUTER, ...), which the frontend dispatches directly -
+    "! The first argument is the whitelisted global target (MESSAGE_TOAST,
+    "! MESSAGE_BOX - cs_global_target), which the frontend dispatches directly -
     "! the CONTROL_GLOBAL prefix of the eF( ) form is a dispatch constant,
     "! not information, so it does not travel. The options ride as the last
     "! argument and only when one was set at all - an absent object lets the
@@ -4535,7 +4535,7 @@ CLASS z2ui5_cl_ui5_serializer DEFINITION CREATE PUBLIC.
         VALUE(result) TYPE string.
 
     "! The model over a container, built from its public attributes rather
-    "! than through z2ui5_cl_ui5_app_cont=>create_model( ), which is private.
+    "! than through z2ui5_cl_ui5_app_cont->create_model( ), which is protected.
     "! Same two arguments; no friendship needed for them.
     METHODS model_for
       IMPORTING
@@ -5760,7 +5760,7 @@ INTERFACE z2ui5_if_ui5_types.
       o_app_call      TYPE REF TO z2ui5_if_app,
       o_app_leave     TYPE REF TO z2ui5_if_app,
       next_event      TYPE string,
-      " the two action queues of this roundtrip, as the response ships them
+      " the action queue of this roundtrip, as the response ships it
       s_action        TYPE ty_s_action,
       r_data          TYPE REF TO data,
       " BACKEND-ONLY, never serialized: the view-lifecycle calls of this
@@ -6469,7 +6469,7 @@ CLASS z2ui5_cl_ui5_http_get DEFINITION CREATE PROTECTED.
     CLASS-DATA sv_get_etag       TYPE string.
     " ...and the key sv_get_etag was computed FOR. It cannot be read off
     " sv_get_cache_key: that one describes the cached BODY and is written
-    " at the very end of _http_get( ), which a 304 never reaches - so after
+    " at the very end of _http_get_page( ), which a 304 never reaches - so after
     " one 304 for config A the body cache still says B while sv_get_etag
     " says A, and the next GET of B would match the BODY key, reuse A's tag
     " and ship `ETag: <A>` with body B. A browser that stored B under A's
@@ -6864,8 +6864,8 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
     " The exit's own security headers, guarded like the config read in
     " _error_response. set_response runs AFTER the outer TRY of main( ), on
     " the error path too, and config_http_get( ) latches its cache only once
-    " the exit returned: a GET whose set_config_http_get raised inside
-    " _http_get (a 500 by now) asked the exit a second time here, it raised
+    " the exit returned: a GET whose set_config_http_get raised while the
+    " page was built (a 500 by now) asked the exit a second time here, it raised
     " again, and the ICF stack dumped with no body and no status; on a POST
     " the GET exit ran here for the first time, unguarded. A raising exit now
     " costs its headers, not the response.
@@ -6909,7 +6909,7 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
       RETURNING
         VALUE(result) TYPE string.
 
-    " The whole 500 response for an exception that reached one of the two
+    " The whole 500 response for an exception that reached one of the three
     " top-level catches - main( ), _main( ) and _dispatch( ) share it. Everything it does is
     " guarded, because it RUNS INSIDE A CATCH BLOCK and a raise there is not
     " caught by its own TRY: it would replace the error report with an
@@ -7387,7 +7387,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
         z2ui5_cx_ui5_ajs_error.
 
     "! every token's quoted text in the stringified tree replaced by its
-    "! JSON - by offset, see json_fast_set
+    "! JSON - by offset, see json_fast_token
     CLASS-METHODS json_fast_splice
       IMPORTING
         is_fast TYPE ty_s_fast_state
@@ -7483,10 +7483,10 @@ CLASS z2ui5_cl_ui5_srv_model DEFINITION CREATE PUBLIC.
     "! The table cells this parse could not apply - one entry per delta cell
     "! whose value would not convert (delta_apply_field's CATCH), whose column
     "! takes no value of that shape at all (delta_check_refused), or whose row
-    "! sits in a table the delta cannot address (delta_skip_nodes: a sorted or
-    "! hashed table) or past the table's end (delta_skip_row). The instance
-    "! is created per roundtrip
-    "! (z2ui5_cl_ui5_app_cont=>create_model), so the list covers exactly one
+    "! sits in a table that cannot take the delta (delta_skip_nodes: no table
+    "! at all, or a keyed table whose key the edit makes a duplicate) or past
+    "! the table's end (delta_skip_row). The instance is created per roundtrip
+    "! (z2ui5_cl_ui5_app_cont->create_model), so the list covers exactly one
     "! model parse; the caller hands it to the app as client->get( )-t_model_skipped.
     DATA mt_skipped TYPE z2ui5_if_client=>ty_t_model_skip.
 
@@ -7736,11 +7736,6 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
     DATA mo_model TYPE REF TO z2ui5_cl_ui5_srv_model.
     " the owning model's attribute table - the same reference, never reassigned there
     DATA mt_attri TYPE REF TO z2ui5_if_ui5_types=>ty_t_attri.
-    "! iv_row_parent carries the 1-based row index of the IMMEDIATE parent
-    "! into a nested-table recursion, so a skipped inner cell can name the
-    "! record that owns it (ty_s_model_skip-row_parent); 0 at the top level.
-    "! iv_base is the __delta node inside io_delta - the rows are its
-    "! members, addressed by their full path. No sub-tree is sliced off
     "! the row delta of a SORTED or HASHED table: applied to a standard copy
     "! in the table's own order (the order the model wrote the array in) and
     "! written back as a whole - a key the edit makes a duplicate is refused
@@ -7755,6 +7750,11 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
+    "! iv_row_parent carries the 1-based row index of the IMMEDIATE parent
+    "! into a nested-table recursion, so a skipped inner cell can name the
+    "! record that owns it (ty_s_model_skip-row_parent); 0 at the top level.
+    "! iv_base is the __delta node inside io_delta - the rows are its
+    "! members, addressed by their full path. No sub-tree is sliced off.
     METHODS delta_apply_nodes
       IMPORTING
         io_delta      TYPE REF TO z2ui5_if_ui5_ajs
@@ -7969,8 +7969,8 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         z2ui5_cx_ui5_ajs_error.
 
     "! Every cell of a delta the table shape refuses lands in mt_skipped -
-    "! the counterpart of delta_apply_nodes for a table that cannot be
-    "! addressed by index (see delta_apply_to_table)
+    "! the counterpart of delta_apply_nodes for a __delta on what is no table
+    "! and for a keyed table left with a duplicate key (see delta_apply_keyed)
     METHODS delta_skip_nodes
       IMPORTING
         io_delta      TYPE REF TO z2ui5_if_ui5_ajs
@@ -8393,7 +8393,8 @@ CLASS z2ui5_cl_ui5_app_cont DEFINITION.
         VALUE(result) TYPE REF TO z2ui5_cl_ui5_srv_model.
 
     " the draft's document, read and parsed into a new container - the
-    " half of a load that db_load and db_load_by_app share
+    " first half of db_load_by_app (db_load does the same two steps inline:
+    " it keeps the document and its timestamp for the buffer)
     CLASS-METHODS draft_parse
       IMPORTING
         iv_id         TYPE clike
@@ -8869,10 +8870,6 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE abap_bool.
 
-    " Is anything the VIEW reads stored under this attribute - the attribute
-    " itself, or one of its dissolved descendants at ANY depth (the bound row
-    " below a struct alias sits two levels down)? Decides how loud a failed
-    " restore is (main_attri_db_load_resolve).
     " a READ-ONLY reference attribute is write-protected from here: the
     " CLEAR of the detach (and the reattach after the save) would end the
     " request with a runtime error no CATCH stops. Asked before anything is
@@ -8881,6 +8878,10 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
       IMPORTING
         it_dref TYPE z2ui5_cl_ui5_srv_model=>ty_t_ref_idx.
 
+    " Is anything the VIEW reads stored under this attribute - the attribute
+    " itself, or one of its dissolved descendants at ANY depth (the bound row
+    " below a struct alias sits two levels down)? Decides how loud a failed
+    " restore is (main_attri_db_load_resolve).
     METHODS check_attri_bound
       IMPORTING
         iv_name       TYPE string
@@ -9241,7 +9242,8 @@ ENDCLASS.
 "! snapshot that tells whether anything bound changed (main_snapshot).
 "! Holds the fast path for flat tables (attri_json_fast, json_fast_splice)
 "! and the namespaced road (json_ns_*). Part of z2ui5_cl_ui5_srv_model,
-"! which creates it and owns the attribute table it reads.
+"! which owns the attribute table it reads; the caller creates the part
+"! it needs.
 "! What a message box shows. Everything message_box_display( ) decides
 "! about its `text` is decided here: whether the value is a message (a
 "! BAPIRET2 table, a RAP response, a log, an exception), which box type and
@@ -9256,14 +9258,16 @@ ENDCLASS.
 "! written before the app is serialized (main_attri_db_save_srtti), the
 "! rows the draft stores (main_attri_db_rows), and the restore of those
 "! references after a load (main_attri_db_load). Part of
-"! z2ui5_cl_ui5_srv_model, which creates it and owns the attribute table.
+"! z2ui5_cl_ui5_srv_model, which owns the attribute table; the caller
+"! creates the part it needs.
 "! The model IN: the MODEL of a request written back into the bound
 "! attributes of the app (main_json_to_attri) - whole values and the row
 "! and cell deltas of tables (delta_*). What could not be applied is
 "! recorded on the owning model's mt_skipped. Part of
-"! z2ui5_cl_ui5_srv_model, which creates it and owns the attribute table.
+"! z2ui5_cl_ui5_srv_model, which owns the attribute table; the caller
+"! creates the part it needs.
 " The framework's own STATELESS ajson helpers - the upper-case field
-" mapping this class implements, and two static predicates on JSON text.
+" mapping this class implements, and two static helpers on JSON text.
 " The mapping carries no state, so ONE instance serves the whole roll area
 " instead of an object per serialization: response_abap_to_json built one
 " on every single response, main_json_stringify one per model.
@@ -10090,7 +10094,7 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Log.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Console","z2ui5/devtools/Recorder"],(Lib,Console,Recorder)=>{"use strict";const LEVEL_LABEL={error:"ERROR",war` &&
-             `n:"WARN ",info:"INFO ",log:"LOG  ",debug:"DEBUG"};const SOURCE_WIDTH=10;const CONTINUATION_INDENT=" ".repeat(23+SOURCE_WIDTH);function frameworkEntryText(entry){if(entry.error===undefined)return entry` &&
+             `n:"WARN ",info:"INFO ",log:"LOG  ",debug:"DEBUG"};const SOURCE_WIDTH=16;const CONTINUATION_INDENT=" ".repeat(23+SOURCE_WIDTH);function frameworkEntryText(entry){if(entry.error===undefined)return entry` &&
              `.message;let detail;if(entry.error&&typeof entry.error==="object"){detail=entry.error.stack||entry.error.message}if(!detail){try{detail=String(entry.error)}catch{detail="(error could not be rendered)"` &&
              `}}return``${entry.message}\n${detail}``}function messageLevel(message){const method=String(message.method||"").toLowerCase();if(method==="error"||method==="alert")return"error";if(method==="warning")r` &&
              `eturn"warn";return"info"}function messageSource(message){return message.target==="MESSAGE_BOX"?``box.${message.method||"show"}``:"toast"}function collectLog(ctx){const out=[];for(const entry of Lib.er` &&
@@ -11384,44 +11388,44 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `nController,id:ViewSlots.ownId(ctx,localId),preprocessors:templatePreprocessors(xml,oViewModel)}));const discardBuild=()=>{oView.destroy();ctx.state.odataClients.delete(oModel);oModel.destroy();if(swi` &&
              `tchPath)oViewModel.destroy()};if(!Lib.isAlive(ctx.state.oApp)||ViewSlots.getController(ctx,"MAIN")!==oMainController){discardBuild();return undefined}ViewSlots.setView(ctx,"MAIN",oView,xml);if(switchP` &&
              `ath)oView.setModel(oViewModel,"http");return place(ctx,oView)}function swapAlone(ctx,oView,oOld,aOldClients){const oApp=ctx.state.oApp;oApp.removeAllPages();oApp.insertPage(oView);if(oOld)leaveOnceRen` &&
-             `dered(ctx,oView,oOld,aOldClients);return true}const SWAP_TIMEOUT=3e3;function leaveOnceRendered(ctx,oView,oOld,aOldClients){const state=ctx.state;let timer=null;const finish=()=>{if(state.mainLeaving!` &&
-             `==finish)return;state.mainLeaving=null;clearTimeout(timer);leavePage(ctx,oOld,aOldClients)};state.mainLeaving=finish;freezePage(oOld);timer=setTimeout(finish,SWAP_TIMEOUT);Lib.whenRendered(oView,oView` &&
-             `,finish)}const TRANSITION_OPTIONS=["transition","transitionBack","navBack","appInstance"];const TRANSITION_TIMEOUT=3e3;function isSameOwner(ctx,options){const state=ctx.state;const instance=options.ap` &&
-             `pInstance||"";if(instance&&state.mainInstance){return instance===state.mainInstance}const pageApp=ViewSlots.getViewApp(ctx,"MAIN");return Boolean(pageApp)&&pageApp===state.oResponse?.APP}function tran` &&
-             `sitionPlan(ctx,options){const state=ctx.state;const oCurrent=ViewSlots.getView(ctx,"MAIN");if(!oCurrent?.getDomRef?.()||!state.oApp?.getDomRef?.())return null;const explicitBack=options.transitionBack` &&
-             `===true;const recognizedBack=options.navBack===true||state.navFromHash&&state.navDirection==="back";if(explicitBack||recognizedBack){if(!state.mainArrival)return null;if(!explicitBack&&isSameOwner(ctx` &&
-             `,options))return null;return{back:true,name:state.mainArrival}}if(!options.transition)return null;return{back:false,name:String(options.transition)}}function rememberPlainArrival(ctx,options,bSameOwne` &&
-             `r){const state=ctx.state;if(!bSameOwner||options.transition){state.mainArrival=String(options.transition||"")}state.mainInstance=options.appInstance||(bSameOwner?state.mainInstance:"")}function freeze` &&
-             `Page(oPage){const dom=oPage?.getDomRef?.();if(dom?.style)dom.style.pointerEvents="none"}function leavePage(ctx,oOld,aOldClients){const oApp=ctx.state.oApp;try{if(Lib.isAlive(oApp)&&Lib.isAlive(oOld))o` &&
-             `App.removePage(oOld)}catch(e){Lib.logError("Slots: removing the page that left failed",e)}try{if(Lib.isAlive(oOld))oOld.destroy()}catch(e){Lib.logError("Slots: destroying the page that left failed",e)` &&
-             `}for(const oClient of aOldClients){try{oClient.destroy()}catch(e){Lib.logError("displayMain: destroying an OData client failed",e)}}}function navigatePage(ctx,oOld,oView,plan,mOptions,aOldClients){con` &&
-             `st state=ctx.state;const oApp=state.oApp;let settle;let timer=null;const change=new Promise(resolve=>{settle=resolve});const onAfterNavigate=oEvent=>{if(oEvent.getParameter("toId")===oView.getId())fin` &&
-             `ish()};const finish=()=>{if(!settle)return;const fnSettle=settle;settle=null;clearTimeout(timer);if(Lib.isAlive(oApp))oApp.detachAfterNavigate(onAfterNavigate);leavePage(ctx,oOld,aOldClients);if(state` &&
-             `.mainTransition===change)state.mainTransition=null;fnSettle()};state.mainTransition=change;oApp.attachAfterNavigate(onAfterNavigate);timer=setTimeout(finish,TRANSITION_TIMEOUT);state.mainArrival=plan.` &&
-             `back?String(mOptions.transition||""):plan.name;state.mainInstance=mOptions.appInstance||"";oApp.addPage(oView);try{if(plan.back){oApp.to(oOld.getId(),plan.name);oApp.insertPreviousPage(oView.getId(),m` &&
-             `Options.transition||plan.name);oApp.backToPage(oView.getId())}else{oApp.to(oView.getId(),plan.name)}}catch(e){Lib.logError("Slots: the page transition failed",e);finish()}return true}async function di` &&
-             `splayPaged(ctx,xml,mOptions,plan){const state=ctx.state;const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...state.odataClients];state.odataClients.clear();ViewSlots.destroy(ctx,"POPUP");View` &&
-             `Slots.destroy(ctx,"POPOVER");freezePage(oOld);const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,state.oResponse?.OVIEWMODEL,mOptions,(c,oView)=>navigatePage(c,oO` &&
-             `ld,oView,plan,mOptions,aOldClients),localId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients)}function chainBuild(ctx,seq,build){ctx.server.viewBuild=Promis` &&
-             `e.resolve(ctx.server.viewBuild).catch(()=>{}).then(()=>{if(isSuperseded(ctx,seq)){return undefined}return build()});return ctx.server.viewBuild}function displayMain(ctx,xml,mOptions,seq){return chainB` &&
-             `uild(ctx,seq,async()=>{if(ctx.state.mainTransition){await ctx.state.mainTransition;if(isSuperseded(ctx,seq))return undefined}ctx.state.mainLeaving?.();const plan=transitionPlan(ctx,mOptions);if(plan)r` &&
-             `eturn displayPaged(ctx,xml,mOptions,plan);rememberPlainArrival(ctx,mOptions,isSameOwner(ctx,mOptions));const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...ctx.state.odataClients];ctx.state.o` &&
-             `dataClients.clear();ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,ctx.state.oResponse?.OVIEWM` &&
-             `ODEL,mOptions,(c,oView)=>swapAlone(c,oView,oOld,aOldClients),localId)}catch(e){if(oOld)leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced&&oOld)leavePage(ctx,oOld,aOldClients);return bPlaced})}functi` &&
-             `on displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return displayPopover(ctx,xml,` &&
-             `mOptions.openById,seq)})}function reshapedTable(path,before,after){const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if(old===null|` &&
-             `|typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}``,row:segmen` &&
-             `ts[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function updateModelIfRequired(ctx,slotKey){const oView=ViewSlots.getView(ctx,slotKey);if` &&
-             `(!oView)return;const sSlotApp=ViewSlots.getViewApp(ctx,slotKey);const sResponseApp=ctx.state.oResponse?.APP;if(sSlotApp&&sResponseApp&&sSlotApp!==sResponseApp)return;const tracked=resolveTrackedModel(` &&
-             `oView);if(tracked){if(tracked._z2ui5BuiltFrom&&tracked._z2ui5BuiltFrom===ctx.state.oResponse?.TOKEN){return}applyStoredSizeLimit(ctx,slotKey,tracked);const pending=tracked._z2ui5ChangedPaths;const nex` &&
-             `t=dataForSlot(slotKey,ctx.state.oResponse?.OVIEWMODEL);const keep=[];if(pending?.size){const before=tracked.getData();for(const path of pending){const reshaped=reshapedTable(path,before,next);if(resha` &&
-             `ped){pending.delete(path);Lib.logError(``updateModel: the unsent edit of ${path} in ${slotKey} is discarded - the response changed the number of rows of ${reshaped.table}, so row ${reshaped.row} is no` &&
-             ` longer the row it was typed into``);continue}const value=tracked.getProperty(path);if(value!==undefined)keep.push([path,value])}}tracked.setData(next);keep.forEach(([path,value],i)=>{tracked.setPrope` &&
-             `rty(path,value,undefined,i<keep.length-1)});return}const oModel=createViewModel(ctx,slotKey);applyStoredSizeLimit(ctx,slotKey,oModel);oView.setModel(oModel)}function action(ctx,method,slotKey,xml,mOpt` &&
-             `ions,seq){const options=mOptions||{};if(method==="destroy"){ViewSlots.destroy(ctx,slotKey);return undefined}if(method==="updateModel"){for(const slot of ViewSlots.slots){if(slot.ownsModel)updateModelI` &&
-             `fRequired(ctx,slot.key)}return undefined}if(isSuperseded(ctx,seq))return undefined;if(slotKey==="MAIN"){const reusable={...options};for(const key of TRANSITION_OPTIONS)delete reusable[key];ctx.state.l` &&
-             `astMainDisplayOptions=reusable;return displayMain(ctx,xml,options,seq)}if(slotKey==="POPUP"||slotKey==="POPOVER"){return displayStandalone(ctx,slotKey,xml,options,seq)}ViewSlots.destroy(ctx,slotKey);r` &&
-             `eturn displayNestedView(ctx,xml,slotKey,options,seq)}return{action,resolveTrackedModel}});` && |\n| &&
+             `dered(ctx,oView,oOld,aOldClients);else leavePage(ctx,oOld,aOldClients);return true}const SWAP_TIMEOUT=3e3;function leaveOnceRendered(ctx,oView,oOld,aOldClients){const state=ctx.state;let timer=null;co` &&
+             `nst finish=()=>{if(state.mainLeaving!==finish)return;state.mainLeaving=null;clearTimeout(timer);leavePage(ctx,oOld,aOldClients)};state.mainLeaving=finish;freezePage(oOld);timer=setTimeout(finish,SWAP_` &&
+             `TIMEOUT);Lib.whenRendered(oView,oView,finish)}const TRANSITION_OPTIONS=["transition","transitionBack","navBack","appInstance"];const TRANSITION_TIMEOUT=3e3;function isSameOwner(ctx,options){const stat` &&
+             `e=ctx.state;const instance=options.appInstance||"";if(instance&&state.mainInstance){return instance===state.mainInstance}const pageApp=ViewSlots.getViewApp(ctx,"MAIN");return Boolean(pageApp)&&pageApp` &&
+             `===state.oResponse?.APP}function transitionPlan(ctx,options){const state=ctx.state;const oCurrent=ViewSlots.getView(ctx,"MAIN");if(!oCurrent?.getDomRef?.()||!state.oApp?.getDomRef?.())return null;cons` &&
+             `t explicitBack=options.transitionBack===true;const recognizedBack=options.navBack===true||state.navFromHash&&state.navDirection==="back";if(explicitBack||recognizedBack){if(!state.mainArrival)return n` &&
+             `ull;if(!explicitBack&&isSameOwner(ctx,options))return null;return{back:true,name:state.mainArrival}}if(!options.transition)return null;return{back:false,name:String(options.transition)}}function remem` &&
+             `berPlainArrival(ctx,options,bSameOwner){const state=ctx.state;if(!bSameOwner||options.transition){state.mainArrival=String(options.transition||"")}state.mainInstance=options.appInstance||(bSameOwner?s` &&
+             `tate.mainInstance:"")}function freezePage(oPage){const dom=oPage?.getDomRef?.();if(dom?.style)dom.style.pointerEvents="none"}function leavePage(ctx,oOld,aOldClients){const oApp=ctx.state.oApp;try{if(L` &&
+             `ib.isAlive(oApp)&&Lib.isAlive(oOld))oApp.removePage(oOld)}catch(e){Lib.logError("Slots: removing the page that left failed",e)}try{if(Lib.isAlive(oOld))oOld.destroy()}catch(e){Lib.logError("Slots: des` &&
+             `troying the page that left failed",e)}for(const oClient of aOldClients){try{oClient.destroy()}catch(e){Lib.logError("displayMain: destroying an OData client failed",e)}}}function navigatePage(ctx,oOld` &&
+             `,oView,plan,mOptions,aOldClients){const state=ctx.state;const oApp=state.oApp;let settle;let timer=null;const change=new Promise(resolve=>{settle=resolve});const onAfterNavigate=oEvent=>{if(oEvent.get` &&
+             `Parameter("toId")===oView.getId())finish()};const finish=()=>{if(!settle)return;const fnSettle=settle;settle=null;clearTimeout(timer);if(Lib.isAlive(oApp))oApp.detachAfterNavigate(onAfterNavigate);lea` &&
+             `vePage(ctx,oOld,aOldClients);if(state.mainTransition===change)state.mainTransition=null;fnSettle()};state.mainTransition=change;oApp.attachAfterNavigate(onAfterNavigate);timer=setTimeout(finish,TRANSI` &&
+             `TION_TIMEOUT);state.mainArrival=plan.back?String(mOptions.transition||""):plan.name;state.mainInstance=mOptions.appInstance||"";oApp.addPage(oView);try{if(plan.back){oApp.to(oOld.getId(),plan.name);oA` &&
+             `pp.insertPreviousPage(oView.getId(),mOptions.transition||plan.name);oApp.backToPage(oView.getId())}else{oApp.to(oView.getId(),plan.name)}}catch(e){Lib.logError("Slots: the page transition failed",e);f` &&
+             `inish()}return true}async function displayPaged(ctx,xml,mOptions,plan){const state=ctx.state;const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...state.odataClients];state.odataClients.clear(` &&
+             `);ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");freezePage(oOld);const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,state.oResponse?.OVIEWMODEL,` &&
+             `mOptions,(c,oView)=>navigatePage(c,oOld,oView,plan,mOptions,aOldClients),localId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients)}function chainBuild(ctx,s` &&
+             `eq,build){ctx.server.viewBuild=Promise.resolve(ctx.server.viewBuild).catch(()=>{}).then(()=>{if(isSuperseded(ctx,seq)){return undefined}return build()});return ctx.server.viewBuild}function displayMai` &&
+             `n(ctx,xml,mOptions,seq){return chainBuild(ctx,seq,async()=>{if(ctx.state.mainTransition){await ctx.state.mainTransition;if(isSuperseded(ctx,seq))return undefined}ctx.state.mainLeaving?.();const plan=t` &&
+             `ransitionPlan(ctx,mOptions);if(plan)return displayPaged(ctx,xml,mOptions,plan);rememberPlainArrival(ctx,mOptions,isSameOwner(ctx,mOptions));const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[.` &&
+             `..ctx.state.odataClients];ctx.state.odataClients.clear();ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayVie` &&
+             `w(ctx,xml,ctx.state.oResponse?.OVIEWMODEL,mOptions,(c,oView)=>swapAlone(c,oView,oOld,aOldClients),localId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients);` &&
+             `return bPlaced})}function displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return ` &&
+             `displayPopover(ctx,xml,mOptions.openById,seq)})}function reshapedTable(path,before,after){const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.len` &&
+             `gth;i++){if(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).` &&
+             `join("/")}``,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function updateModelIfRequired(ctx,slotKey){const oView=ViewSlots.` &&
+             `getView(ctx,slotKey);if(!oView)return;const sSlotApp=ViewSlots.getViewApp(ctx,slotKey);const sResponseApp=ctx.state.oResponse?.APP;if(sSlotApp&&sResponseApp&&sSlotApp!==sResponseApp)return;const track` &&
+             `ed=resolveTrackedModel(oView);if(tracked){if(tracked._z2ui5BuiltFrom&&tracked._z2ui5BuiltFrom===ctx.state.oResponse?.TOKEN){return}applyStoredSizeLimit(ctx,slotKey,tracked);const pending=tracked._z2ui` &&
+             `5ChangedPaths;const next=dataForSlot(slotKey,ctx.state.oResponse?.OVIEWMODEL);const keep=[];if(pending?.size){const before=tracked.getData();for(const path of pending){const reshaped=reshapedTable(pat` &&
+             `h,before,next);if(reshaped){pending.delete(path);Lib.logError(``updateModel: the unsent edit of ${path} in ${slotKey} is discarded - the response changed the number of rows of ${reshaped.table}, so ro` &&
+             `w ${reshaped.row} is no longer the row it was typed into``);continue}const value=tracked.getProperty(path);if(value!==undefined)keep.push([path,value])}}tracked.setData(next);keep.forEach(([path,value` &&
+             `],i)=>{tracked.setProperty(path,value,undefined,i<keep.length-1)});return}const oModel=createViewModel(ctx,slotKey);applyStoredSizeLimit(ctx,slotKey,oModel);oView.setModel(oModel)}function action(ctx,` &&
+             `method,slotKey,xml,mOptions,seq){const options=mOptions||{};if(method==="destroy"){ViewSlots.destroy(ctx,slotKey);return undefined}if(method==="updateModel"){for(const slot of ViewSlots.slots){if(slot` &&
+             `.ownsModel)updateModelIfRequired(ctx,slot.key)}return undefined}if(isSuperseded(ctx,seq))return undefined;if(slotKey==="MAIN"){const reusable={...options};for(const key of TRANSITION_OPTIONS)delete re` &&
+             `usable[key];ctx.state.lastMainDisplayOptions=reusable;return displayMain(ctx,xml,options,seq)}if(slotKey==="POPUP"||slotKey==="POPOVER"){return displayStandalone(ctx,slotKey,xml,options,seq)}ViewSlots` &&
+             `.destroy(ctx,slotKey);return displayNestedView(ctx,xml,slotKey,options,seq)}return{action,resolveTrackedModel}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Variants.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots"],(Lib,ViewSlots)=>{"use strict";const SMART_VARIANT_INIT_TRIES=50;const SMART_VARIANT_INIT_DEL` &&
@@ -11797,7 +11801,7 @@ CLASS z2ui5_cl_ui5_view_builder IMPLEMENTATION.
     " is no element to attach to, and a duplicate name renders invalid XML.
     " Raised, not ASSERTed: ASSERTION_FAILED is a short dump that no TRY can
     " take, so it bypassed the single top-level catch in
-    " z2ui5_cl_ui5_http_handler=>_main( ) - the developer got an ST22 dump
+    " z2ui5_cl_ui5_http_handler=>_dispatch( ) - the developer got an ST22 dump
     " instead of the 500 body with the error overlay every other framework
     " error produces, and the dump could not even name the attribute
     IF name IS INITIAL AND t_child IS INITIAL.
@@ -16084,8 +16088,8 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
   METHOD z2ui5_if_ui5_exit~set_config_http_get.
 
     " No title here: the page carries a constant <title> (see
-    " z2ui5_cl_ui5_http_handler), and an app that wants its own tab title sets
-    " it while it runs, with cs_event-set_title.
+    " z2ui5_cl_ui5_http_get=>_http_get_page), and an app that wants its own tab
+    " title sets it while it runs, with cs_event-set_title.
     cs_config-theme = `sap_horizon`.
 
     cs_config-src = `https://sdk.openui5.org/resources/sap-ui-cachebuster/sap-ui-core.js`.
@@ -16136,7 +16140,7 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
       "
       " NO 'unsafe-inline' for scripts either. The page's one inline script -
       " onInitComponent with the embed control - is fixed per build, and
-      " z2ui5_cl_ui5_http_handler=>_http_get adds its SHA-256 to script-src
+      " z2ui5_cl_ui5_http_get=>_csp_add_script_hash adds its SHA-256 to script-src
       " (z2ui5_cl_ui5f_preload=>script_hash). Everything else inline - an
       " injected <script>, an onerror= attribute, a javascript: URL - is
       " refused by the browser. An installation that needs inline script of
@@ -16646,7 +16650,7 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     IF <delta_tab> IS NOT ASSIGNED.
       " unreachable after the RTTI decision above on a system; the transpiler
       " answers a type conflict with the subrc. Either way the rows are
-      " traced like the sorted-table case - a bare RETURN dropped the whole
+      " traced like a __delta on what is no table - a bare RETURN dropped the whole
       " delta with nothing in t_model_skipped
       delta_skip_nodes( io_delta = io_val_front
                         iv_base  = lv_delta
@@ -16705,8 +16709,8 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         " an index past the table's end - the client edited a row the
         " backend no longer has (the app shrank the table without the model
         " going out again) - or a row no cell can go into (an unbound row
-        " reference, a line that is no structure). Traced like a sorted-table
-        " row: a bare CONTINUE would drop the edit with nothing in
+        " reference, a line that is no structure). Traced like a row of a
+        " refused table: a bare CONTINUE would drop the edit with nothing in
         " t_model_skipped, while the browser goes on showing what the user
         " typed
         delta_skip_row( io_delta      = io_delta
@@ -18101,11 +18105,14 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " object back instead of a parsed copy
     LOOP AT lt_dref REFERENCE INTO DATA(lr_dref).
       ASSIGN lr_dref->ref->* TO <dref>.
+      " only a bound reference is written: an initial one has nothing to
+      " detach, and a READ-ONLY one that check_raise_read_only let through
+      " for being initial must not be written at all
       IF <dref> IS BOUND.
         INSERT VALUE #( name = lr_dref->name
                         ref  = <dref> ) INTO TABLE mo_model->mt_detached.
+        CLEAR <dref>.
       ENDIF.
-      CLEAR <dref>.
     ENDLOOP.
 
   ENDMETHOD.
@@ -19860,7 +19867,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       IF lv_end < 0.
         EXIT.
       ENDIF.
-      " the number is the token's line in t_token (json_fast_set) - the
+      " the number is the token's line in t_token (json_fast_token) - the
       " characters are this call's own, so the conversion cannot fail on
       " anything an app bound
       lv_index = substring( val = cv_json
@@ -20885,7 +20892,7 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
     IF impl_name( ir_existing ) <> impl_name( ir_new ).
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-        EXPORTING val = |<p>Binding Error - Two different { iv_label } used for the same attribute ({ mr_attri->name }).|.
+        EXPORTING val = |Binding Error - Two different { iv_label } used for the same attribute ({ mr_attri->name }).|.
     ENDIF.
 
   ENDMETHOD.
@@ -20916,7 +20923,7 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
     IF z2ui5_cl_ui5_util_context=>rtti_check_serializable( ir_ref ) = abap_false.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-        EXPORTING val = |<p>{ iv_label } used but it is not serializable - please use if_serializable_object|.
+        EXPORTING val = |{ iv_label } used but it is not serializable - please use if_serializable_object|.
     ENDIF.
 
   ENDMETHOD.
@@ -21004,7 +21011,7 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
     " UI5's JSONModel stops walking at it (the binding reads MS_ROW itself),
     " and ajson files the node under a path no parent walks, so the value
     " never reaches the document (and a bound table raises
-    " MODEL_FAST_PATH_TOKEN_LOST, z2ui5_cl_ui5_srv_mdl_out=>json_fast_set).
+    " MODEL_FAST_PATH_TOKEN_LOST, z2ui5_cl_ui5_srv_mdl_out=>json_fast_splice).
     " The namespace becomes a segment of its own - `/MS_ROW/ABC/FIELD`,
     " one path the frontend, ajson and the delta read all resolve alike
     DO.
@@ -21615,7 +21622,7 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
         z2ui5_cl_ui5_user_exit=>init_context( ms_req ).
         CLEAR: z2ui5_cl_ui5_http_get=>ss_config_http_get, z2ui5_cl_ui5_http_get=>sv_config_http_get_set, z2ui5_cl_ui5_http_get=>sv_if_none_match.
 
-        " the validator of a conditional GET, for _http_get( ) - only a GET
+        " the validator of a conditional GET, for z2ui5_cl_ui5_http_get - only a GET
         " carries one worth reading: the read is a dynamic call into the ICF
         " request, and the shell is the one response that revalidates
         IF ms_req-method = `GET`.
@@ -21836,7 +21843,7 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
     " GET exactly, not HEAD: HEAD of this URL is the session-terminate ping,
     " deliberately answered no-store rather than as "GET without a body" -
     " the reasoning sits at the HEAD branch in main( ).
-    " The 304 itself is decided in _http_get( ) now, before the page is
+    " The 304 itself is decided in z2ui5_cl_ui5_http_get now, before the page is
     " assembled (see sv_if_none_match) - it arrives here as a bodyless 304
     " that still has to carry the tag and the revalidation policy. The
     " compare below stays for a 200 that reached this method without
@@ -23039,8 +23046,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     "
     " The define at its end is the one thing that is not the page's preload:
     " z2ui5/embed hands the embedding page what only the installation knows -
-    " the paths of the sibling BSPs, which the page passes as component data
-    " as well (see _http_get) - and a page tells the bundle from anything else
+    " the paths of the sibling BSPs (the GET page carries none of it, see
+    " _http_get_page) - and a page tells the bundle from anything else
     " by it: a logon page or an older abap2UI5 answering with its shell
     " defines no such module.
     "
@@ -23092,7 +23099,7 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " (z2ui5_cl_ui5f_preload=>build_hash, a digest of every embedded source
     " computed once at generation time). Not a hash of the assembled BODY:
     " that gives the same guarantee, but is paid per page load - the cache
-    " in _http_get lives in CLASS-DATA and dies with the internal session,
+    " in _http_get_page lives in CLASS-DATA and dies with the internal session,
     " so on stateless ICF "once per cache fill" is every GET, through an
     " interpreted byte loop before set_response can even decide on a 304.
     " The key is the exit config the body is built from (a few KB), and the
@@ -24911,7 +24918,7 @@ CLASS kHGwlDlmCVWAOghTmJUTLFtuYFSNEz IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " everything below mirrors the vendored lcl_empty_filter
+    " everything below mirrors ajson's own lcl_empty_filter
     IF iv_visit = z2ui5_if_ui5_ajs_filter=>visit_type-value.
       rv_keep = xsdbool( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
     ELSE.
@@ -25426,7 +25433,8 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
       " boolean that must send abap_false survives
       li_filter = NEW kHGwlDlmCVWAOghTmJUTQkrDHMKKiV( omit_initial_paths ).
     ELSEIF omit_initial = abap_true.
-      " NOT the vendored create_empty_filter: that one also drops a table
+      " NOT ajson's create_empty_filter (the vendored copy does not carry
+      " it, see lcl_empty_filter_keep_rows): that one also drops a table
       " ROW whose fields are all initial, which reindexes the client array
       " against the backend table and corrupts the write-back (whole-table
       " and __delta) - see the local class
