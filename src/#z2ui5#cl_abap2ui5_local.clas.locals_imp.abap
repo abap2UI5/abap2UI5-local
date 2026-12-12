@@ -3562,7 +3562,7 @@ ENDINTERFACE.
 
 INTERFACE z2ui5_if_ui5_draft_store.
 
-  TYPES ty_s_db TYPE z2ui5_t_99.
+  TYPES ty_s_db TYPE /z2ui5/t_99.
 
   TYPES:
     "! The four draft ids an app carries between roundtrips - what create( )
@@ -20503,7 +20503,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
                                time    = z2ui5_cl_ui5_util_context=>time_get_timestampl( )
                                seconds = c_seconds_per_hour * lv_hours ).
 
-    DELETE FROM z2ui5_t_99 WHERE timestampl < @lv_n_hours_ago ##SUBRC_OK.
+    DELETE FROM /z2ui5/t_99 WHERE timestampl < @lv_n_hours_ago ##SUBRC_OK.
     COMMIT WORK.
 
   ENDMETHOD.
@@ -20537,16 +20537,16 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " caller costs the failed INSERT, the SELECT and the UPDATE - one hop,
     " not one click. A duplicate key answers sy-subrc 4 on every target, the
     " transpiled runtime included (a UNIQUE constraint failure is 4 there).
-    INSERT z2ui5_t_99 FROM @ls_db.
+    INSERT /z2ui5/t_99 FROM @ls_db.
     IF sy-subrc <> 0.
-      SELECT SINGLE uname FROM z2ui5_t_99
+      SELECT SINGLE uname FROM /z2ui5/t_99
         WHERE id = @ls_db-id
         INTO @DATA(lv_owner).
       IF sy-subrc = 0 AND lv_owner <> lv_uname.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING val = `NO_DRAFT_ENTRY_OF_PREVIOUS_REQUEST_FOUND`.
       ENDIF.
-      UPDATE z2ui5_t_99 FROM @ls_db.
+      UPDATE /z2ui5/t_99 FROM @ls_db.
       IF sy-subrc <> 0.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING val = |CREATE_OF_DRAFT_ENTRY_ON_DATABASE_FAILED - draft { ls_db-id }|.
@@ -20561,14 +20561,14 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     IF check_load_app = abap_true.
 
       " sy-subrc is checked after ENDIF, the pragma silences check_subrc here
-      SELECT SINGLE * FROM z2ui5_t_99
+      SELECT SINGLE * FROM /z2ui5/t_99
         WHERE id = @id
         INTO @result ##SUBRC_OK.
 
     ELSE.
 
       SELECT SINGLE id, id_prev, id_prev_app, id_prev_app_stack, uname
-        FROM z2ui5_t_99
+        FROM /z2ui5/t_99
         WHERE id = @id
         INTO CORRESPONDING FIELDS OF @result ##SUBRC_OK.
 
@@ -20616,7 +20616,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " call between the two would stand in its way
     DATA(lv_uname) = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
 
-    SELECT SINGLE id, uname FROM z2ui5_t_99
+    SELECT SINGLE id, uname FROM /z2ui5/t_99
       WHERE id = @id
       INTO @DATA(ls_row).
 
@@ -20631,7 +20631,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
 
     DATA(lv_uname) = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
     " owner-scoped like read/check_exists
-    SELECT COUNT( * ) FROM z2ui5_t_99
+    SELECT COUNT( * ) FROM /z2ui5/t_99
       WHERE uname = @lv_uname
       INTO @result.
 
@@ -20693,7 +20693,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " still name it). No index on the two columns (see cleanup( )): the
     " table this reads is the one prune_chain( ) keeps small
     " any one of them is enough, hence SINGLE without the key
-    SELECT SINGLE id FROM z2ui5_t_99
+    SELECT SINGLE id FROM /z2ui5/t_99
       WHERE uname = @lv_uname
         AND ( id_prev_app = @lv_id OR id_prev_app_stack = @lv_id )
       INTO @DATA(lv_ref) ##NEEDED.                       "#EC CI_NOORDER
@@ -20701,7 +20701,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DELETE FROM z2ui5_t_99 WHERE id = @lv_id AND uname = @lv_uname.
+    DELETE FROM /z2ui5/t_99 WHERE id = @lv_id AND uname = @lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
     ENDIF.
@@ -20728,7 +20728,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     DATA(lv_now) = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
 
     " owner-scoped like every read: another user's draft keeps its age
-    UPDATE z2ui5_t_99 SET timestampl = @lv_now
+    UPDATE /z2ui5/t_99 SET timestampl = @lv_now
       WHERE id = @id AND uname = @lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
@@ -20758,7 +20758,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " page shows next to the own count, and what says whether cleanup( ) is
     " keeping up. Deliberately NOT owner-scoped, and deliberately only a count:
     " everything that reads draft CONTENT stays owner-bound ( see read( ) )
-    SELECT COUNT( * ) FROM z2ui5_t_99                     "#EC CI_NOWHERE
+    SELECT COUNT( * ) FROM /z2ui5/t_99                     "#EC CI_NOWHERE
       INTO @result.
 
   ENDMETHOD.
