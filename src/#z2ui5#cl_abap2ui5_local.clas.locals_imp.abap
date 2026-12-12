@@ -4826,12 +4826,15 @@ CLASS z2ui5_cl_ui5_util_http DEFINITION.
         status_reason TYPE string,
       END OF ty_s_http_res.
 
-    " Outbound-HTTP utility surface vendored from abap-util for APP code and
-    " kept in the catalog sync. No addon calls client_call: the consumer
-    " side of abap2UI5-addons/connector-http forwards with its own
-    " cl_http_client (by name) and uses only the server half of this class -
-    " factory, get_req_info (with the raw query), get_header_field,
-    " set_cdata, set_header_field, set_status - as connector-rfc does.
+    " DEPRECATED (abap2UI5/abap2UI5#3202) - the outbound half of this
+    " class, client_create, client_call and client_request with their
+    " helpers, leaves the core in a later release: the framework never sends
+    " an outbound request itself. Send one with your own client
+    " (cl_http_client, cl_web_http_client_manager) or take the same methods
+    " from abap-util/technical-api (zabaputil_cl_util_util_http) or
+    " ui-toolkit (z2ui5_cl_utk_util_http). The server half - factory,
+    " factory_cloud, get_req_info, get_header_field, set_cdata,
+    " set_header_field, set_status, the cookies, set_session_stateful - stays.
     " client_request is the general form below, which client_call wraps
     CLASS-METHODS client_create
       IMPORTING
@@ -8458,10 +8461,11 @@ CLASS z2ui5_cl_ui5_handler DEFINITION.
     DATA mv_session_sticky TYPE abap_bool.
 
     " the app INSTANCE a first start runs, in place of a new instance of
-    " the class the request names - set by the test harness
-    " z2ui5_cl_ui5_test=>start( ) only, which hands in an app its test has
-    " prepared. Never set from a request: a request names a class, and
-    " app_create checks that name before anything is created. Bound, it
+    " the class the request names - set by z2ui5_cl_ui5_headless->request(
+    " app ) only (the core's tests and the harness z2ui5_cl_ui5_test go
+    " through it), which hands in an app its test has prepared. Never set
+    " from a request: a request names a class, and app_create checks that
+    " name before anything is created. Bound, it
     " makes a request without a draft id a first start (main_begin) whether
     " or not the request names an app - the harness names none, a local test
     " class has no name a URL could carry
