@@ -3562,7 +3562,7 @@ ENDINTERFACE.
 
 INTERFACE z2ui5_if_ui5_draft_store.
 
-  TYPES ty_s_db TYPE z2ui5_t_99.
+  TYPES ty_s_db TYPE /z2ui5/t_99.
 
   TYPES:
     "! The four draft ids an app carries between roundtrips - what create( )
@@ -21521,7 +21521,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
                                time    = z2ui5_cl_ui5_util_context=>time_get_timestampl( )
                                seconds = c_seconds_per_hour * lv_hours ).
 
-    DELETE FROM z2ui5_t_99 WHERE timestampl < lv_n_hours_ago ##SUBRC_OK.
+    DELETE FROM /z2ui5/t_99 WHERE timestampl < lv_n_hours_ago ##SUBRC_OK.
     COMMIT WORK.
 
   ENDMETHOD.
@@ -21560,17 +21560,17 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " caller costs the failed INSERT, the SELECT and the UPDATE - one hop,
     " not one click. A duplicate key answers sy-subrc 4 on every target, the
     " transpiled runtime included (a UNIQUE constraint failure is 4 there).
-    INSERT z2ui5_t_99 FROM ls_db.
+    INSERT /z2ui5/t_99 FROM ls_db.
     IF sy-subrc <> 0.
-      DATA lv_owner TYPE z2ui5_t_99-uname.
-      SELECT SINGLE uname FROM z2ui5_t_99 INTO lv_owner
+      DATA lv_owner TYPE /z2ui5/t_99-uname.
+      SELECT SINGLE uname FROM /z2ui5/t_99 INTO lv_owner
         WHERE id = ls_db-id
         .
       IF sy-subrc = 0 AND lv_owner <> lv_uname.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING val = `NO_DRAFT_ENTRY_OF_PREVIOUS_REQUEST_FOUND`.
       ENDIF.
-      UPDATE z2ui5_t_99 FROM ls_db.
+      UPDATE /z2ui5/t_99 FROM ls_db.
       IF sy-subrc <> 0.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING val = |CREATE_OF_DRAFT_ENTRY_ON_DATABASE_FAILED - draft { ls_db-id }|.
@@ -21585,14 +21585,14 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     IF check_load_app = abap_true.
 
       " sy-subrc is checked after ENDIF, the pragma silences check_subrc here
-      SELECT SINGLE * FROM z2ui5_t_99 INTO result
+      SELECT SINGLE * FROM /z2ui5/t_99 INTO result
         WHERE id = id
          ##SUBRC_OK.
 
     ELSE.
 
       SELECT SINGLE id id_prev id_prev_app id_prev_app_stack uname
-        FROM z2ui5_t_99 INTO CORRESPONDING FIELDS OF result
+        FROM /z2ui5/t_99 INTO CORRESPONDING FIELDS OF result
         WHERE id = id
          ##SUBRC_OK.
 
@@ -21628,7 +21628,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
 
   METHOD z2ui5_if_ui5_draft_store~read_info.
 
-    DATA ls_db TYPE z2ui5_t_99.
+    DATA ls_db TYPE /z2ui5/t_99.
     ls_db = read( id             = id
                         check_load_app = abap_false ).
 
@@ -21644,10 +21644,10 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     lv_uname = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
 
     DATA: BEGIN OF ls_row,
-            id TYPE z2ui5_t_99-id,
-            uname TYPE z2ui5_t_99-uname,
+            id TYPE /z2ui5/t_99-id,
+            uname TYPE /z2ui5/t_99-uname,
           END OF ls_row.
-    SELECT SINGLE id uname FROM z2ui5_t_99 INTO ls_row
+    SELECT SINGLE id uname FROM /z2ui5/t_99 INTO ls_row
       WHERE id = id
       .
 
@@ -21664,7 +21664,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     DATA lv_uname TYPE z2ui5_cl_ui5_util_context=>ty_s_sy-uname.
     lv_uname = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
     " owner-scoped like read/check_exists
-    SELECT COUNT( * ) FROM z2ui5_t_99 INTO result
+    SELECT COUNT( * ) FROM /z2ui5/t_99 INTO result
       WHERE uname = lv_uname
       .
 
@@ -21734,8 +21734,8 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " still name it). No index on the two columns (see cleanup( )): the
     " table this reads is the one prune_chain( ) keeps small
     " any one of them is enough, hence SINGLE without the key
-    DATA lv_ref TYPE z2ui5_t_99-id.
-    SELECT SINGLE id FROM z2ui5_t_99 INTO lv_ref
+    DATA lv_ref TYPE /z2ui5/t_99-id.
+    SELECT SINGLE id FROM /z2ui5/t_99 INTO lv_ref
       WHERE uname = lv_uname
         AND ( id_prev_app = lv_id OR id_prev_app_stack = lv_id )
        ##NEEDED.                       "#EC CI_NOORDER
@@ -21743,7 +21743,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DELETE FROM z2ui5_t_99 WHERE id = lv_id AND uname = lv_uname.
+    DELETE FROM /z2ui5/t_99 WHERE id = lv_id AND uname = lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
     ENDIF.
@@ -21782,7 +21782,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     lv_now = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
 
     " owner-scoped like every read: another user's draft keeps its age
-    UPDATE z2ui5_t_99 SET timestampl = lv_now
+    UPDATE /z2ui5/t_99 SET timestampl = lv_now
       WHERE id = id AND uname = lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
@@ -21812,7 +21812,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " page shows next to the own count, and what says whether cleanup( ) is
     " keeping up. Deliberately NOT owner-scoped, and deliberately only a count:
     " everything that reads draft CONTENT stays owner-bound ( see read( ) )
-    SELECT COUNT( * ) FROM z2ui5_t_99                     "#EC CI_NOWHERE
+    SELECT COUNT( * ) FROM /z2ui5/t_99                     "#EC CI_NOWHERE
       INTO result.
 
   ENDMETHOD.
@@ -28025,7 +28025,7 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA ls_db TYPE z2ui5_t_99.
+    DATA ls_db TYPE /z2ui5/t_99.
     ls_db = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_draft( id ).
     result = all_xml_parse( ls_db-data ).
     " the ids before anybody changed them - factory_by_frontend mints the
@@ -28260,7 +28260,7 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD draft_parse.
 
-    DATA ls_db TYPE z2ui5_t_99.
+    DATA ls_db TYPE /z2ui5/t_99.
     ls_db = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_draft( iv_id ).
     result = all_xml_parse( ls_db-data ).
 
