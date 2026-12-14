@@ -9468,8 +9468,7 @@ CLASS z2ui5_cx_ui5_util_error IMPLEMENTATION.
     DATA(lv_message) = val->get_text( ).
     lv_message = COND #( WHEN lv_message IS INITIAL THEN `UNKNOWN_ERROR` ELSE lv_message ).
 
-    result = `--- error ---` && lv_nl && lv_message &&
-             lv_nl && lv_nl && `--- exception chain ---`.
+    result = |--- error ---{ lv_nl }{ lv_message }{ lv_nl }{ lv_nl }--- exception chain ---|.
 
     DATA(lo_x) = val.
     WHILE lo_x IS BOUND AND lv_count < cv_chain_max.
@@ -9540,8 +9539,7 @@ CLASS z2ui5_cx_ui5_util_error IMPLEMENTATION.
     " installations), while what a report actually needs is the release and
     " the time - the server-side logs carry the rest
     DATA(ls_sy) = z2ui5_cl_ui5_util_context=>sy_get( ).
-    result = `--- context ---` && lv_nl &&
-             |    system   : { ls_sy-sysid } / release { ls_sy-saprl }| && lv_nl &&
+    result = |--- context ---{ lv_nl }    system   : { ls_sy-sysid } / release { ls_sy-saprl }{ lv_nl }| &&
              |    time     : { ls_sy-datum } { ls_sy-uzeit }|.
 
   ENDMETHOD.
@@ -13402,10 +13400,7 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     CONVERT TIME STAMP val TIME ZONE lc_utc
       INTO DATE lv_date TIME lv_time.
 
-    result = lv_date+0(4) && `-` && lv_date+4(2) && `-` && lv_date+6(2) &&
-             `T` &&
-             lv_time+0(2) && `:` && lv_time+2(2) && `:` && lv_time+4(2) &&
-             `Z`.
+    result = |{ lv_date+0(4) }-{ lv_date+4(2) }-{ lv_date+6(2) }T{ lv_time+0(2) }:{ lv_time+2(2) }:{ lv_time+4(2) }Z|.
 
   ENDMETHOD.
 
@@ -13433,11 +13428,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
       lv_frac = `0`.
     ENDIF.
 
-    result = lv_date+0(4) && `-` && lv_date+4(2) && `-` && lv_date+6(2) &&
-             `T` &&
-             lv_time+0(2) && `:` && lv_time+2(2) && `:` && lv_time+4(2) &&
-             `.` && lv_frac &&
-             `Z`.
+    result = |{ lv_date+0(4) }-{ lv_date+4(2) }-{ lv_date+6(2) }T{ lv_time+0(2) }:{ lv_time+2(2) }:{ lv_time+4(2) }| &&
+             |.{ lv_frac }Z|.
 
   ENDMETHOD.
 
@@ -14584,9 +14576,9 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     ENDIF.
 
     IF ordered = abap_true.
-      result = `<ol>` && concat_lines_of( items ) && `</ol>`.
+      result = |<ol>{ concat_lines_of( items ) }</ol>|.
     ELSE.
-      result = `<ul>` && concat_lines_of( items ) && `</ul>`.
+      result = |<ul>{ concat_lines_of( items ) }</ul>|.
     ENDIF.
 
   ENDMETHOD.
@@ -14720,11 +14712,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
           " down every view on the first escape of the process.
           CLEAR gv_xml_escape_controls.
       ENDTRY.
-      gv_xml_escape_specials = `&<>"`
-          && cv_char_util_newline
-          && cv_char_util_cr_lf(1)
-          && cv_char_util_horizontal_tab
-          && gv_xml_escape_controls.
+      gv_xml_escape_specials = |&<>"{ cv_char_util_newline }{ cv_char_util_cr_lf(1) }{ cv_char_util_horizontal_tab }| &&
+          gv_xml_escape_controls.
     ENDIF.
     result = val.
     IF result NA gv_xml_escape_specials.
@@ -14838,7 +14827,7 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     DATA(lv_scheme) = ``.
     IF lv_url CP `http://*` OR lv_url CP `https://*`.
       SPLIT lv_url AT `//` INTO lv_scheme lv_url.
-      lv_scheme = to_lower( lv_scheme ) && `//`.
+      lv_scheme = |{ to_lower( lv_scheme ) }//|.
     ELSEIF lv_url CP `//*`.
       lv_url    = lv_url+2.
       lv_scheme = `//`.
@@ -14921,8 +14910,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     IF lv_header IS INITIAL OR lv_etag IS INITIAL.
       RETURN.
     ENDIF.
-    DATA(lv_gzip) = substring( val = lv_etag
-                               len = strlen( lv_etag ) - 1 ) && `-gzip"`.
+    DATA(lv_gzip) = |{ substring( val = lv_etag
+                                  len = strlen( lv_etag ) - 1 ) }-gzip"|.
     SPLIT lv_header AT `,` INTO TABLE DATA(lt_candidate).
     LOOP AT lt_candidate INTO DATA(lv_candidate).
       lv_candidate = condense( lv_candidate ).
@@ -15003,8 +14992,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     DATA(lv_open) = find( val   = result
                           regex = `<[a-zA-Z/!][^>]*$` ) ##REGEX_POSIX.
     IF lv_open >= 0.
-      result = substring( val = result
-                          len = lv_open ) && ` `.
+      result = |{ substring( val = result
+                             len = lv_open ) } |.
     ENDIF.
 
     " the entities the stripped text would otherwise show as written
@@ -15027,8 +15016,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     result = condense( result ).
 
     IF strlen( result ) > cv_data_max_text.
-      result = substring( val = result
-                          len = cv_data_max_text ) && `...`.
+      result = |{ substring( val = result
+                             len = cv_data_max_text ) }...|.
     ENDIF.
 
   ENDMETHOD.
@@ -16114,10 +16103,8 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
       " script execution in an authenticated SAP session. An exit that needs
       " another host adds it - to the one directive that needs it.
       DATA(lv_ui5_hosts) =
-        `ui5.sap.com *.ui5.sap.com ` &&
-        `sapui5.hana.ondemand.com *.sapui5.hana.ondemand.com ` &&
-        `openui5.hana.ondemand.com *.openui5.hana.ondemand.com ` &&
-        `sdk.openui5.org *.sdk.openui5.org`.
+        |ui5.sap.com *.ui5.sap.com sapui5.hana.ondemand.com *.sapui5.hana.ondemand.com | &&
+        |openui5.hana.ondemand.com *.openui5.hana.ondemand.com sdk.openui5.org *.sdk.openui5.org|.
 
       " NO 'unsafe-eval': nothing abap2UI5 ships evaluates code, and UI5 from
       " 1.84 on runs without it as long as it loads asynchronously from its
@@ -18419,8 +18406,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
         OR lo_datadescr->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_oref.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `NO DATA REFERENCES FOR BINDING ALLOWED: DEREFERENCE YOUR DATA FIRST - _bind( ) was handed a reference. ` &&
-                `Bind the data itself: _bind( lr_data->* ) for a data reference, the PUBLIC attributes of an object for an object`.
+          val = |NO DATA REFERENCES FOR BINDING ALLOWED: DEREFERENCE YOUR DATA FIRST - _bind( ) was handed a reference. | &&
+                |Bind the data itself: _bind( lr_data->* ) for a data reference, the PUBLIC attributes of an object for an object|.
     ENDIF.
 
     " first the index: a row this instance resolved before that pointed at
@@ -19307,7 +19294,7 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     LOOP AT lt_msg REFERENCE INTO DATA(lr_msg).
       INSERT |<li>{ z2ui5_cl_ui5_util_context=>c_escape_html( lr_msg->text ) }</li>| INTO TABLE lt_detail_items.
     ENDLOOP.
-    result-details = `<ul>` && concat_lines_of( lt_detail_items ) && `</ul>`.
+    result-details = |<ul>{ concat_lines_of( lt_detail_items ) }</ul>|.
 
   ENDMETHOD.
 
@@ -19676,7 +19663,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     CASE is_node-type.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
         INSERT `[` INTO TABLE ct_buffer.
-        DATA(lv_path) = is_node-path && is_node-name && `/`.
+        DATA(lv_path) = |{ is_node-path }{ is_node-name }/|.
         DATA(lv_first) = abap_true.
         LOOP AT it_tree INTO DATA(ls_item) USING KEY array_index WHERE path = lv_path.
           IF lv_first = abap_false.
@@ -19691,7 +19678,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-object.
         INSERT `{` INTO TABLE ct_buffer.
         json_ns_object( EXPORTING it_tree   = it_tree
-                                  iv_path   = is_node-path && is_node-name && `/`
+                                  iv_path   = |{ is_node-path }{ is_node-name }/|
                         CHANGING  ct_buffer = ct_buffer ).
         INSERT `}` INTO TABLE ct_buffer.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-string.
@@ -19914,8 +19901,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     IF lv_expected <> lv_found.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `MODEL_FAST_PATH_TOKEN_LOST - internal error while serializing a bound table: a cell placeholder is ` &&
-                `missing from the document. This is a framework defect, not an app error - please report it`.
+          val = |MODEL_FAST_PATH_TOKEN_LOST - internal error while serializing a bound table: a cell placeholder is | &&
+                |missing from the document. This is a framework defect, not an app error - please report it|.
     ENDIF.
 
     " what follows the last token - at least the closing brace
@@ -19960,8 +19947,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       INSERT json_row( is_row    = <row>
                        it_member = lt_member ) INTO TABLE lt_row.
     ENDLOOP.
-    result = `[` && concat_lines_of( table = lt_row
-                                     sep   = `,` ) && `]`.
+    result = |[{ concat_lines_of( table = lt_row
+                                  sep   = `,` ) }]|.
 
   ENDMETHOD.
 
@@ -20181,8 +20168,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       INSERT |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
                                                     sep = `,` ) }\}| INTO TABLE lt_member.
     ENDIF.
-    result = `{` && concat_lines_of( table = lt_member
-                                     sep   = `,` ) && `}`.
+    result = |\{{ concat_lines_of( table = lt_member
+                                   sep   = `,` ) }\}|.
 
   ENDMETHOD.
 
@@ -20243,9 +20230,9 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
       DATA(lv_opt) = COND string( WHEN s_cnt-check_queue_last = abap_true THEN `queueLast:true` ).
       IF s_cnt-check_no_busy = abap_true.
         IF lv_opt IS NOT INITIAL.
-          lv_opt = lv_opt && `,`.
+          lv_opt = |{ lv_opt },|.
         ENDIF.
-        lv_opt = lv_opt && `noBusy:true`.
+        lv_opt = |{ lv_opt }noBusy:true|.
       ENDIF.
       result = |{ result },\{{ lv_opt }\}|.
     ENDIF.
@@ -23298,7 +23285,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " reads the attributes below that path (z2ui5_if_ui5_types names the
     " contract). The one slice left is the launchpad ComponentData, taken
     " only when a request carries it (request_parse_config)
-    DATA(lv_model_path) = lv_root && `/MODEL`.
+    DATA(lv_model_path) = |{ lv_root }/MODEL|.
     IF lo_ajson->exists( lv_model_path ) = abap_true.
       result-o_model    = lo_ajson.
       result-model_path = lv_model_path.
@@ -23315,7 +23302,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " keyed read (a binary search on the sorted node table), whatever the
     " model carries next to it; a missing node leaves its field initial, as
     " to_abap( ) with iv_corresponding would
-    DATA(lv_front) = lv_root && `/S_FRONT`.
+    DATA(lv_front) = |{ lv_root }/S_FRONT|.
 
     " valid JSON without an S_FRONT container (health-check POST, rewrapping
     " proxy) - return the empty result so main_begin takes its system-startup
@@ -23347,7 +23334,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " a flag, nothing else: whatever is not the JSON true reads as false
     result-s_front-check_timer = lo_ajson->get_boolean( lv_front && `/TIMER` ).
 
-    DATA(lv_config) = lv_front && `/CONFIG`.
+    DATA(lv_config) = |{ lv_front }/CONFIG|.
     IF lo_ajson->exists( lv_config ) = abap_true.
       request_parse_config( EXPORTING io_json   = lo_ajson
                                       iv_config = lv_config
@@ -23371,7 +23358,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " the typed reads answer initial for a missing node and for a node of
     " another type, which is what the frontend never sends: the numbers are
     " numbers (Device.resize, the caret, scrollTop) and the flags booleans
-    DATA(lv_device) = iv_config && `/S_DEVICE`.
+    DATA(lv_device) = |{ iv_config }/S_DEVICE|.
     cs_front-s_device-system          = io_json->get_string( lv_device && `/SYSTEM` ).
     cs_front-s_device-orientation     = io_json->get_string( lv_device && `/ORIENTATION` ).
     cs_front-s_device-browser-name    = io_json->get_string( lv_device && `/BROWSER/NAME` ).
@@ -23386,14 +23373,14 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     cs_front-s_device-support-pointer = io_json->get_boolean( lv_device && `/SUPPORT/POINTER` ).
     cs_front-s_device-support-retina  = io_json->get_boolean( lv_device && `/SUPPORT/RETINA` ).
 
-    DATA(lv_focus) = iv_config && `/S_FOCUS`.
+    DATA(lv_focus) = |{ iv_config }/S_FOCUS|.
     cs_front-s_focus-id              = io_json->get_string( lv_focus && `/ID` ).
     cs_front-s_focus-selection_start = request_get_int( io_json = io_json
                                                         iv_path = lv_focus && `/SELECTION_START` ).
     cs_front-s_focus-selection_end   = request_get_int( io_json = io_json
                                                         iv_path = lv_focus && `/SELECTION_END` ).
 
-    DATA(lv_scroll) = iv_config && `/S_SCROLL`.
+    DATA(lv_scroll) = |{ iv_config }/S_SCROLL|.
     cs_front-s_scroll-main    = scroll_pos_read( io_json = io_json
                                                  iv_path = lv_scroll && `/MAIN` ).
     cs_front-s_scroll-nest    = scroll_pos_read( io_json = io_json
@@ -23405,7 +23392,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     cs_front-s_scroll-popover = scroll_pos_read( io_json = io_json
                                                  iv_path = lv_scroll && `/POPOVER` ).
 
-    DATA(lv_ui5) = iv_config && `/S_UI5`.
+    DATA(lv_ui5) = |{ iv_config }/S_UI5|.
     cs_front-s_ui5-version         = io_json->get_string( lv_ui5 && `/VERSION` ).
     cs_front-s_ui5-build_timestamp = io_json->get_string( lv_ui5 && `/BUILDTIMESTAMP` ).
     cs_front-s_ui5-gav             = io_json->get_string( lv_ui5 && `/GAV` ).
