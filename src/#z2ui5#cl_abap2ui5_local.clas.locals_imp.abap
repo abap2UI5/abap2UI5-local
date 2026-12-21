@@ -1922,7 +1922,7 @@ ENDCLASS.
 INTERFACE z2ui5_if_app.
   INTERFACES if_serializable_object.
 
-  CONSTANTS version TYPE string VALUE `1.152.0`.
+  CONSTANTS version TYPE string VALUE `1.153.0`.
   CONSTANTS origin  TYPE string VALUE `https://github.com/abap2UI5/abap2UI5`.
   CONSTANTS authors TYPE string VALUE `https://github.com/abap2UI5/abap2UI5/graphs/contributors`.
   CONSTANTS license TYPE string VALUE `MIT`.
