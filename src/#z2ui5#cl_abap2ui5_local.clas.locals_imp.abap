@@ -7148,6 +7148,7 @@ CLASS z2ui5_cl_ui5_srv_bind DEFINITION.
     " it, and the service lives one render, so it cannot go stale
     DATA mr_cell_tab   TYPE REF TO data.
     DATA mt_cell_names TYPE string_table.
+    DATA mv_cell_next  TYPE i VALUE 1.
 
     " the class name of a filter the service has already asked for, keyed
     " on the reference - a memo for check_same_impl, so it does not describe
@@ -7187,6 +7188,13 @@ CLASS z2ui5_cl_ui5_srv_bind DEFINITION.
       IMPORTING
         val           TYPE REF TO data
         config        TYPE z2ui5_if_ui5_types=>ty_s_bind_config
+      RETURNING
+        VALUE(result) TYPE string.
+
+    METHODS cell_component
+      IMPORTING
+        is_row        TYPE any
+        iv_val        TYPE REF TO data
       RETURNING
         VALUE(result) TYPE string.
 
@@ -16856,7 +16864,6 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     FIELD-SYMBOLS <new>   TYPE ANY TABLE.
     FIELD-SYMBOLS <std>   TYPE STANDARD TABLE.
     FIELD-SYMBOLS <back>  TYPE ANY TABLE.
-    FIELD-SYMBOLS <check> TYPE STANDARD TABLE.
     FIELD-SYMBOLS <line>  TYPE any.
     DATA lr_line  TYPE REF TO data.
     DATA lr_std   TYPE REF TO data.
@@ -16927,16 +16934,20 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     "   model goes out with this response, in the new order. Without it the
     "   next edit of "row 1" landed in whatever row is first now
     CREATE DATA lr_check LIKE <std>.
-    ASSIGN lr_check->* TO <check>.
+    ASSIGN lr_check->* TO FIELD-SYMBOL(<check>).
     <check> = <new>.
     IF <check> <> <std>.
-      CREATE DATA lr_back LIKE <keyed>.
-      ASSIGN lr_back->* TO <back>.
-      IF delta_keyed_rebuild( it_std      = <std>
-                              ir_new      = lr_back
-                              iv_backward = abap_true ) = abap_true.
-        <new>   = <back>.
-        <check> = <new>.
+      " Unique sort keys fix the order regardless of insertion direction.
+      DATA(lo_tab) = CAST cl_abap_tabledescr( z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_tab ) ).
+      IF lo_tab->has_unique_key = abap_false.
+        CREATE DATA lr_back LIKE <keyed>.
+        ASSIGN lr_back->* TO <back>.
+        IF delta_keyed_rebuild( it_std      = <std>
+                                ir_new      = lr_back
+                                iv_backward = abap_true ) = abap_true.
+          <new>   = <back>.
+          <check> = <new>.
+        ENDIF.
       ENDIF.
       IF <check> <> <std>.
         mo_model->mv_client_stale = abap_true.
@@ -18058,24 +18069,35 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
   METHOD json_ns_to_abap_keyed.
 
     FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
-    FIELD-SYMBOLS <line> TYPE any.
+    FIELD-SYMBOLS <rows> TYPE STANDARD TABLE.
     DATA lr_line TYPE REF TO data.
+    DATA lr_rows TYPE REF TO data.
 
     IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-array.
       RETURN.
     ENDIF.
     ASSIGN ir_ref->* TO <tab>.
-    " by index, not by members( ): ajson sorts those as text (`10` before
-    " `2`), and a hashed table keeps the order it is filled in
-    DATA(lv_count) = lines( io_json->members( iv_path ) ).
+    CREATE DATA lr_line LIKE LINE OF <tab>.
+    ASSIGN lr_line->* TO FIELD-SYMBOL(<line>).
+    CREATE DATA lr_rows LIKE STANDARD TABLE OF <line>.
+    ASSIGN lr_rows->* TO <rows>.
+
+    " The outer json_to_abap already prepared the values. Convert the
+    " array in input order once: slice per row scans the entire JSON tree.
+    DATA(li_array) = io_json.
+    IF iv_path IS NOT INITIAL.
+      li_array = io_json->slice( iv_path ).
+    ENDIF.
+    li_array->to_abap( EXPORTING iv_corresponding = abap_true
+                       IMPORTING ev_container     = <rows> ).
+    json_ns_to_abap( io_json = li_array
+                     iv_path = ``
+                     ir_ref  = lr_rows ).
+
     CLEAR <tab>.
-    DO lv_count TIMES.
-      CREATE DATA lr_line LIKE LINE OF <tab>.
-      ASSIGN lr_line->* TO <line>.
-      json_to_abap( io_json = io_json->slice( |{ iv_path }/{ sy-index }| )
-                    ir_ref  = lr_line ).
-      INSERT <line> INTO TABLE <tab>.
-    ENDDO.
+    LOOP AT <rows> ASSIGNING FIELD-SYMBOL(<row>).
+      INSERT <row> INTO TABLE <tab>.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -19205,6 +19227,7 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     " elementary children carry is written and dropped with the parent
     " (attri_update_refs_children, entry_refs_recheck)
     DATA lt_resolved TYPE ty_t_resolved.
+    DATA lt_structs  TYPE ty_t_resolved.
     FIELD-SYMBOLS <ref> TYPE any.
 
     LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri)   "#EC CI_SORTSEQ
@@ -19234,6 +19257,12 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     " the aliases already known come first: one that no longer holds is
     " dropped here and paired again below
     LOOP AT lt_resolved REFERENCE INTO DATA(lr_res).
+      " Only structures can own a dereferenced value. Keep name order for
+      " equal-length ties and the live attribute references for rechecks.
+      IF lr_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+          OR lr_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+        INSERT lr_res->* INTO TABLE lt_structs.
+      ENDIF.
       IF lr_res->attri->name_ref IS NOT INITIAL.
         entry_refs_recheck( ir_res      = lr_res
                             it_resolved = lt_resolved ).
@@ -19249,8 +19278,10 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
           entry_refs_pair_table( ir_res      = lr_res
                                  it_resolved = lt_resolved ).
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-          entry_refs_pair_dref( ir_res      = lr_res
-                                it_resolved = lt_resolved ).
+          IF lt_structs IS NOT INITIAL.
+            entry_refs_pair_dref( ir_res      = lr_res
+                                  it_resolved = lt_structs ).
+          ENDIF.
       ENDCASE.
     ENDLOOP.
 
@@ -19337,9 +19368,7 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     ENDIF.
 
     LOOP AT it_resolved REFERENCE INTO DATA(lr_other) "#EC CI_SORTSEQ
-         WHERE (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
-                 OR type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2 )
-               AND ref = ir_res->deref
+         WHERE ref = ir_res->deref
                AND name <> ir_res->name.
       IF lr_other->attri->name_ref IS NOT INITIAL.
         CONTINUE.
@@ -21475,11 +21504,8 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
   METHOD bind_tab_cell.
 
-    DATA lr_ref_in TYPE REF TO data.
-
     FIELD-SYMBOLS <tab> TYPE STANDARD TABLE.
     FIELD-SYMBOLS <row> TYPE any.
-    FIELD-SYMBOLS <ele> TYPE any.
 
     " main( ) sends a bind here on `config-tab IS BOUND and not initial`
     " alone - a reference to a STRUCTURE, a scalar or a SORTED/HASHED table
@@ -21543,34 +21569,64 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
         INSERT <comp>-name INTO TABLE mt_cell_names.
       ENDLOOP.
       mr_cell_tab = ms_config-tab.
+      mv_cell_next = 1.
     ENDIF.
 
-    LOOP AT mt_cell_names INTO DATA(lv_comp_name).
+    DATA(lv_comp_name) = cell_component( is_row = <row>
+                                         iv_val = iv_val ).
+    IF lv_comp_name IS INITIAL.
+      " names the table the cell was looked for in: a view binds cells of
+      " several tables per render, and the text alone did not say which bind
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING
+          val = |BINDING_ERROR_TAB_CELL_LEVEL - No class attribute for binding found in row { ms_config-tab_index } of '{ iv_name }' | &&
+                |- Please check if the bound values are public attributes of your class|.
+    ENDIF.
+    " a namespaced column (`/CWM/XCWMAT`) sits below an object of its
+    " namespace in the row (z2ui5_cl_ui5_srv_mdl_out=>json_ns_text): its
+    " leading slash goes, the namespace is a level of the path
+    result = |{ iv_name }/{ ms_config-tab_index - 1 }/{ shift_left( val   = lv_comp_name
+                                                                      sub = `/` ) }|.
 
-      ASSIGN COMPONENT lv_comp_name OF STRUCTURE <row> TO <ele>.
-      IF sy-subrc <> 0.
-        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-          EXPORTING val = |Binding Error - component '{ lv_comp_name }' not found in the bound row|.
+  ENDMETHOD.
+
+  METHOD cell_component.
+
+    FIELD-SYMBOLS <ele> TYPE any.
+    DATA lr_ref_in TYPE REF TO data.
+
+    " Rows commonly bind their columns in declaration order. A prediction
+    " is only a hint: the current row's reference must still match.
+    READ TABLE mt_cell_names INDEX mv_cell_next INTO DATA(lv_comp_name).
+    IF sy-subrc = 0.
+      ASSIGN COMPONENT lv_comp_name OF STRUCTURE is_row TO <ele>.
+      IF sy-subrc = 0.
+        lr_ref_in = REF #( <ele> ).
       ENDIF.
-      lr_ref_in = REF #( <ele> ).
+    ENDIF.
+    IF lr_ref_in <> iv_val.
+      LOOP AT mt_cell_names INTO lv_comp_name.
+        ASSIGN COMPONENT lv_comp_name OF STRUCTURE is_row TO <ele>.
+        IF sy-subrc <> 0.
+          RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+            EXPORTING val = |Binding Error - component '{ lv_comp_name }' not found in the bound row|.
+        ENDIF.
+        lr_ref_in = REF #( <ele> ).
 
-      IF iv_val = lr_ref_in.
-        " a namespaced column (`/CWM/XCWMAT`) sits below an object of its
-        " namespace in the row (z2ui5_cl_ui5_srv_mdl_out=>json_ns_text): its
-        " leading slash goes, the namespace is a level of the path
-        result = |{ iv_name }/{ ms_config-tab_index - 1 }/{ shift_left( val   = lv_comp_name
-                                                                          sub = `/` ) }|.
-        RETURN.
+        IF iv_val = lr_ref_in.
+          mv_cell_next = sy-tabix.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+    IF lr_ref_in IS BOUND AND lr_ref_in = iv_val.
+      result = lv_comp_name.
+      mv_cell_next = mv_cell_next + 1.
+      IF lines( mt_cell_names ) < mv_cell_next.
+        mv_cell_next = 1.
       ENDIF.
-
-    ENDLOOP.
-
-    " names the table the cell was looked for in: a view binds cells of
-    " several tables per render, and the text alone did not say which bind
-    RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-      EXPORTING
-        val = |BINDING_ERROR_TAB_CELL_LEVEL - No class attribute for binding found in row { ms_config-tab_index } of '{ iv_name }' | &&
-              |- Please check if the bound values are public attributes of your class|.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -27451,12 +27507,15 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
                              iv_allow_open = abap_false
                    CHANGING  ct_tok        = lt_tok
                              ct_ids        = lt_refs ).
+    IF lt_refs IS INITIAL.
+      RETURN.
+    ENDIF.
     xml_heap_scan( EXPORTING iv_xml        = iv_xml
                              iv_needle     = ` id="`
                              iv_allow_open = abap_true
                    CHANGING  ct_tok        = lt_tok
                              ct_ids        = lt_defs ).
-    IF lt_refs IS INITIAL OR lt_defs IS INITIAL.
+    IF lt_defs IS INITIAL.
       RETURN.
     ENDIF.
 
