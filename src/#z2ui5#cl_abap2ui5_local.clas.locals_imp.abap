@@ -4472,8 +4472,8 @@ CLASS z2ui5_cl_ui5_frontend DEFINITION CREATE PUBLIC.
 
     "! The roundtrip's browser-history intent as the response's NAV section -
     "! the options Router.sync takes, which computes ONE outcome from the
-    "! whole object: adopt the hash, push a route entry, replace it, or write
-    "! the app-state hash. Unbound when the roundtrip carries no intent, the
+    "! whole object: adopt the hash, push a route entry or replace it.
+    "! Unbound when the roundtrip carries no intent, the
     "! COMMON case: the frontend syncs the URL once per response anyway, with
     "! the response's own id.
     METHODS nav_serialize
@@ -7686,10 +7686,19 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
         iv_json   TYPE any
       RAISING
         z2ui5_cx_ui5_ajs_error.
-    " One descriptor per internal session. Identity distinguishes dynamic
-    " types with the same name. Never retain app instances or row data.
-    CLASS-DATA go_flat_type TYPE REF TO cl_abap_typedescr.
-    CLASS-DATA gt_flat TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp.
+    " The flat components of the row types last asked for, per internal
+    " session. Identity distinguishes dynamic types with the same name.
+    " Never retain app instances or row data - descriptors only. A handful
+    " of entries, not one: a view with two bound flat tables asks for them
+    " in turn (snapshot A, B, stringify A, B), and a single slot missed on
+    " every one of those calls
+    TYPES:
+      BEGIN OF ty_s_flat_cache,
+        o_type TYPE REF TO cl_abap_typedescr,
+        t_comp TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp,
+      END OF ty_s_flat_cache.
+    CONSTANTS c_flat_cache_max TYPE i VALUE 8.
+    CLASS-DATA gt_flat_cache TYPE STANDARD TABLE OF ty_s_flat_cache WITH EMPTY KEY.
     CLASS-METHODS flat_components
       IMPORTING
         ir_ref        TYPE REF TO data
@@ -8096,25 +8105,27 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         z2ui5_cx_ui5_ajs_error.
 
     "! The data object the cells of one delta row go into: the row itself,
-    "! or - iv_ref_rows, a table of references - the row its reference
+    "! or - a table of references - the row its reference
     "! points to. Nothing for a row no cell can go into: an unbound
-    "! reference, a line that is no structure
+    "! reference, a line that is no structure. iv_line_kind is the type
+    "! kind of the table's line
     METHODS delta_row_target
       IMPORTING
         ir_row        TYPE REF TO data
-        iv_ref_rows   TYPE abap_bool
+        iv_line_kind  TYPE string
       RETURNING
         VALUE(result) TYPE REF TO data.
 
     "! A delta member that names no component of the row but a NAMESPACE
     "! of some (`CWM` for `/CWM/XCWMAT`, json_ns_text): every member of its
     "! object is applied to the component `/CWM/&lt;member&gt;` as a cell of
-    "! its own. ev_taken abap_false when the member is no such object - the
-    "! caller goes on as before
+    "! its own. ev_taken abap_false when none of its members names a
+    "! component - the caller goes on as before. Called for a member that is
+    "! an object, with its path (iv_path)
     METHODS delta_apply_ns
       IMPORTING
         io_delta      TYPE REF TO z2ui5_if_ui5_ajs
-        iv_row_path   TYPE string
+        iv_path       TYPE string
         iv_fld        TYPE string
         iv_table      TYPE string
         iv_row        TYPE i
@@ -17274,8 +17285,10 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " a table of REFERENCES to rows (STANDARD TABLE OF REF TO struc): ajson
     " writes the row each one points to, so that is what the client shows
     " and edits - the cells go into the target (delta_row_target)
-    DATA(lv_ref_rows) = xsdbool( z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <work_row> )
-                                 = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref ).
+    " The kind of the line, asked once: every row of the table has it, so
+    " delta_row_target asks again only for the row a reference points to
+    DATA(lv_line_kind) = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <work_row> ).
+    DATA(lv_ref_rows) = xsdbool( lv_line_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref ).
 
     DATA(lt_idx) = io_delta->members( iv_base ).
     LOOP AT lt_idx INTO DATA(lv_idx_str).
@@ -17294,8 +17307,8 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
       CLEAR lr_target.
       ASSIGN ct_tab[ lv_tabix ] TO <delta_row>.
       IF <delta_row> IS ASSIGNED.
-        lr_target = delta_row_target( ir_row      = REF #( <delta_row> )
-                                      iv_ref_rows = lv_ref_rows ).
+        lr_target = delta_row_target( ir_row       = REF #( <delta_row> )
+                                      iv_line_kind = lv_line_kind ).
       ENDIF.
       IF lr_target IS NOT BOUND.
         " an index past the table's end - the client edited a row the
@@ -17359,18 +17372,24 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
       " a relative binding `{CWM/XCWMAT}` edits. Asked first: a column
       " named `CWM` next to them is not in the model (it gave way to the
       " namespace object), so the object is never its value
-      delta_apply_ns( EXPORTING io_delta      = io_delta
-                                iv_row_path   = iv_row_path
-                                iv_fld        = lv_fld
-                                iv_table      = iv_table
-                                iv_row        = iv_row
-                                iv_row_parent = iv_row_parent
-                                ir_row        = ir_row
-                                ir_work_row   = ir_work_row
-                      IMPORTING ev_taken      = DATA(lv_ns_taken)
-                      CHANGING  ct_col_kind   = ct_col_kind ).
-      IF lv_ns_taken = abap_true.
-        CONTINUE.
+      " ... and asked only of a member that IS an object: nearly every
+      " cell is a scalar, and this loop runs once per changed cell of a
+      " mass edit - the path is built once for both roads
+      DATA(lv_cell_path) = |{ iv_row_path }/{ lv_fld }|.
+      IF io_delta->get_node_type( lv_cell_path ) = z2ui5_if_ui5_ajs_types=>node_type-object.
+        delta_apply_ns( EXPORTING io_delta      = io_delta
+                                  iv_path       = lv_cell_path
+                                  iv_fld        = lv_fld
+                                  iv_table      = iv_table
+                                  iv_row        = iv_row
+                                  iv_row_parent = iv_row_parent
+                                  ir_row        = ir_row
+                                  ir_work_row   = ir_work_row
+                        IMPORTING ev_taken      = DATA(lv_ns_taken)
+                        CHANGING  ct_col_kind   = ct_col_kind ).
+        IF lv_ns_taken = abap_true.
+          CONTINUE.
+        ENDIF.
       ENDIF.
       " a member that names no column is passed over: no edit of a bound
       " value writes one, so it is nothing the user typed
@@ -17383,7 +17402,7 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       delta_apply_field( EXPORTING io_delta    = io_delta
-                                   iv_path     = |{ iv_row_path }/{ lv_fld }|
+                                   iv_path     = lv_cell_path
                                    is_cell     = VALUE #( name       = iv_table
                                                           row        = iv_row
                                                           field      = lv_fld
@@ -17412,7 +17431,8 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     DATA lr_target TYPE REF TO data.
 
     result = ir_row.
-    IF iv_ref_rows = abap_true.
+    DATA(lv_kind) = iv_line_kind.
+    IF iv_line_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
       ASSIGN ir_row->* TO <row>.
       lr_target = <row>.
       IF lr_target IS NOT BOUND.
@@ -17420,9 +17440,9 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         RETURN.
       ENDIF.
       result = lr_target.
+      ASSIGN result->* TO <target>.
+      lv_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <target> ).
     ENDIF.
-    ASSIGN result->* TO <target>.
-    DATA(lv_kind) = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <target> ).
     IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
         AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
       CLEAR result.
@@ -17438,16 +17458,12 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     FIELD-SYMBOLS <before> TYPE any.
 
     ev_taken = abap_false.
-    DATA(lv_path) = |{ iv_row_path }/{ iv_fld }|.
-    IF io_delta->get_node_type( lv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-object.
-      RETURN.
-    ENDIF.
     ASSIGN ir_row->* TO <row>.
     ASSIGN ir_work_row->* TO <work>.
 
     " the member is a namespace when at least one of its members names a
     " component `/<member>/<name>` - only then is the object taken here
-    DATA(lt_sub) = io_delta->members( lv_path ).
+    DATA(lt_sub) = io_delta->members( iv_path ).
     LOOP AT lt_sub INTO DATA(lv_sub).
       IF check_member_name( lv_sub ) = abap_false.
         CONTINUE.
@@ -17464,7 +17480,7 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
       ev_taken = abap_true.
       " the cell under the component's own name - in t_model_skipped too
       delta_apply_field( EXPORTING io_delta    = io_delta
-                                   iv_path     = |{ lv_path }/{ lv_sub }|
+                                   iv_path     = |{ iv_path }/{ lv_sub }|
                                    is_cell     = VALUE #( name       = iv_table
                                                           row        = iv_row
                                                           field      = lv_name
@@ -18853,9 +18869,9 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       IF check_attri_stored( lr_attri ) = abap_false.
         CONTINUE.
       ENDIF.
-      DATA(ls_row) = lr_attri->*.
-      CLEAR ls_row-o_typedescr.
-      INSERT ls_row INTO TABLE result.
+      " one copy per row, cleared where it lands (o_typedescr is in no key)
+      INSERT lr_attri->* INTO TABLE result REFERENCE INTO DATA(lr_row).
+      CLEAR lr_row->o_typedescr.
     ENDLOOP.
 
   ENDMETHOD.
@@ -20061,14 +20077,21 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
   METHOD flat_components.
 
     DATA(lo_type) = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_ref ).
-    IF lo_type IS BOUND AND lo_type = go_flat_type.
-      result = gt_flat.
-      RETURN.
+    IF lo_type IS BOUND.
+      READ TABLE gt_flat_cache REFERENCE INTO DATA(lr_hit) WITH KEY o_type = lo_type. "#EC CI_SORTSEQ
+      IF sy-subrc = 0.
+        result = lr_hit->t_comp.
+        RETURN.
+      ENDIF.
     ENDIF.
     result = z2ui5_cl_ui5_util_context=>rtti_get_flat_components( ir_ref ).
     IF lo_type IS BOUND AND result IS NOT INITIAL.
-      go_flat_type = lo_type.
-      gt_flat = result.
+      " the oldest goes when the handful is full
+      IF lines( gt_flat_cache ) >= c_flat_cache_max.
+        DELETE gt_flat_cache INDEX 1.
+      ENDIF.
+      INSERT VALUE #( o_type = lo_type
+                      t_comp = result ) INTO TABLE gt_flat_cache.
     ENDIF.
 
   ENDMETHOD.
@@ -21386,7 +21409,8 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
 
     " The event array is ['NAME'] or ['NAME', { options }] - the name, and
     " behind it the flags of the wire as ONE object View1.eB reads by key:
-    " queueLast (check_queue_last) and noBusy (check_no_busy). Only a flag that is set travels,
+    " queueLast (check_queue_last), noBusy (check_no_busy) and debounceMs
+    " (debounce_ms). Only a flag that is set travels,
     " and a wire without one stays the bare ['NAME']. UI5 parses the object
     " with its own expression parser, as it does an object an app passes as
     " an argument (a map literal, in 1.71 as well).
@@ -21609,8 +21633,19 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
 
     " only a value that starts with `$` or `{`, or an .eB/.eBP/.eF event
     " expression, is a candidate - every other value is string data
+    " The three names as they are written: a pattern comparison (NP) does
+    " not tell `.eB(` from `.eb(` or `.EB(`, and a text argument that merely
+    " looks like one went into the handler unquoted
+    " The first character decides for nearly every argument - all three
+    " names start with a dot, so nothing else is searched for them
     IF val(1) <> `$` AND val(1) <> `{`
-        AND val NP `.eB(*` AND val NP `.eBP(*` AND val NP `.eF(*`.
+        AND ( val(1) <> `.`
+              OR ( find( val = val
+                         sub = `.eB(` ) <> 0
+                   AND find( val = val
+                             sub = `.eBP(` ) <> 0
+                   AND find( val = val
+                             sub = `.eF(` ) <> 0 ) ).
       RETURN.
     ENDIF.
 
@@ -22216,7 +22251,14 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
   METHOD main.
 
-    IF z2ui5_cl_ui5_util_context=>check_bound_a_not_initial( config-tab ).
+    " a cell bind names its table - and an EMPTY table is initial like the
+    " dummy an unsupplied tab arrives as: with a row index it is a cell bind
+    " all the same, answered with the documented error for a row that does
+    " not exist. Taken for a plain bind it bound val as an attribute of its
+    " own and said nothing. The type is asked only for that case
+    IF z2ui5_cl_ui5_util_context=>check_bound_a_not_initial( config-tab )
+        OR ( config-tab_index <> 0
+             AND z2ui5_cl_ui5_util_context=>rtti_check_table_standard( config-tab ) = abap_true ).
       result = main_cell( val    = val
                           config = config ).
     ELSE.
@@ -25870,7 +25912,6 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   METHOD constructor.
 
     mo_action = action.
-    mo_srv_event = NEW #( ).
 
   ENDMETHOD.
   METHOD build_global_call.
@@ -25904,6 +25945,12 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   ENDMETHOD.
   METHOD queue_app_event.
 
+    " created with the first event: a roundtrip builds several frontends
+    " (the client's, the slot teardowns of a navigation, the response's
+    " slots and intent), and nearly all of them queue none
+    IF mo_srv_event IS NOT BOUND.
+      mo_srv_event = NEW #( ).
+    ENDIF.
     INSERT VALUE #( o_json = mo_srv_event->get_event_client_ajson(
                                  val   = val
                                  view  = view
