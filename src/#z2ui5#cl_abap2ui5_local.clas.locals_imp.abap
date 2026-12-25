@@ -6966,6 +6966,12 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
     " not assemble the page config where no exit could have changed it.
     METHODS set_response_exit_headers.
 
+    " A 405 names the methods the resource does take: RFC 9110 15.5.6 asks
+    " for the Allow header on it, and a client or a proxy that probed with
+    " OPTIONS reads the answer there. HEAD is one of them: the frontend's
+    " own keep-alive and session end (main)
+    METHODS set_response_allow.
+
     " What _main( ) does once the request is open: the verb decides, and
     " one catch turns whatever is raised into a 500. main( ) opens the
     " request itself - the CSRF gate asks the exit before anything is
@@ -9335,6 +9341,17 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
       CHANGING
         cs_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
 
+    "! The GET config as the installed exit leaves it, asked with the
+    "! request's context. The one place the exit is called for it: a
+    "! subclass of the shipped exit is the instance itself (set_instance,
+    "! exit_install), so its redefinition is called directly - and called
+    "! without the context it read an initial is_context, where an exit
+    "! behind the shipped one got the request's.
+    "! @parameter cs_config | the config, as the exit left it
+    CLASS-METHODS config_http_get
+      CHANGING
+        cs_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config.
+
     "! The response headers of the exit (t_security_header of the GET
     "! config) for a response that is not the page - a roundtrip, a bundle,
     "! a HEAD, an error. Every response carries them, but only the page
@@ -9399,7 +9416,7 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
     " customer exit installed set_config_http_get runs on EVERY request -
     " z2ui5_cl_ui5_http_handler=>set_response reads the exit's security
     " headers on a POST as well (security_headers) - and the tag is a
-    " constant, so the seven-fragment template ran per roundtrip for the
+    " constant, so the multi-fragment template ran per roundtrip for the
     " same string. Lazily filled on first use, not in a class
     " constructor: a class_constructor outside the PUBLIC SECTION is the
     " activation trap abap-check names, and the view builder's
@@ -9495,6 +9512,11 @@ CLASS z2ui5_cl_ui5_action DEFINITION.
         VALUE(result) TYPE string.
 
   PROTECTED SECTION.
+    "! the characters a class name an app start may name is made of - one
+    "! list for the check (app_create) and for the strip of the name the
+    "! error text quotes (app_start_safe), which must never drift apart
+    CONSTANTS c_class_name_chars TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/`.
+
     "! whether the session is stateful at the END of this roundtrip: what a
     "! set_session_stateful( ) of this request switched it to, else what the
     "! request found (z2ui5_cl_ui5_handler->mv_session_sticky)
@@ -16474,9 +16496,10 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
       gi_me = io_exit.
       " the shipped class itself and not a subclass of it: the defaults
       " and nothing else (see go_shipped). Asked once, at installation
-      DATA(lo_default) = NEW z2ui5_cl_ui5_user_exit( ).
+      " - by the name of the reference's own type, no instance is created
+      " to read it from (exit_class_lookup names the class the same way)
       IF z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_shipped )
-          = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_default ).
+          = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( lo_shipped ).
         go_shipped = lo_shipped.
       ENDIF.
     ELSE.
@@ -16725,7 +16748,7 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
 
   METHOD security_headers.
 
-    DATA(li_exit) = get_instance( ).
+    get_instance( ).
 
     " no customer code anywhere: no exit behind the shipped one, and the
     " shipped one is the instance this class created of itself. The rows
@@ -16737,8 +16760,16 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     ENDIF.
 
     DATA ls_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config.
-    li_exit->set_config_http_get( CHANGING cs_config = ls_config ).
+    config_http_get( CHANGING cs_config = ls_config ).
     result = ls_config-t_security_header.
+
+  ENDMETHOD.
+
+  METHOD config_http_get.
+
+    DATA(li_exit) = get_instance( ).
+    li_exit->set_config_http_get( EXPORTING is_context = gs_context
+                                  CHANGING  cs_config  = cs_config ).
 
   ENDMETHOD.
 
@@ -16753,7 +16784,8 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     " exit wrote before it raised is the caller's to read (see the method's
     " documentation)
     DATA(li_exit) = get_instance( ).
-    li_exit->set_config_http_post( CHANGING cs_config = cs_config ).
+    li_exit->set_config_http_post( EXPORTING is_context = gs_context
+                                   CHANGING  cs_config  = cs_config ).
 
     " reached only when the exit returned - and kept only for a request
     IF gv_context_open = abap_true.
@@ -19587,8 +19619,17 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
       IF iv_to IS INITIAL.
         CLEAR lr_child->name_ref.
       ELSE.
-        lr_child->name_ref = iv_to && shift_left( val = lr_child->name
-                                                  sub = iv_from ).
+        " the prefix ONCE: shift_left( sub ) takes every repetition of it
+        " off, and a name can repeat it - an object whose reference
+        " attribute is named like the one that holds it (a linked node,
+        " MO_NEXT->MO_NEXT->MV_X) lost a level of its path
+        DATA(lv_tail) = lr_child->name.
+        IF find( val = lv_tail
+                 sub = iv_from ) = 0.
+          lv_tail = substring( val = lv_tail
+                               off = strlen( iv_from ) ).
+        ENDIF.
+        lr_child->name_ref = iv_to && lv_tail.
       ENDIF.
       refs_below_set( iv_parent = lr_child->name
                       iv_from   = iv_from
@@ -20631,6 +20672,14 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
   METHOD check_json_token_path.
 
+    " the kind first: asked for every bound attribute of every document,
+    " and most of them are elementary - no text has to be searched and no
+    " path built to say no to those
+    IF ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+        AND ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+        AND ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+      RETURN.
+    ENDIF.
     " a path with an empty segment (`/MS_ROW//ABC/FIELD`, the client name
     " a namespaced component had before z2ui5_cl_ui5_srv_bind=>get_client_name
     " collapsed it - a draft of a session started then still carries it):
@@ -20648,19 +20697,16 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     " alone, the splice the structure's own JSON, and the component arrives
     " as the quoted string that binding exists to avoid. On the general
     " road the structure is an object and the later set replaces its member
-    DATA(lv_below) = |{ ir_attri->name_client }/|.
-    LOOP AT it_json_path INTO DATA(lv_json_path).
-      IF find( val = lv_json_path
-               sub = lv_below ) = 0.
-        RETURN.
-      ENDIF.
-    ENDLOOP.
-    CASE ir_attri->type_kind.
-      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
-          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
-          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
-        result = abap_true.
-    ENDCASE.
+    IF it_json_path IS NOT INITIAL.
+      DATA(lv_below) = |{ ir_attri->name_client }/|.
+      LOOP AT it_json_path INTO DATA(lv_json_path).
+        IF find( val = lv_json_path
+                 sub = lv_below ) = 0.
+          RETURN.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+    result = abap_true.
 
   ENDMETHOD.
 
@@ -22882,17 +22928,21 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
     " (z2ui5_if_ui5_exit=>ty_s_http_config_post-check_trust_forwarded_host).
     " The header is client-suppliable, so an installation without such a
     " proxy stops trusting it via that switch
-    DATA(lv_host) = COND string(
-        WHEN is_config-check_trust_forwarded_host = abap_true
-        THEN mo_server->get_header_field( `x-forwarded-host` ) ).
-    IF lv_host IS INITIAL.
-      lv_host = mo_server->get_header_field( `host` ).
-    ELSE.
+    DATA lv_host TYPE string.
+    IF is_config-check_trust_forwarded_host = abap_true.
+      lv_host = mo_server->get_header_field( `x-forwarded-host` ).
       SPLIT lv_host AT `,` INTO lv_host DATA(lv_rest_hosts) ##NEEDED.
       " a list is written `a, b` as often as `a,b`, and a proxy may pad the
       " one entry it sends: the blank is no part of the authority, and left
       " on it the comparison with the Origin fails every POST with a 403
       lv_host = condense( lv_host ).
+    ENDIF.
+    " ... and a header whose first entry is EMPTY (`, internal:8000`, a lone
+    " blank) names no authority at all: the Host header decides then, as
+    " without the header. Left empty there was nothing to compare the
+    " Origin with, and nothing to compare is an allowed request
+    IF lv_host IS INITIAL.
+      lv_host = mo_server->get_header_field( `host` ).
     ENDIF.
 
     result = _check_csrf_rejected( active  = abap_true
@@ -22949,7 +22999,7 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
     ELSE.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `EMPTY_HTTP_HANDLER_CALL_ERROR`.
+          val = `EMPTY_HTTP_HANDLER_CALL_ERROR - pass the ICF server object, or both req and res`.
     ENDIF.
 
   ENDMETHOD.
@@ -23103,6 +23153,8 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
                                    v = `0` ).
     ENDIF.
 
+    set_response_allow( ).
+
     " the exit's own headers (see set_response_exit_headers)
     set_response_exit_headers( ).
 
@@ -23127,6 +23179,15 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
         mo_server->set_header_field( n = `sap-contextid`
                                      v = lv_contextid ).
       ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD set_response_allow.
+
+    IF ms_res-status_code = 405.
+      mo_server->set_header_field( n = `Allow`
+                                   v = `GET, HEAD, POST` ).
     ENDIF.
 
   ENDMETHOD.
@@ -23367,7 +23428,12 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
 
     DATA(lv_nl) = z2ui5_cl_ui5_util_context=>cv_char_util_newline.
 
-    result = |abap2UI5 { z2ui5_if_app=>version } - unhandled exception in a { method } request| &&
+    " a failure before the request was read (get_req_info) knows no method
+    " yet - the line then says so instead of leaving a gap in its place
+    DATA(lv_request) = COND string( WHEN method IS INITIAL
+                                    THEN `an HTTP request`
+                                    ELSE |a { method } request| ).
+    result = |abap2UI5 { z2ui5_if_app=>version } - unhandled exception in { lv_request }| &&
              lv_nl && lv_nl && z2ui5_cx_ui5_util_error=>get_text_full( val ).
 
   ENDMETHOD.
@@ -23540,8 +23606,7 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
   METHOD config_http_get.
 
     IF sv_config_http_get_set = abap_false.
-      DATA(lo_user_exit) = z2ui5_cl_ui5_user_exit=>get_instance( ).
-      lo_user_exit->set_config_http_get( CHANGING cs_config = ss_config_http_get ).
+      z2ui5_cl_ui5_user_exit=>config_http_get( CHANGING cs_config = ss_config_http_get ).
       sv_config_http_get_set = abap_true.
     ENDIF.
     result = ss_config_http_get.
@@ -25343,8 +25408,10 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " - a declaration other than the one last sent (ms_timer_sent).
     " An unchanged running timer sends nothing, so a tick that changed
     " nothing still answers with the draft it continued (main_end_reuse).
+    " The frontend is created where an event is queued, not up here: this
+    " runs at the end of every roundtrip, nearly all of them have no timer,
+    " and a frontend brings an event service with it
     DATA(lo_app) = mo_action->mo_app.
-    DATA(lo_front) = NEW z2ui5_cl_ui5_frontend( mo_action ).
 
     IF lo_app->ms_timer IS INITIAL.
       " no timer: stop the one this app had running, and the one
@@ -25354,7 +25421,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " same roundtrip still wins
       IF lo_app->ms_timer_sent IS NOT INITIAL
           OR mo_action->ms_next-check_timer_end = abap_true.
-        lo_front->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
+        NEW z2ui5_cl_ui5_frontend( mo_action )->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
         DATA(ls_stop) = mo_action->ms_next-s_action-t_custom[ lines( mo_action->ms_next-s_action-t_custom ) ].
         DELETE mo_action->ms_next-s_action-t_custom INDEX lines( mo_action->ms_next-s_action-t_custom ).
         INSERT ls_stop INTO mo_action->ms_next-s_action-t_custom INDEX 1.
@@ -25369,12 +25436,13 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    lo_front->queue_app_event( val   = z2ui5_if_client=>cs_event-start_timer
-                               t_arg = VALUE #( ( lo_app->ms_timer-event )
-                                                ( |{ lo_app->ms_timer-delay_ms }| )
-                                                ( COND #( WHEN lo_app->ms_timer-no_busy = abap_true
-                                                          THEN `X` ) )
-                                                ( `X` ) ) ).
+    NEW z2ui5_cl_ui5_frontend( mo_action )->queue_app_event(
+        val   = z2ui5_if_client=>cs_event-start_timer
+        t_arg = VALUE #( ( lo_app->ms_timer-event )
+                         ( |{ lo_app->ms_timer-delay_ms }| )
+                         ( COND #( WHEN lo_app->ms_timer-no_busy = abap_true
+                                   THEN `X` ) )
+                         ( `X` ) ) ).
     lo_app->ms_timer_sent = lo_app->ms_timer.
 
   ENDMETHOD.
@@ -26128,10 +26196,16 @@ CLASS kHGwlDlmCVWAOghTmJUTzVTfeceYnU IMPLEMENTATION.
         " zero instant (format_timestamp) - kept, it reached a
         " DateTimePicker as 0000-00-00 in place of the control's own default.
         " The one spelling no other value has, the fraction of timestampl
-        " included
-        result = xsdbool( is_node-value IS INITIAL
-                       OR find( val   = is_node-value
-                                regex = `^0000-00-00T00:00:00(\.0+)?Z$` ) = 0 ) ##REGEX_POSIX.
+        " included.
+        " The pattern is asked only of a value that starts like the zero
+        " instant: this runs once per string cell of a bound table, and a
+        " POSIX pattern is compiled anew on every call
+        IF is_node-value IS INITIAL.
+          result = abap_true.
+        ELSEIF strlen( is_node-value ) >= 20 AND is_node-value(11) = `0000-00-00T`.
+          result = xsdbool( find( val   = is_node-value
+                                  regex = `^0000-00-00T00:00:00(\.0+)?Z$` ) = 0 ) ##REGEX_POSIX.
+        ENDIF.
     ENDCASE.
 
   ENDMETHOD.
@@ -26315,9 +26389,10 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " in a string_table is the EMPTY string, which the former test
         " `lv_arg <> ` `` read as ON. The single space an app wrote for
         " `false` before still means off
+        DATA(lv_flag) = to_upper( condense( lv_arg ) ).
         z2ui5_if_client~app_state_set_active( xsdbool( lines( t_arg ) = 0
-                                                       OR to_upper( condense( lv_arg ) ) = `X`
-                                                       OR to_upper( condense( lv_arg ) ) = `TRUE` ) ).
+                                                       OR lv_flag = `X`
+                                                       OR lv_flag = `TRUE` ) ).
         RETURN.
 
       WHEN z2ui5_if_client=>cs_event-start_timer
@@ -26962,7 +27037,10 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
   METHOD on_init.
 
     reset_button_state( ).
-    ms_home-classname = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( NEW z2ui5_cl_ui5_app_hi_world( ) ).
+    " the name of the reference's type - no instance of the app is created
+    " to read it from (check_class names a class the same way)
+    DATA lo_hi_world TYPE REF TO z2ui5_cl_ui5_app_hi_world.
+    ms_home-classname = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( lo_hi_world ).
 
   ENDMETHOD.
 
@@ -27825,9 +27903,12 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " bookmark of any of them must last until the expiry. A failure here
     " costs nothing but the draft's earlier end: the save above is done
     " and committed, and cleanup( ) still takes the draft by age
+    IF mv_app_state_active = abap_true.
+      RETURN.
+    ENDIF.
     DATA(ls_config) = VALUE z2ui5_if_ui5_exit=>ty_s_http_config_post( ).
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
-    IF ls_config-draft_keep_per_chain <= 0 OR mv_app_state_active = abap_true.
+    IF ls_config-draft_keep_per_chain <= 0.
       RETURN.
     ENDIF.
     TRY.
@@ -30987,7 +31068,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " helper never meant to be an entry point. Refused like an unknown class.
     DATA li_app_type TYPE REF TO z2ui5_if_app.
     DATA(lv_app_intf) = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( li_app_type ).
-    IF lv_app_start CN `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/`
+    IF lv_app_start CN c_class_name_chars
         OR z2ui5_cl_ui5_util_context=>rtti_check_class_impl_intf( class = lv_app_start
                                                                   intf  = lv_app_intf ) = abap_false.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
@@ -31096,7 +31177,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " the response body
     result = z2ui5_cl_ui5_util_context=>c_filter_chars(
         val     = val
-        allowed = `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/` ).
+        allowed = c_class_name_chars ).
 
   ENDMETHOD.
 
@@ -31145,6 +31226,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " bounded like any walk of a chain that a broken draft could close
     DATA(lv_next) = mo_app->ms_draft-id_prev_app_stack.
     DATA(lv_count) = 0.
+    DATA(li_store) = z2ui5_cl_ui5_srv_draft=>get_instance( ).
     WHILE lv_next IS NOT INITIAL AND lv_count < 50.
       IF lv_next = id.
         result = abap_true.
@@ -31154,7 +31236,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
       TRY.
           " the id chain only: a db_load( ) parsed every ancestor's whole
           " state (asXML, attribute load, buffer insert) to read one field
-          lv_next = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_info( lv_next )-id_prev_app_stack.
+          lv_next = li_store->read_info( lv_next )-id_prev_app_stack.
         CATCH cx_root.
           " an expired link ends the stack the way Back would find it
           RETURN.
