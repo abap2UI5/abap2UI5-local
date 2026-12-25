@@ -477,6 +477,18 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE REF TO cl_abap_typedescr.
 
+    "! Do the data objects behind two references have the same type - false
+    "! when they do not, and when either reference is not bound. The question
+    "! to ask before two generically typed values are compared: values of two
+    "! types are converted first, and two that are not comparable at all are
+    "! a runtime error no CATCH reaches
+    CLASS-METHODS rtti_check_same_type
+      IMPORTING
+        a             TYPE REF TO data
+        b             TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
     " one component of a flat structure, with the one fact a JSON writer
     " decides by: json_kind is B for a boolean (abap_bool and its DDIC
     " twins, by type name - as ajson tells them apart), N for a number
@@ -7454,8 +7466,16 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
     METHODS check_json_token_path
       IMPORTING
         ir_attri      TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri
+        it_json_path  TYPE string_table OPTIONAL
       RETURNING
         VALUE(result) TYPE abap_bool.
+
+    "! the client names of the attributes bound with json = abap_true -
+    "! what check_json_token_path needs to know of the other attributes,
+    "! read once for a document and empty for nearly every app
+    METHODS json_bound_paths
+      RETURNING
+        VALUE(result) TYPE string_table.
 
     "! a bound table or structure through the fast path: when the value
     "! takes it, its JSON is kept on cs_fast and a token set into the tree
@@ -7675,6 +7695,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
         ir_before     TYPE REF TO data
         ir_after      TYPE REF TO data
         iv_kind       TYPE string
+        iv_name       TYPE string OPTIONAL
       RETURNING
         VALUE(result) TYPE abap_bool.
   PRIVATE SECTION.
@@ -9410,6 +9431,11 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
     CLASS-METHODS exit_instantiate
       IMPORTING
         iv_class_name TYPE string.
+
+    " what exit_instantiate bound, put where it is called from: a subclass
+    " of this class answers as the instance itself, never as a customer
+    " exit the shipped body dispatches to (see there)
+    CLASS-METHODS exit_install.
   PRIVATE SECTION.
 ENDCLASS.
 CLASS z2ui5_cl_ui5_action DEFINITION.
@@ -14175,7 +14201,10 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     ENDIF.
 
     DATA(lv_type_kind) = rtti_get_type_kind( val ).
+    " both byte-like kinds: an xstring renders as its hex digits exactly
+    " like a fixed-length x does
     result = xsdbool( lv_type_kind = cl_abap_datadescr=>typekind_hex
+                      OR lv_type_kind = cl_abap_datadescr=>typekind_xstring
                       OR rtti_check_typekind_number( lv_type_kind ) = abap_true ).
 
   ENDMETHOD.
@@ -14452,6 +14481,19 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     IF sy-subrc <> 0.
       CLEAR result.
     ENDIF.
+
+  ENDMETHOD.
+
+  METHOD rtti_check_same_type.
+
+    IF a IS NOT BOUND OR b IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    TRY.
+        result = CAST cl_abap_datadescr( rtti_describe_by_data_ref( a ) )->applies_to_data_ref( b ).
+      CATCH cx_root.
+        result = abap_false.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -16042,6 +16084,15 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
       IF <comp> IS NOT ASSIGNED.
         CONTINUE.
       ENDIF.
+      " an attribute that holds nothing says nothing: an exception class
+      " with a public attribute TEXT or TYPE it does not fill (the text
+      " comes from its T100 key or text id) lost the get_text( ) and the
+      " severity handed in with is_msg to that empty value - a message box
+      " with no text. A part nothing was handed in for stays initial either
+      " way
+      IF <comp> IS INITIAL.
+        CONTINUE.
+      ENDIF.
       result = msg_map( name = ls_attri_o->name
                         val  = <comp>
                         msg  = result ).
@@ -16468,6 +16519,27 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
           EXPORTING
             val = lx.
     ENDTRY.
+
+    exit_install( ).
+
+  ENDMETHOD.
+
+  METHOD exit_install.
+
+    " The lookup names every class that implements the interface, and a
+    " subclass of this class implements it by inheritance - the shape an
+    " installation writes to "extend" the defaults. Bound as gi_user_exit
+    " it is the customer exit the shipped set_config_http_get/post dispatch
+    " to, and a method it does not redefine (or redefines with a super->
+    " call) IS that shipped body: it finds gi_user_exit bound, calls
+    " itself, and every request of the system ends in a stack overflow.
+    " set_instance( ) has always installed such an instance as gi_me; the
+    " lookup path does the same here. Its own redefinitions run, everything
+    " else is the default, and the class stays named as the exit installed
+    IF gi_user_exit IS INSTANCE OF z2ui5_cl_ui5_user_exit.
+      gi_me = gi_user_exit.
+      CLEAR gi_user_exit.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -19964,6 +20036,19 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
     FIELD-SYMBOLS <old> TYPE STANDARD TABLE.
     FIELD-SYMBOLS <new> TYPE STANDARD TABLE.
+    " A value behind a data reference can come back with ANOTHER type: the
+    " app created the reference anew (a table built at runtime, one column
+    " more). The two are then not compared as values - tables of different
+    " line types do not compare at all, which is a runtime error no CATCH
+    " reaches, and two elementary types are converted first and can come
+    " out equal. Another type is a change. Asked only where the type can
+    " move at all: a reference in the attribute's path
+    IF iv_name CS `->`
+        AND z2ui5_cl_ui5_util_context=>rtti_check_same_type( a = ir_before
+                                                             b = ir_after ) = abap_false.
+      result = abap_true.
+      RETURN.
+    ENDIF.
     " A late edit otherwise compares the entire unchanged prefix twice,
     " first here and then to collect cells. Keep native equality for
     " shared, unchanged tables and for changes away from the last row.
@@ -20069,7 +20154,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
       IF values_differ( ir_before = lr_snap->o_data
                         ir_after  = lr_ref
-                        iv_kind   = lr_attri->type_kind ) = abap_true OR ( lr_snap->t_ref IS NOT INITIAL
+                        iv_kind   = lr_attri->type_kind
+                        iv_name   = lr_attri->name ) = abap_true OR ( lr_snap->t_ref IS NOT INITIAL
           AND snapshot_refs_changed( lr_snap->t_ref ) = abap_true ).
         result-changed = abap_true.
         IF lv_collect = abap_false.
@@ -20405,6 +20491,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
         " written as text directly and spliced into the stringified tree
         " afterwards - its tokens and their JSON live here
         DATA ls_fast TYPE ty_s_fast_state.
+        DATA(lt_json_path) = json_bound_paths( ).
 
         LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri) "#EC CI_SORTSEQ
              WHERE bind = abap_true
@@ -20455,7 +20542,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
           ENDIF.
 
           " the two token roads - the fast path, then the namespaced one
-          IF check_json_token_path( lr_attri ) = abap_true.
+          IF check_json_token_path( ir_attri     = lr_attri
+                                    it_json_path = lt_json_path ) = abap_true.
             json_fast_set( EXPORTING ir_ref    = lr_ref
                                      ir_attri  = lr_attri
                                      io_result = li_ajson_result
@@ -20553,12 +20641,35 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
              sub = `//` ) >= 0.
       RETURN.
     ENDIF.
+    " an attribute bound with json = abap_true BELOW this one - a component
+    " of the structure, bound on its own - is set into the tree after it,
+    " as a parsed node under this one's path. A token there is a string
+    " node, which has no place for a member: the stringify writes the token
+    " alone, the splice the structure's own JSON, and the component arrives
+    " as the quoted string that binding exists to avoid. On the general
+    " road the structure is an object and the later set replaces its member
+    DATA(lv_below) = |{ ir_attri->name_client }/|.
+    LOOP AT it_json_path INTO DATA(lv_json_path).
+      IF find( val = lv_json_path
+               sub = lv_below ) = 0.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
     CASE ir_attri->type_kind.
       WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
         result = abap_true.
     ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD json_bound_paths.
+
+    LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri) "#EC CI_SORTSEQ
+         WHERE bind = abap_true AND check_json = abap_true.
+      INSERT lr_attri->name_client INTO TABLE result.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -22778,6 +22889,10 @@ CLASS z2ui5_cl_ui5_http_handler IMPLEMENTATION.
       lv_host = mo_server->get_header_field( `host` ).
     ELSE.
       SPLIT lv_host AT `,` INTO lv_host DATA(lv_rest_hosts) ##NEEDED.
+      " a list is written `a, b` as often as `a,b`, and a proxy may pad the
+      " one entry it sends: the blank is no part of the authority, and left
+      " on it the comparison with the Origin fails every POST with a 403
+      lv_host = condense( lv_host ).
     ENDIF.
 
     result = _check_csrf_rejected( active  = abap_true
@@ -24788,6 +24903,23 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
                       status_code   = 200
                       status_reason = `OK` ).
 
+    " A request that started in a stateful session and is answered by a
+    " container whose flag is down, with no switch on the way: an app
+    " start inside the session - Back/Forward restoring a route, a hash
+    " edited by hand, the start page - whose app never touched the switch.
+    " The host drops its handler for such a container (check_session_keep),
+    " so nothing holds the session any more; left as it was, the server
+    " kept it stateful - the locks and the roll area of the app that was
+    " left - until it timed out, and no later set_session_stateful(
+    " abap_false ) could reach it, every following request starting
+    " stateless. The server is told here what the host is about to do
+    IF mv_session_sticky = abap_true
+        AND result-s_stateful-switched = abap_false
+        AND check_session_keep( ) = abap_false.
+      result-s_stateful-active   = 0.
+      result-s_stateful-switched = abap_true.
+    ENDIF.
+
     " after the draft save (main_end_save) and its commit - see the LUW note
     " on z2ui5_if_ui5_monitor
     monitor_notify( ).
@@ -24806,8 +24938,14 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     ENDIF.
     mo_action = io_action_before.
     CLEAR mo_action->ms_next.
+    " the state the FAILED request started in is the session's
+    " (mv_session_sticky), which the host sets before every main( ). Not the
+    " start state of the action put back: that one is the request BEFORE
+    " this one, and for the roundtrip that switched the session on it reads
+    " abap_false - the first failure after set_session_stateful( ) then
+    " dropped the handler of a session the server still held stateful
     IF mo_action->mo_app IS BOUND.
-      mo_action->mo_app->mv_check_sticky = mo_action->mv_check_sticky_start.
+      mo_action->mo_app->mv_check_sticky = mv_session_sticky.
     ENDIF.
 
   ENDMETHOD.
@@ -25055,13 +25193,15 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " launchpad ComponentData travels on its own session cadence, so a
       " block-carrying request WITHOUT it must not wipe what the draft
       " stored - the IF below only overwrites when the request carries one
-      mo_action->mo_app->ms_session = VALUE #( s_ui5         = ms_request-s_front-s_ui5
-                                               s_device      = ms_request-s_front-s_device
-                                               origin        = ms_request-s_front-origin
-                                               pathname      = ms_request-s_front-pathname
-                                               search        = ms_request-s_front-search
-                                               comp_data     = mo_action->mo_app->ms_session-comp_data
-                                               nav_mode_sent = mo_action->mo_app->ms_session-nav_mode_sent ).
+      " So the block's own five fields are assigned one by one and the two
+      " kept ones are simply not touched. A VALUE #( ) naming them from
+      " the structure it is assigned to does NOT keep them: the target is
+      " cleared before its operands are evaluated, and both arrived empty
+      mo_action->mo_app->ms_session-s_ui5    = ms_request-s_front-s_ui5.
+      mo_action->mo_app->ms_session-s_device = ms_request-s_front-s_device.
+      mo_action->mo_app->ms_session-origin   = ms_request-s_front-origin.
+      mo_action->mo_app->ms_session-pathname = ms_request-s_front-pathname.
+      mo_action->mo_app->ms_session-search   = ms_request-s_front-search.
       IF ms_request-s_front-o_comp_data IS BOUND.
         TRY.
             mo_action->mo_app->ms_session-comp_data = ms_request-s_front-o_comp_data->stringify( ).
@@ -25572,6 +25712,13 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
     result-check_error = abap_true.
     result-error_text  = z2ui5_cx_ui5_util_error=>get_text_full( ix_error ).
+    " whose LUW it is on the error path is decided by the state the request
+    " STARTED in - the CATCH of main( ) rolls back by it - and not by the
+    " container's flag, which the app may have switched in the very main( )
+    " that raised: an app that switched the session off and failed still
+    " holds its uncommitted work (a monitor told "not sticky" would commit
+    " it), one that switched it on and failed was rolled back
+    result-check_sticky = mv_session_sticky.
 
     " the root cause is the innermost link - bounded like get_text_full's
     " walk, so a chain that loops cannot hold the request
