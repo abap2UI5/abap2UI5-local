@@ -8188,6 +8188,26 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
+    "! whether the value behind the reference is a SORTED table - the one
+    "! kind whose rows are not where the client's array has them
+    METHODS check_table_sorted
+      IMPORTING
+        ir_ref        TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
+    "! a text member of a whole value - for a CHARACTER or a NUMERIC TEXT
+    "! field - checked the way a cell of that kind is (delta_check_fits,
+    "! delta_check_numc) before to_abap( ) assigns it unchecked
+    METHODS json_to_abap_text
+      IMPORTING
+        io_json      TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path      TYPE string
+        ir_comp      TYPE REF TO data
+        iv_type_kind TYPE string
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
     "! The references of the structure behind ir_ref and of the structures
     "! below it - not of table rows, which to_abap( ) builds anew - each
     "! with the reference it holds now: to_abap( ) clears the whole target,
@@ -18029,6 +18049,14 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         IF lo_val_front IS BOUND.
           json_to_abap( io_json = lo_val_front
                         ir_ref  = lr_ref ).
+          " a whole ARRAY into a SORTED table: the rows are where the key
+          " puts them, not where the client's array has them, and the
+          " client addresses its next cell edit by position - it is told,
+          " as after an edit that changed a sort key (delta_apply_keyed)
+          IF lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-array
+              AND check_table_sorted( lr_ref ) = abap_true.
+            mo_model->mv_client_stale = abap_true.
+          ENDIF.
         ELSE.
           scalar_apply( io_model     = io_model
                         iv_path      = iv_path
@@ -18164,6 +18192,10 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     "    edits here: to_abap accepts even impossible calendar dates
     "  - a text for a CHARACTER field that is longer than the field is
     "    refused (delta_check_fits), as it is in a cell
+    "  - a text for a NUMERIC TEXT field that is no number it can hold is
+    "    refused (delta_check_numc), as it is in a cell: an Input bound to
+    "    a member of a structure sends the structure whole, so this is the
+    "    road a form field takes
     "  - a STRUCTURE or a TABLE is walked into
     CASE iv_type_kind.
 
@@ -18192,20 +18224,12 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
                                iv_val  = |{ lv_digits(2) }:{ lv_digits+2(2) }:{ lv_digits+4(2) }| ).
         ENDIF.
 
-      WHEN c_type_kind_char.
-        " to_abap( ) assigns the text as it comes, and the field keeps the
-        " front of it. Assigned here first - into the target to_abap( ) is
-        " about to fill anyway, or into the scratch line of a table - and
-        " refused with the whole value when it does not fit
-        IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-string.
-          RETURN.
-        ENDIF.
-        FIELD-SYMBOLS <comp> TYPE any.
-        ASSIGN ir_comp->* TO <comp>.
-        DATA(lv_text) = io_json->get_string( iv_path ).
-        <comp> = lv_text.
-        delta_check_fits( iv_value = lv_text
-                          iv_comp  = <comp> ).
+      WHEN c_type_kind_char
+          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
+        json_to_abap_text( io_json      = io_json
+                           iv_path      = iv_path
+                           ir_comp      = ir_comp
+                           iv_type_kind = iv_type_kind ).
 
       WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2
@@ -18218,6 +18242,57 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
                               CHANGING  ct_col_kind = lt_col_kind ).
 
     ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD check_table_sorted.
+
+    DATA(lo_type) = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_ref ).
+    IF lo_type->kind <> cl_abap_typedescr=>kind_table.
+      RETURN.
+    ENDIF.
+    result = xsdbool( CAST cl_abap_tabledescr( lo_type )->table_kind = cl_abap_tabledescr=>tablekind_sorted ).
+
+  ENDMETHOD.
+
+  METHOD json_to_abap_text.
+
+    " a text or a number is what a cell of these kinds takes
+    " (delta_apply_scalar); anything else is to_abap( )'s to judge
+    DATA(lv_node_type) = io_json->get_node_type( iv_path ).
+    IF lv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-string
+        AND lv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-number.
+      RETURN.
+    ENDIF.
+    FIELD-SYMBOLS <comp> TYPE any.
+    ASSIGN ir_comp->* TO <comp>.
+    DATA(lv_text) = io_json->get_string( iv_path ).
+
+    IF iv_type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
+      " to_abap( ) assigns the text as it comes, and the field keeps the
+      " front of it. Assigned here first - into the target to_abap( ) is
+      " about to fill anyway, or into the scratch line of a table - and
+      " refused with the whole value when it does not fit
+      <comp> = lv_text.
+      delta_check_fits( iv_value = lv_text
+                        iv_comp  = <comp> ).
+      RETURN.
+    ENDIF.
+
+    " A numeric text: to_abap( ) assigns it unchecked too - on a system
+    " `12a45` loses the letter and `123456` its first digit, without a word.
+    " What the field already holds is no edit and is not judged (a field
+    " that came from the database with something else than digits in it
+    " would otherwise refuse every edit of its siblings), and neither is a
+    " text of blanks, which is how such a field ships when it is unfilled
+    DATA lv_held TYPE string.
+    lv_held = <comp>.
+    IF lv_text = lv_held OR lv_text CO ` `.
+      RETURN.
+    ENDIF.
+    <comp> = lv_text.
+    delta_check_numc( iv_value = lv_text
+                      iv_comp  = <comp> ).
 
   ENDMETHOD.
 
@@ -26908,7 +26983,7 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     " in ONE backend place, next to its app-part half (see
     " z2ui5_cl_ui5_handler=>hash_get_shell_part, which mirrors
     " Router.splitHash) - never re-implement it here.
-    DATA(ls_front) = mo_action->mo_handler->ms_request-s_front.
+    DATA(lr_front) = REF #( mo_action->mo_handler->ms_request-s_front ).
     " the KEEP route of this app and draft - 'app/<CLASS>/<DRAFT>', the
     " pattern Router.patternFor writes and Router.startRoute restores (a
     " namespaced class keeps its slashes: 'app//NS/CL_X/<DRAFT>'). Until
@@ -26926,12 +27001,12 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     " the composed link would be FLP-URL#/state, which the launchpad cannot
     " route back into this app
     DATA(lv_shell) = z2ui5_cl_ui5_handler=>hash_get_shell_part(
-                         iv_hash             = ls_front-hash
+                         iv_hash             = lr_front->hash
                          check_bare_is_shell = abap_true ).
 
     result = COND #( WHEN lv_shell IS INITIAL
-                     THEN |{ ls_front-origin }{ ls_front-pathname }{ ls_front-search }#/{ lv_state }|
-                     ELSE |{ ls_front-origin }{ ls_front-pathname }{ ls_front-search }#{ lv_shell }&/{ lv_state }| ).
+                     THEN |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#/{ lv_state }|
+                     ELSE |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#{ lv_shell }&/{ lv_state }| ).
 
   ENDMETHOD.
   METHOD z2ui5_if_client~set_session_stateful.
@@ -27112,9 +27187,15 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
                 CREATE OBJECT li_app_config TYPE (c_class_icf_config_old).
             ENDTRY.
             client->nav_app_call( li_app_config ).
-          CATCH cx_root.
+          CATCH cx_sy_create_object_error.
             client->message_box_display(
                 text = `The configuration app is not installed on this system`
+                type = `error` ).
+          CATCH cx_root INTO DATA(lx_config).
+            " installed, and its start failed: that failure's own text, and
+            " not the claim that the class is missing
+            client->message_box_display(
+                text = lx_config->get_text( )
                 type = `error` ).
         ENDTRY.
 
