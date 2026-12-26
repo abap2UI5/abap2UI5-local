@@ -273,6 +273,10 @@ CLASS z2ui5_cl_ui5_srv_monitor DEFINITION CREATE PRIVATE.
     CLASS-METHODS monitor_class_lookup
       RETURNING
         VALUE(result) TYPE string.
+
+    CLASS-METHODS cache_lookup
+      IMPORTING iv_class      TYPE string
+      RETURNING VALUE(result) TYPE REF TO z2ui5_if_ui5_monitor.
   PRIVATE SECTION.
 ENDCLASS.
 CLASS z2ui5_cl_ui5_util_context DEFINITION
@@ -445,7 +449,7 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
     CLASS-METHODS msg_get_t
       IMPORTING
         !val          TYPE any
-        !val2         TYPE any OPTIONAL
+        val2          TYPE any OPTIONAL
       RETURNING
         VALUE(result) TYPE ty_t_msg.
 
@@ -473,6 +477,18 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE REF TO cl_abap_typedescr.
 
+    "! Do the data objects behind two references have the same type - false
+    "! when they do not, and when either reference is not bound. The question
+    "! to ask before two generically typed values are compared: values of two
+    "! types are converted first, and two that are not comparable at all are
+    "! a runtime error no CATCH reaches
+    CLASS-METHODS rtti_check_same_type
+      IMPORTING
+        a             TYPE REF TO data
+        b             TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
     " one component of a flat structure, with the one fact a JSON writer
     " decides by: json_kind is B for a boolean (abap_bool and its DDIC
     " twins, by type name - as ajson tells them apart), N for a number
@@ -496,17 +512,20 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
     TYPES ty_t_flat_comp TYPE STANDARD TABLE OF ty_s_flat_comp WITH DEFAULT KEY.
 
     "! The components of the FLAT structure behind a data reference - the
-    "! structure itself, or the line of the STANDARD table it points to -
+    "! structure itself, or the line of the table it points to -
     "! each with its json_kind (see the type). The components of an include
     "! are listed in its place, under the names the structure addresses
     "! them by (a RENAMING WITH SUFFIX applied, an include of an include
     "! resolved): the included view of the structure, which is what ajson
-    "! walks. Empty when the reference points to anything else (a scalar, a
-    "! sorted or hashed table, a table of scalars), when any component - an
+    "! walks. A table of any kind is asked for its row type - standard,
+    "! sorted or hashed; the answer does not say which (see
+    "! rtti_check_table_standard). Empty when the reference points to
+    "! anything else (a scalar, a table of scalars), when any component - an
     "! included one too - is no elementary one (a nested structure, a
     "! table, a reference), or when a component has no json_kind - so a
     "! caller that gets rows can write every cell of every row as a scalar,
-    "! and one that gets none takes the general road
+    "! and one that gets none takes the general road.
+    "! Never raises.
     CLASS-METHODS rtti_get_flat_components
       IMPORTING
         val           TYPE REF TO data
@@ -536,20 +555,15 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE abap_bool.
 
-    " depth guards the mutual recursion between these two (an include whose
-    " expansion reaches itself would otherwise be an unbounded stack) - same
-    " idea as cv_chain_max in z2ui5_cx_ui5_util_error
+    "! Components of a structure with its includes resolved - the included
+    "! view of the structure (cl_abap_structdescr->get_included_view), which
+    "! is what rtti_get_flat_components and ajson read: every component
+    "! under the name the structure addresses it by, the RENAMING suffix of
+    "! an include added, an include of an include resolved.
+    "! Raises when the type is no structure.
     CLASS-METHODS rtti_get_t_attri_by_include
       IMPORTING
         !type         TYPE REF TO cl_abap_datadescr
-        depth         TYPE i DEFAULT 0
-      RETURNING
-        VALUE(result) TYPE abap_component_tab.
-
-    CLASS-METHODS expand_components
-      IMPORTING
-        val           TYPE abap_component_tab
-        depth         TYPE i DEFAULT 0
       RETURNING
         VALUE(result) TYPE abap_component_tab.
 
@@ -990,16 +1004,16 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE xstring.
 
-    " read_description defaults to off: filling it costs one repository
-    " read PER implementing class (SEO_CLASS_READ / XCO) and the one
-    " framework caller - user-exit discovery, once per HTTP request - only
-    " ever reads the classname
+    "! Classes that implement an interface.
+    "! Raises when the repository lookup fails - SEO_INTERFACE_IMPLEM_GET_ALL
+    "! on Standard ABAP, XCO on ABAP Cloud - so that a lookup that failed is
+    "! not read as "no class implements it". An interface the repository
+    "! does not know has no classes: the result is empty.
     CLASS-METHODS rtti_get_classes_impl_intf
       IMPORTING
-        val              TYPE clike
-        read_description TYPE abap_bool DEFAULT abap_false
+        val           TYPE clike
       RETURNING
-        VALUE(result)    TYPE ty_t_classes.
+        VALUE(result) TYPE ty_t_classes.
 
     " abap_true for values that can be rendered into a text without a
     " conversion dump - the elementary types. Anything structured (struct,
@@ -1036,12 +1050,6 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
         VALUE(result) TYPE ty_t_name_value.
 
   PROTECTED SECTION.
-    CLASS-METHODS rtti_get_class_descr_on_cloud
-      IMPORTING
-        classname     TYPE clike
-      RETURNING
-        VALUE(result) TYPE string.
-
     TYPES ty_p_seconds TYPE p LENGTH 16 DECIMALS 7.
 
     " a timestamp as seconds since 1970-01-01 - see time_diff_milliseconds
@@ -1095,6 +1103,19 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE abap_bool.
 
+    " the one call of cl_abap_typedescr=>describe_by_data_ref: the
+    " description of the data object behind a data reference, unbound for a
+    " reference that is not bound. REFERENCE_IS_INITIAL is a classic
+    " exception - a functional call ends in a runtime error no CATCH
+    " reaches - so the call is written with EXCEPTIONS, and written once:
+    " every method that describes a reference asks here and decides itself
+    " what an unbound answer means (an empty result, or its own exception)
+    CLASS-METHODS rtti_describe_by_data_ref
+      IMPORTING
+        val           TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE REF TO cl_abap_typedescr.
+
     " the type half of rtti_check_wide_numbers, walked like
     " rtti_check_namespaced_type
     CLASS-METHODS rtti_check_wide_numbers_type
@@ -1138,17 +1159,15 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
 
     CLASS-METHODS rtti_get_classes_intf_cloud
       IMPORTING
-        val              TYPE clike
-        read_description TYPE abap_bool DEFAULT abap_false
+        val           TYPE clike
       RETURNING
-        VALUE(result)    TYPE ty_t_classes.
+        VALUE(result) TYPE ty_t_classes.
 
     CLASS-METHODS rtti_get_classes_intf_std
       IMPORTING
-        val              TYPE clike
-        read_description TYPE abap_bool DEFAULT abap_false
+        val           TYPE clike
       RETURNING
-        VALUE(result)    TYPE ty_t_classes.
+        VALUE(result) TYPE ty_t_classes.
     CLASS-METHODS msg_map
       IMPORTING
         name          TYPE clike
@@ -1156,6 +1175,26 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
         msg           TYPE ty_s_msg
       RETURNING
         VALUE(result) TYPE ty_s_msg.
+
+    "! the component of ty_s_msg a component name is mapped to (ID for ID,
+    "! MSGID and ARBGB, V1 for MESSAGE_V1, MSGV1 and V1 ...) - empty for a
+    "! name that is no message component. The one list of these names:
+    "! msg_map sets by it, msg_check_struct asks it
+    CLASS-METHODS msg_map_target
+      IMPORTING
+        name          TYPE clike
+      RETURNING
+        VALUE(result) TYPE string.
+
+    "! whether a structure of this type can carry a message: it has a
+    "! component msg_map maps (by name, and of a kind that is mapped - not a
+    "! table, a structure or a reference) or an ITEM that holds messages
+    "! (msg_get_internal). The RAP shape is asked by check_is_rap_struct
+    CLASS-METHODS msg_check_struct
+      IMPORTING
+        val           TYPE any
+      RETURNING
+        VALUE(result) TYPE abap_bool.
 
     CLASS-METHODS msg_get_internal
       IMPORTING
@@ -1167,7 +1206,10 @@ CLASS z2ui5_cl_ui5_util_context DEFINITION
       RETURNING
         VALUE(result) TYPE ty_t_msg.
 
-    "! the rows of a table, the RAP shape decided on the first structured row
+    "! the rows of a table. Two things are properties of the row type and
+    "! decided on the first structured row: the RAP shape, and whether a row
+    "! can carry a message at all (msg_check_struct) - a table whose rows
+    "! cannot has no messages, and no row of it is mapped
     CLASS-METHODS msg_get_internal_tab
       IMPORTING
         it_tab        TYPE ANY TABLE
@@ -1518,7 +1560,7 @@ ENDCLASS.
 * once the handler has written the node's path into its tail. Source:
 * bundle/webapp/, every file outside the devtools bundle and the
 * custom controls bundle, and bundle/tail/embed.js behind them.
-* 37 files: z2ui5/Component.js, z2ui5/controller/App.controller.js,
+* 35 files: z2ui5/Component.js, z2ui5/controller/App.controller.js,
 * z2ui5/controller/View1.controller.js, z2ui5/core/AppState.js,
 * z2ui5/core/Context.js, z2ui5/core/CustomControls.js,
 * z2ui5/core/Embed.js, z2ui5/core/Env.js, z2ui5/core/ErrorView.js,
@@ -1531,8 +1573,7 @@ ENDCLASS.
 * z2ui5/core/actions/Shortcuts.js, z2ui5/core/actions/Slots.js,
 * z2ui5/core/actions/Variants.js, z2ui5/core/actions/ViewOps.js,
 * z2ui5/css/style.css, z2ui5/devtools/Console.js,
-* z2ui5/devtools/DevTools.js, z2ui5/devtools/Diff.js,
-* z2ui5/devtools/Format.js, z2ui5/devtools/Persist.js,
+* z2ui5/devtools/DevTools.js, z2ui5/devtools/Persist.js,
 * z2ui5/devtools/Recorder.js, z2ui5/manifest.json,
 * z2ui5/model/clipboard.js, z2ui5/model/formatter.js,
 * z2ui5/model/models.js, z2ui5/view/App.view.xml
@@ -1594,13 +1635,15 @@ ENDCLASS.
 * GENERATED FILE - DO NOT EDIT (AGENTS.md rule 2)
 * The devtools bundle - what GET <node>?z2ui5-bundle=devtools answers
 * with. Source: bundle/webapp/devtools/, the files loaded on demand.
-* 13 files: z2ui5/devtools/AbapSource.js, z2ui5/devtools/Bindings.js,
+* 16 files: z2ui5/devtools/AbapSource.js, z2ui5/devtools/Bindings.js,
 * z2ui5/devtools/DeveloperTools.fragment.xml,
-* z2ui5/devtools/DeveloperTools.js, z2ui5/devtools/Help.js,
-* z2ui5/devtools/Inspect.js, z2ui5/devtools/Journey.js,
-* z2ui5/devtools/LiveEdit.js, z2ui5/devtools/Log.js,
-* z2ui5/devtools/Picker.js, z2ui5/devtools/Report.js,
-* z2ui5/devtools/SlotXml.js, z2ui5/devtools/Tabs.js
+* z2ui5/devtools/DeveloperTools.js, z2ui5/devtools/Diff.js,
+* z2ui5/devtools/Format.js, z2ui5/devtools/Help.js,
+* z2ui5/devtools/History.js, z2ui5/devtools/Inspect.js,
+* z2ui5/devtools/Journey.js, z2ui5/devtools/LiveEdit.js,
+* z2ui5/devtools/Log.js, z2ui5/devtools/Picker.js,
+* z2ui5/devtools/Report.js, z2ui5/devtools/SlotXml.js,
+* z2ui5/devtools/Tabs.js
 * Generated by tools/app2abap/trans2abap.js. Change the sources and run
 * 'npm run app2abap' to regenerate; the check_app2abap CI gate fails any
 * manual edit here.
@@ -1666,7 +1709,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " names the custom controls bundle by its own digest - fixed
     " at generation time. Part of the ETag of
     " the page and of the bundle (z2ui5_cl_ui5_http_get=>_get_etag)
-    CONSTANTS build_hash TYPE string VALUE '68cfa0e195274827'.
+    CONSTANTS build_hash TYPE string VALUE '37f04f408526bdbf'.
 
     " the digest of the script get( ) returns as a CSP hash source, without
     " the quotes around it:
@@ -1679,19 +1722,29 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " a digest of the devtools bundle get_devtools( ) returns - the files
     " of the developer tools the frontend bundle does not carry. The ETag of
     " that bundle carries it (z2ui5_cl_ui5_http_get=>_http_get_devtools)
-    CONSTANTS devtools_hash TYPE string VALUE '45ffd563135d31a6'.
+    CONSTANTS devtools_hash TYPE string VALUE '2488e0c3563c96e3'.
 
     " a digest of the custom controls bundle get_cc( ) returns. The
-    " frontend bundle carries it too (the ccBundle of its z2ui5/embed
+    " frontend bundle carries it too (the ccBundle of its embed
     " module) and asks for the controls by it - as ?z2ui5-bundle=cc with
     " this value as z2ui5-version, which lets a browser keep the answer
     " (z2ui5_cl_ui5_http_get=>_is_bundle_versioned). The ETag of that
     " bundle carries it as well
-    CONSTANTS cc_hash TYPE string VALUE '2f97d11ed365fa9a'.
+    CONSTANTS cc_hash TYPE string VALUE 'fe3bb6640b1293ab'.
+
+    " the UI5 namespace the texts were generated for: z2ui5 in the original
+    " installation, the installation's own name in a renamed one
+    " (tools/app2abap/ui5-namespace.js) - the page names its component and
+    " resource root by it (z2ui5_cl_ui5_http_get=>_http_get)
+    CONSTANTS ui5_namespace TYPE string VALUE 'z2ui5'.
+
+    " the namespace of the page's own view (app_source/webapp), under the
+    " same rule - its resource root on the page
+    CONSTANTS page_namespace TYPE string VALUE 'abap2ui5.page'.
 
     " the one inline script of the GET page: the page's minimal app (a
     " component with one view) and the embed control that view holds
-    " (z2ui5.embed.Container) as a preload, and the call that starts it.
+    " (the embed Container) as a preload, and the call that starts it.
     " Nothing of the frontend - the control loads it from the node, as
     " get_bundle( )
     CLASS-METHODS get
@@ -1711,7 +1764,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " bundle does not carry (tools/app2abap/trans2abap.js, DEVTOOLS_EAGER).
     " Served on ?z2ui5-bundle=devtools
     " (z2ui5_cl_ui5_http_get=>_http_get_devtools) and loaded by
-    " z2ui5/devtools/DevTools.js when the tools are opened
+    " devtools/DevTools.js when the tools are opened
     CLASS-METHODS get_devtools
       RETURNING
         VALUE(result) TYPE string.
@@ -1720,7 +1773,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " bundle/webapp/cc/, which the frontend bundle does not carry.
     " Served on ?z2ui5-bundle=cc
     " (z2ui5_cl_ui5_http_get=>_http_get_cc) and loaded by
-    " z2ui5/core/CustomControls before the first view that names a
+    " core/CustomControls before the first view that names a
     " control is built
     CLASS-METHODS get_cc
       RETURNING
@@ -1822,8 +1875,8 @@ CLASS z2ui5_cx_ui5_util_error DEFINITION
 
     METHODS constructor
       IMPORTING
-        val       TYPE any            OPTIONAL
-        !previous TYPE REF TO cx_root OPTIONAL
+        val      TYPE any            OPTIONAL
+        previous TYPE REF TO cx_root OPTIONAL
           PREFERRED PARAMETER val.
 
     METHODS if_message~get_text REDEFINITION.
@@ -1881,7 +1934,7 @@ ENDCLASS.
 INTERFACE z2ui5_if_app.
   INTERFACES if_serializable_object.
 
-  CONSTANTS version TYPE string VALUE `1.152.0`.
+  CONSTANTS version TYPE string VALUE `1.153.0`.
   CONSTANTS origin  TYPE string VALUE `https://github.com/abap2UI5/abap2UI5`.
   CONSTANTS authors TYPE string VALUE `https://github.com/abap2UI5/abap2UI5/graphs/contributors`.
   CONSTANTS license TYPE string VALUE `MIT`.
@@ -2062,6 +2115,9 @@ INTERFACE z2ui5_if_client.
         id_prev_app       TYPE string,
         id_prev_app_stack TYPE string,
       END OF s_draft,
+      "! the page URL - empty in an app embedded in a page it does not own
+      "! (a host that did not hand it the page, ownsPage): the URL is the
+      "! host's, and the frontend sends nothing about it
       BEGIN OF s_config,
         origin   TYPE string,
         pathname TYPE string,
@@ -2200,6 +2256,8 @@ INTERFACE z2ui5_if_client.
       " lost and nothing blinks. Appended at the END of the structure
       " (rule 5, see the note on ty_s_get-t_model_skipped)
       check_no_busy         TYPE abap_bool,
+      " Optional trailing delay for replaceable input events. Zero is immediate.
+      debounce_ms           TYPE i,
     END OF ty_s_event_control.
 
   CONSTANTS:
@@ -2214,7 +2272,8 @@ INTERFACE z2ui5_if_client.
     "!            start the app FRESH (a clean instance, no preserved input).
     "!  keep    - route '#/app/&lt;CLASS&gt;/&lt;DRAFT&gt;' (class + server draft): the exact
     "!            preserved state is restored (all user input), falling back to a
-    "!            fresh start once the draft has expired.
+    "!            fresh start once the draft has expired. app_state_set_active( )
+    "!            switches this mode on as well.
     BEGIN OF cs_nav_mode,
       default TYPE string VALUE `DEFAULT`,
       fresh   TYPE string VALUE `FRESH`,
@@ -2293,6 +2352,10 @@ INTERFACE z2ui5_if_client.
   "! apps that need GUI-like locking; see the Statefulness chapter. Two calls
   "! in one roundtrip cancel out - the state at the END of the roundtrip is what
   "! the server gets. Pair every switch on with a switch off on every exit path.
+  "! The session is the user's, not one app's: an app reached with
+  "! nav_app_call( ) runs in it as well, until one of them switches it off.
+  "! ABAP Cloud has no stateful session - there the switch on does nothing and
+  "! the app runs stateless.
   "! The framework still writes the draft of a stateful app when the URL
   "! carries the app (hash routing, app state), on a roundtrip that hands
   "! out app_state_get_href( ), and on every nav_app_call( ) /
@@ -2305,17 +2368,21 @@ INTERFACE z2ui5_if_client.
     IMPORTING
       val TYPE abap_bool DEFAULT abap_true.
 
-  "! The app-state hash: while active, the URL carries the id of the CURRENT
-  "! app state (`#/z2ui5-xapp-state=&lt;id&gt;`), advanced on every roundtrip - a
-  "! reload or a bookmark restores the exact state (the draft the framework
-  "! persists anyway is the state container, nothing extra is stored). A
-  "! draft belongs to the user who created it and lives a few hours: opened
-  "! by another user, or once it expired, the link starts fresh with a toast
-  "! saying so. abap_false switches the URL tracking off again. Mutually
-  "! exclusive with hash_routing and hash_attach_changed - each claims the
-  "! whole app hash.
+  "! The app state in the URL: while active, the URL carries the id of the
+  "! CURRENT app state, advanced on every roundtrip - a reload or a bookmark
+  "! restores the exact state (the draft the framework persists anyway is the
+  "! state container, nothing extra is stored). It is hash routing in mode
+  "! cs_nav_mode-keep - the URL is the route `#/app/&lt;CLASS&gt;/&lt;DRAFT&gt;` - with
+  "! one addition: the drafts of the app are kept until they expire, because
+  "! any URL it showed may be a bookmark. A draft belongs to the user who
+  "! created it and lives a few hours: opened by another user, or once it
+  "! expired, the link starts fresh with a toast saying so. abap_false
+  "! switches routing off again (cs_nav_mode-default). Links of the former
+  "! format `#/z2ui5-xapp-state=&lt;id&gt;` (up to 1.152.0) start the app fresh.
+  "! Mutually exclusive with hash_attach_changed - both
+  "! claim the whole app hash.
   "!
-  "! @parameter val | abap_true (the default) switches the tracking on,
+  "! @parameter val | abap_true (the default) switches it on,
   "!                  abap_false switches it off.
   METHODS app_state_set_active
     IMPORTING
@@ -2323,7 +2390,9 @@ INTERFACE z2ui5_if_client.
 
   "! The absolute URL of the CURRENT app state - the link that restores
   "! exactly this roundtrip's state for the same user while its draft lives
-  "! (see app_state_set_active - another user starts fresh), FLP-safe: the
+  "! (see app_state_set_active - another user starts fresh). It is the KEEP
+  "! route of this app and draft, `#/app/&lt;CLASS&gt;/&lt;DRAFT&gt;`, and works
+  "! whether or not the app routes itself. FLP-safe: the
   "! shell hash of the page survives in the link, so it lands in this app
   "! instead of on the launchpad home page. Composed from the browser's own location
   "! (origin/pathname/search ride with the requests) plus this response's
@@ -2484,6 +2553,9 @@ INTERFACE z2ui5_if_client.
   "! source has the parameter. Meant for main( ) of the first app; it stays
   "! readable on every later roundtrip and in every app the user navigates
   "! to, since the parameters belong to the page.
+  "! An app embedded in a page it does not own (a host that did not hand it
+  "! the page, ownsPage) has no URL of its own: only the startupParameters
+  "! its host passes (the embed control's params) answer there.
   "!
   "! @parameter name | the parameter's name, in any case.
   METHODS get_start_param
@@ -3218,8 +3290,9 @@ INTERFACE z2ui5_if_client.
   "! Pass it as JSON or as the binding of a structure with those components -
   "! ``client->follow_up_action( val = client->cs_event-urlhelper t_arg = VALUE #( ( `TRIGGER_EMAIL` ) ( |${ client->_bind( ms_mail ) }| ) ) )`` -
   "! which works from a view wire and from a handler alike (the bare
-  "! ``{/MS_MAIL}`` of a handler too). A field carrying CR or LF refuses the
-  "! call. The object-literal spelling a view wire may use, \{ URL: '...' \},
+  "! ``{/MS_MAIL}`` of a handler too). A recipient, subject, number or URL
+  "! carrying CR or LF refuses the call; BODY and TEXT may span lines. The
+  "! object-literal spelling a view wire may use, \{ URL: '...' \},
   "! is no JSON and is refused when it is queued from a handler.
   "!
   "! **cs_event-cross_app_nav_to_ext** - Fiori Launchpad cross-app navigation
@@ -3617,7 +3690,7 @@ INTERFACE z2ui5_if_ui5_draft_store.
 
   "! Drop expired drafts. Called once per app first start by the handler
   "! (factory_first_start) - a page load with ?app_start=, and every bookmark
-  "! or route restore (#/z2ui5-xapp-state=, Back/Forward under KEEP routing),
+  "! or route restore (#/app/&lt;CLASS&gt;/&lt;DRAFT&gt;, Back/Forward under KEEP routing),
   "! each of which builds a fresh app - never on an event roundtrip, so it
   "! must be cheap. The shipped implementation ends with a COMMIT WORK. It may
   "! raise: the shipped implementation reads the expiry from the exit
@@ -4400,8 +4473,8 @@ CLASS z2ui5_cl_ui5_frontend DEFINITION CREATE PUBLIC.
 
     "! The roundtrip's browser-history intent as the response's NAV section -
     "! the options Router.sync takes, which computes ONE outcome from the
-    "! whole object: adopt the hash, push a route entry, replace it, or write
-    "! the app-state hash. Unbound when the roundtrip carries no intent, the
+    "! whole object: adopt the hash, push a route entry or replace it.
+    "! Unbound when the roundtrip carries no intent, the
     "! COMMON case: the frontend syncs the URL once per response anyway, with
     "! the response's own id.
     METHODS nav_serialize
@@ -4849,7 +4922,7 @@ CLASS z2ui5_cl_ui5_util_http DEFINITION.
         body          TYPE clike OPTIONAL
         !destination  TYPE clike OPTIONAL
         url           TYPE clike OPTIONAL
-        !query        TYPE clike OPTIONAL
+        query         TYPE clike OPTIONAL
       RETURNING
         VALUE(result) TYPE ty_s_http_res.
 
@@ -5020,7 +5093,7 @@ CLASS z2ui5_cl_ui5_util_http DEFINITION.
       IMPORTING
         !destination  TYPE clike
         url           TYPE clike
-        !query        TYPE clike
+        query         TYPE clike
       RETURNING
         VALUE(result) TYPE ty_s_client_target.
 
@@ -5692,12 +5765,11 @@ INTERFACE z2ui5_if_ui5_types.
     END OF ty_s_action.
 
   " The browser-history intent of one roundtrip. Router computes ONE outcome
-  " from all of it - adopt the hash, push a route entry, replace it, or write
-  " the app-state hash - so it travels as one call with one options object
+  " from all of it - adopt the hash, push a route entry or replace it - so it
+  " travels as one call with one options object
   " rather than as separate fields the frontend would have to recombine.
   TYPES:
     BEGIN OF ty_s_nav,
-      set_app_state_active  TYPE abap_bool,
       set_push_state        TYPE string,
       " HashChanger#replaceHash (client->hash_replace): the same write as
       " set_push_state minus the history entry - the router's replace-navTo.
@@ -5726,7 +5798,7 @@ INTERFACE z2ui5_if_ui5_types.
       " set_push_state pushes its value as the whole app hash through the
       " HashChanger and the router's per-response hash cleanup stands down
       " (see bundle/webapp/core/Router.js applyHashEvent). Empty = no change; a
-      " single space = unregister - the set_app_state_active encoding
+      " single space = unregister
       set_hash_listener     TYPE string,
       " Forward app navigation via a backend nav_app_call: tells the frontend to
       " PUSH a new route history entry ('#/app/<CLASS>' of the called app) so the
@@ -5849,7 +5921,9 @@ INTERFACE z2ui5_if_ui5_types.
         " shows a short text and Retry / Restart, nothing technical
         check_hide_error_details TYPE abap_bool,
       END OF s_front,
-      model TYPE string,
+      model       TYPE string,
+      model_base  TYPE string,
+      model_cells TYPE string,
     END OF ty_s_response.
 
   " one scroll position per view slot (main / nest / nest2 / popup / popover)
@@ -5873,6 +5947,9 @@ INTERFACE z2ui5_if_ui5_types.
       " (z2ui5_cl_ui5_srv_model_in=>main_json_to_attri)
       o_model    TYPE REF TO z2ui5_if_ui5_ajs,
       model_path TYPE string,
+      " Optional MODEL_PATCH capability, scoped to this request's draft.
+      model_base TYPE string,
+      cell_patch TYPE abap_bool,
       BEGIN OF s_front,
         id             TYPE string,
         t_event_arg    TYPE string_table,
@@ -5889,13 +5966,12 @@ INTERFACE z2ui5_if_ui5_types.
         hash           TYPE string,
         " what the hash asks an app START to restore, as the frontend parsed
         " it (core/Router.js startRoute): the class and draft of a route
-        " '#/app/<CLASS>/<DRAFT>', or the draft of an app-state link
-        " '#/z2ui5-xapp-state=<DRAFT>'. Filled on a request without a draft
-        " id only, and not at all when the hash names neither
+        " '#/app/<CLASS>/<DRAFT>' - the app state's link is such a route too.
+        " Filled on a request without a draft id only, and not at all when
+        " the hash names none
         BEGIN OF s_route,
-          app       TYPE string,
-          draft     TYPE string,
-          app_state TYPE string,
+          app   TYPE string,
+          draft TYPE string,
         END OF s_route,
         " the previous roundtrip's duration as the browser measured it, in
         " ms (core/Server.js, MS_CLIENT_PREV) - for the roundtrip monitor
@@ -5951,11 +6027,6 @@ INTERFACE z2ui5_if_ui5_types.
         check_launchpad TYPE abap_bool,
         app_start       TYPE string,
         app_start_draft TYPE string,
-        " abap_true when app_start_draft came from the app-state bookmark
-        " hash (#/z2ui5-xapp-state=<id>), abap_false when it came from a
-        " route (#/app/<CLASS>/<id>) - only the former is the app's opt-in
-        " to the app-state hash (z2ui5_cl_ui5_action=>factory_first_start)
-        check_app_state TYPE abap_bool,
       END OF s_control,
     END OF ty_s_request.
 
@@ -6498,6 +6569,22 @@ CLASS z2ui5_cl_ui5_http_get DEFINITION CREATE PROTECTED.
       RETURNING
         VALUE(result) TYPE abap_bool.
 
+    " WHICH bundle a GET asks for - the one answer every question about the
+    " request is answered from (_is_devtools_request, _is_cc_request,
+    " _is_cci_request, _is_bundle_versioned), so that what is served, under
+    " which tag, with which content type and for how long it may be kept
+    " are decided for the SAME bundle. A URL may carry c_bundle_param more
+    " than once, and asked one by one those questions each read another of
+    " its values: the body of one bundle went out under the tag of the
+    " next. Empty for a GET that asks for the page, c_bundle_param itself
+    " for the frontend bundle, and the value for the three that are asked
+    " for by one - c_bundle_devtools before c_bundle_cc before c_bundle_cci
+    CLASS-METHODS _bundle_kind
+      IMPORTING
+        it_params     TYPE z2ui5_if_client=>ty_t_name_value
+      RETURNING
+        VALUE(result) TYPE string.
+
     " a GET that asks for a bundle by its version: the frontend bundle with
     " the current build hash as the value of c_bundle_param, the custom
     " controls bundle with its own digest in c_bundle_version
@@ -6846,6 +6933,7 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
     CLASS-METHODS _http_post
       IMPORTING
         is_req        TYPE ty_s_http_req
+        model_patch   TYPE string OPTIONAL
       RETURNING
         VALUE(result) TYPE ty_s_http_res.
 
@@ -6881,6 +6969,12 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
     " not assemble the page config where no exit could have changed it.
     METHODS set_response_exit_headers.
 
+    " A 405 names the methods the resource does take: RFC 9110 15.5.6 asks
+    " for the Allow header on it, and a client or a proxy that probed with
+    " OPTIONS reads the answer there. HEAD is one of them: the frontend's
+    " own keep-alive and session end (main)
+    METHODS set_response_allow.
+
     " What _main( ) does once the request is open: the verb decides, and
     " one catch turns whatever is raised into a 500. main( ) opens the
     " request itself - the CSRF gate asks the exit before anything is
@@ -6889,6 +6983,7 @@ CLASS z2ui5_cl_ui5_http_handler DEFINITION CREATE PROTECTED.
     CLASS-METHODS _dispatch
       IMPORTING
         is_req        TYPE ty_s_http_req
+        model_patch   TYPE string OPTIONAL
       RETURNING
         VALUE(result) TYPE ty_s_http_res.
 
@@ -7083,6 +7178,7 @@ CLASS z2ui5_cl_ui5_srv_bind DEFINITION.
     " it, and the service lives one render, so it cannot go stale
     DATA mr_cell_tab   TYPE REF TO data.
     DATA mt_cell_names TYPE string_table.
+    DATA mv_cell_next  TYPE i VALUE 1.
 
     " the class name of a filter the service has already asked for, keyed
     " on the reference - a memo for check_same_impl, so it does not describe
@@ -7126,6 +7222,13 @@ DATA mt_impl_names TYPE temp4_47a6787dd9.
       RETURNING
         VALUE(result) TYPE string.
 
+    METHODS cell_component
+      IMPORTING
+        is_row        TYPE any
+        iv_val        TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE string.
+
     METHODS bind_tab_cell
       IMPORTING
         iv_name       TYPE string
@@ -7166,7 +7269,17 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
     METHODS constructor
       IMPORTING
         model TYPE REF TO z2ui5_cl_ui5_srv_model.
+    TYPES ty_t_names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    TYPES:
+      BEGIN OF ty_s_changes,
+        changed TYPE abap_bool,
+        skip    TYPE ty_t_names,
+        cells   TYPE string,
+      END OF ty_s_changes.
+
     METHODS main_json_stringify
+      IMPORTING
+        it_skip       TYPE ty_t_names OPTIONAL
       RETURNING
         VALUE(result) TYPE string.
 
@@ -7177,11 +7290,29 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
     " so the snapshot costs nothing for an attribute main( ) leaves alone -
     " and comparing it afterwards is a memory compare, not an ajson tree, a
     " stringify and a digest over it. The references live on the handler
-    " for one dispatch iteration and never enter the draft
+    " for one dispatch iteration and never enter the draft.
+    " The one thing a copy cannot stand for is what lies BEHIND a data
+    " reference the value holds (a REF TO data cell of a row, a component of
+    " a structure, a table of references): the copy holds the same
+    " reference, so what main( ) writes behind it changes copy and value
+    " alike and the compare sees nothing. For such a value - decided by
+    " type, every other attribute pays nothing - the snapshot also keeps
+    " each reference it found with a copy of what it pointed to (t_ref).
+    " Afterwards the value is compared first: equal, it holds the very
+    " references the snapshot recorded, and each target is one more memory
+    " compare against its copy. Nothing is serialized, and the value is
+    " walked once - when the snapshot is taken
+    TYPES:
+      BEGIN OF ty_s_snapshot_ref,
+        o_ref  TYPE REF TO data,
+        o_data TYPE REF TO data,
+      END OF ty_s_snapshot_ref.
+    TYPES ty_t_snapshot_ref TYPE STANDARD TABLE OF ty_s_snapshot_ref WITH DEFAULT KEY.
     TYPES:
       BEGIN OF ty_s_snapshot,
         name   TYPE string,
         o_data TYPE REF TO data,
+        t_ref  TYPE ty_t_snapshot_ref,
       END OF ty_s_snapshot.
     TYPES ty_t_snapshot TYPE SORTED TABLE OF ty_s_snapshot WITH UNIQUE KEY name.
 
@@ -7189,24 +7320,109 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE ty_t_snapshot.
 
-    "! true when a bound value differs from its snapshot, or is bound now
-    "! and was not when the snapshot was taken - the attribute filter is
-    "! the one of main_json_stringify, so what is compared is what would
-    "! be serialized
+    "! true when a bound value differs from its snapshot, is bound now and
+    "! was not when the snapshot was taken, or had a value then and resolves
+    "! to none now (the reference it sits behind was cleared) - the
+    "! attribute filter is the one of main_json_stringify, so what is
+    "! compared is what would be serialized
     METHODS main_snapshot_changed
       IMPORTING
         snapshot      TYPE ty_t_snapshot
       RETURNING
         VALUE(result) TYPE abap_bool.
 
+    " A nonempty skip set is a partial update. Empty skips with changed
+    " set means that only a full replacement can express the change.
+    METHODS main_changes
+      IMPORTING
+        snapshot      TYPE ty_t_snapshot
+        iv_collect    TYPE abap_bool DEFAULT abap_false
+        iv_cells      TYPE abap_bool DEFAULT abap_false
+        it_submitted  TYPE string_table OPTIONAL
+      RETURNING
+        VALUE(result) TYPE ty_s_changes.
+
   PROTECTED SECTION.
+    METHODS json_changed_row
+      IMPORTING
+        is_before TYPE any
+        is_after  TYPE any
+        iv_index  TYPE i
+        iv_limit  TYPE i
+        it_comp   TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp
+      EXPORTING
+        ev_ok     TYPE abap_bool
+      CHANGING
+        ct_set    TYPE string_table.
+
+    METHODS json_cells
+      IMPORTING
+        ir_before     TYPE REF TO data
+        ir_after      TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE string.
     DATA mo_model TYPE REF TO z2ui5_cl_ui5_srv_model.
     " the owning model's attribute table - the same reference, never reassigned there
     DATA mt_attri TYPE REF TO z2ui5_if_ui5_types=>ty_t_attri.
 
+    "! Whether the TYPE of the value behind ir_val is, or holds anywhere
+    "! below it, a DATA reference: a table line, a component of a deep
+    "! structure, at any level. By type, not by content - an empty table of
+    "! references answers true - and references are not followed. A flat
+    "! structure and an elementary value cannot hold one and answer at once,
+    "! so a bound table of plain rows costs one line created and its
+    "! components read. An object reference does not count: no bound value
+    "! reaches the client through one
+    METHODS check_holds_reference
+      IMPORTING
+        ir_val        TYPE REF TO data
+        iv_depth      TYPE i DEFAULT 0
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
+    "! The components of the structure behind ir_struct that are, or hold, a
+    "! data reference (check_holds_reference) - asked once per structure or
+    "! table, so the rows of a table are read only where a reference can be.
+    "! Empty for what is no deep structure
+    METHODS snapshot_ref_components
+      IMPORTING
+        ir_struct     TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE string_table.
+
+    "! Every bound data reference in the value behind ir_val, each with a
+    "! copy of what it points to, appended to ct_ref - and the references
+    "! its target holds in turn, after it. The depth guards a chain of
+    "! references that leads back to itself
+    METHODS snapshot_refs_collect
+      IMPORTING
+        ir_val   TYPE REF TO data
+        iv_depth TYPE i DEFAULT 0
+      CHANGING
+        ct_ref   TYPE ty_t_snapshot_ref.
+
+    "! snapshot_refs_collect for the components it_name of one structure
+    METHODS snapshot_refs_struct
+      IMPORTING
+        ir_struct TYPE REF TO data
+        it_name   TYPE string_table
+        iv_depth  TYPE i
+      CHANGING
+        ct_ref    TYPE ty_t_snapshot_ref.
+
+    "! abap_true when a target the snapshot recorded differs from its copy,
+    "! or is gone. Only for a value that compared equal to its own copy: it
+    "! then holds the references of it_ref, parents before their children
+    METHODS snapshot_refs_changed
+      IMPORTING
+        it_ref        TYPE ty_t_snapshot_ref
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
     "! The JSON text of the value behind ir_ref written directly - a
-    "! STANDARD table of flat rows, or one flat structure, every cell an
-    "! elementary type (z2ui5_cl_ui5_util_context=>rtti_get_flat_components
+    "! table of flat rows (standard, sorted or hashed), or one flat
+    "! structure, every cell an elementary type
+    "! (z2ui5_cl_ui5_util_context=>rtti_get_flat_components
     "! says which, and lists the fields of an include in its place). Empty
     "! when the value is anything else, and the caller takes the general
     "! road through ajson.
@@ -7260,8 +7476,16 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
     METHODS check_json_token_path
       IMPORTING
         ir_attri      TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri
+        it_json_path  TYPE string_table OPTIONAL
       RETURNING
         VALUE(result) TYPE abap_bool.
+
+    "! the client names of the attributes bound with json = abap_true -
+    "! what check_json_token_path needs to know of the other attributes,
+    "! read once for a document and empty for nearly every app
+    METHODS json_bound_paths
+      RETURNING
+        VALUE(result) TYPE string_table.
 
     "! a bound table or structure through the fast path: when the value
     "! takes it, its JSON is kept on cs_fast and a token set into the tree
@@ -7466,6 +7690,33 @@ CLASS z2ui5_cl_ui5_srv_mdl_out DEFINITION CREATE PUBLIC.
         iv_json   TYPE any
       RAISING
         z2ui5_cx_ui5_ajs_error.
+    " The flat components of the row types last asked for, per internal
+    " session. Identity distinguishes dynamic types with the same name.
+    " Never retain app instances or row data - descriptors only. A handful
+    " of entries, not one: a view with two bound flat tables asks for them
+    " in turn (snapshot A, B, stringify A, B), and a single slot missed on
+    " every one of those calls
+    TYPES:
+      BEGIN OF ty_s_flat_cache,
+        o_type TYPE REF TO cl_abap_typedescr,
+        t_comp TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp,
+      END OF ty_s_flat_cache.
+    CONSTANTS c_flat_cache_max TYPE i VALUE 8.
+    CLASS-DATA gt_flat_cache TYPE STANDARD TABLE OF ty_s_flat_cache WITH DEFAULT KEY.
+    CLASS-METHODS flat_components
+      IMPORTING
+        ir_ref        TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp.
+
+    METHODS values_differ
+      IMPORTING
+        ir_before     TYPE REF TO data
+        ir_after      TYPE REF TO data
+        iv_kind       TYPE string
+        iv_name       TYPE string OPTIONAL
+      RETURNING
+        VALUE(result) TYPE abap_bool.
   PRIVATE SECTION.
 ENDCLASS.
 CLASS z2ui5_cl_ui5_srv_model DEFINITION CREATE PUBLIC.
@@ -7496,6 +7747,14 @@ CLASS z2ui5_cl_ui5_srv_model DEFINITION CREATE PUBLIC.
     "! (z2ui5_cl_ui5_app_cont->create_model), so the list covers exactly one
     "! model parse; the caller hands it to the app as client->get( )-t_model_skipped.
     DATA mt_skipped TYPE z2ui5_if_client=>ty_t_model_skip.
+
+    "! This parse left a bound value in a shape the client's model does not
+    "! have: a row delta moved a row of a sorted table (an edited sort key -
+    "! z2ui5_cl_ui5_srv_model_in=>delta_apply_keyed), and the client still
+    "! addresses its rows by the old position. Per parse, like mt_skipped;
+    "! the caller turns it into a model push with the response
+    "! (z2ui5_cl_ui5_app_cont->mv_model_client_stale)
+    DATA mv_client_stale TYPE abap_bool.
 
     "! a component name `/ABC/FIELD` split into its namespace `ABC` and
     "! its name `FIELD` - both empty for a name without a namespace
@@ -7744,10 +8003,18 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
     DATA mo_model TYPE REF TO z2ui5_cl_ui5_srv_model.
     " the owning model's attribute table - the same reference, never reassigned there
     DATA mt_attri TYPE REF TO z2ui5_if_ui5_types=>ty_t_attri.
+
+    " the type kind of a fixed-length character field, as
+    " z2ui5_cl_ui5_util_context=>rtti_get_type_kind answers it - the kind
+    " the utility class has no constant of its own for
+    CONSTANTS c_type_kind_char TYPE string VALUE `C`.
     "! the row delta of a SORTED or HASHED table: applied to a standard copy
     "! in the table's own order (the order the model wrote the array in) and
     "! written back as a whole - a key the edit makes a duplicate is refused
-    "! and traced, the table kept as it was
+    "! and traced, the table kept as it was. An edit that moves a row - a
+    "! key column of a sorted table - leaves the client's array in an order
+    "! the table no longer has: the model is flagged for a push
+    "! (z2ui5_cl_ui5_srv_model->mv_client_stale)
     METHODS delta_apply_keyed
       IMPORTING
         io_delta      TYPE REF TO z2ui5_if_ui5_ajs
@@ -7757,6 +8024,19 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         ir_tab        TYPE REF TO data
       RAISING
         z2ui5_cx_ui5_ajs_error.
+
+    "! the rows of it_std, one by one, into the empty keyed table behind
+    "! ir_new - first to last, or last to first with iv_backward. abap_false
+    "! for a row the table refuses (a duplicate of a unique key); the table
+    "! is then left half filled. Last to first is the order that keeps rows
+    "! of one non-unique sorted key as they were (see delta_apply_keyed)
+    METHODS delta_keyed_rebuild
+      IMPORTING
+        it_std        TYPE STANDARD TABLE
+        ir_new        TYPE REF TO data
+        iv_backward   TYPE abap_bool DEFAULT abap_false
+      RETURNING
+        VALUE(result) TYPE abap_bool.
 
     "! iv_row_parent carries the 1-based row index of the IMMEDIATE parent
     "! into a nested-table recursion, so a skipped inner cell can name the
@@ -7830,25 +8110,27 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         z2ui5_cx_ui5_ajs_error.
 
     "! The data object the cells of one delta row go into: the row itself,
-    "! or - iv_ref_rows, a table of references - the row its reference
+    "! or - a table of references - the row its reference
     "! points to. Nothing for a row no cell can go into: an unbound
-    "! reference, a line that is no structure
+    "! reference, a line that is no structure. iv_line_kind is the type
+    "! kind of the table's line
     METHODS delta_row_target
       IMPORTING
         ir_row        TYPE REF TO data
-        iv_ref_rows   TYPE abap_bool
+        iv_line_kind  TYPE string
       RETURNING
         VALUE(result) TYPE REF TO data.
 
     "! A delta member that names no component of the row but a NAMESPACE
     "! of some (`CWM` for `/CWM/XCWMAT`, json_ns_text): every member of its
     "! object is applied to the component `/CWM/&lt;member&gt;` as a cell of
-    "! its own. ev_taken abap_false when the member is no such object - the
-    "! caller goes on as before
+    "! its own. ev_taken abap_false when none of its members names a
+    "! component - the caller goes on as before. Called for a member that is
+    "! an object, with its path (iv_path)
     METHODS delta_apply_ns
       IMPORTING
         io_delta      TYPE REF TO z2ui5_if_ui5_ajs
-        iv_row_path   TYPE string
+        iv_path       TYPE string
         iv_fld        TYPE string
         iv_table      TYPE string
         iv_row        TYPE i
@@ -7911,6 +8193,26 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
+    "! whether the value behind the reference is a SORTED table - the one
+    "! kind whose rows are not where the client's array has them
+    METHODS check_table_sorted
+      IMPORTING
+        ir_ref        TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
+    "! a text member of a whole value - for a CHARACTER or a NUMERIC TEXT
+    "! field - checked the way a cell of that kind is (delta_check_fits,
+    "! delta_check_numc) before to_abap( ) assigns it unchecked
+    METHODS json_to_abap_text
+      IMPORTING
+        io_json      TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path      TYPE string
+        ir_comp      TYPE REF TO data
+        iv_type_kind TYPE string
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
     "! The references of the structure behind ir_ref and of the structures
     "! below it - not of table rows, which to_abap( ) builds anew - each
     "! with the reference it holds now: to_abap( ) clears the whole target,
@@ -7945,6 +8247,31 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       IMPORTING
         iv_value TYPE string
         iv_comp  TYPE any.
+
+    "! A character field (c) takes as many characters as it has and drops
+    "! the rest - no exception, no t_model_skipped entry, and the browser
+    "! went on showing the whole text while the app worked with the front
+    "! of it. Refused like a numeric text that does not fit
+    "! (delta_check_numc): the old value stands and t_model_skipped says
+    "! why. Called after the assignment, with the text that was assigned
+    METHODS delta_check_fits
+      IMPORTING
+        iv_value TYPE string
+        iv_comp  TYPE any.
+
+    "! Whether a member name the client sent may address a component at
+    "! all. ASSIGN COMPONENT reads more than a name out of a text: digits
+    "! only are a POSITION (`0` the whole row), `SUB-FIELD` reaches into a
+    "! nested structure, `FIELD+2(3)` into a part of a field and
+    "! `OREF->ATTR` into an object a column points to. The frontend sends
+    "! none of these - a cell is always addressed by the name of its column
+    "! - so a name carrying one names no column, and is passed over like
+    "! one that is not there
+    METHODS check_member_name
+      IMPORTING
+        iv_name       TYPE string
+      RETURNING
+        VALUE(result) TYPE abap_bool.
 
     "! the namespaced components below ir_ref filled from the node iv_path
     "! of io_json (`/ABC/FIELD` from `&lt;iv_path&gt;/ABC/FIELD`) - the rows
@@ -8032,6 +8359,10 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         iv_value  TYPE string
         iv_length TYPE i
         iv_kind   TYPE string.
+
+    METHODS check_calendar_date
+      IMPORTING
+        iv_digits TYPE string.
 
     "! the column's kinds, resolved once per column into the caller's
     "! memory (ty_t_col_kind) and answered from it after that
@@ -8179,18 +8510,18 @@ CLASS z2ui5_cl_ui5_app_cont DEFINITION.
     " even when the app in between ran with a different one.
     DATA mv_nav_mode TYPE string.
 
-    " Whether THIS app wants its draft id carried in the URL hash
-    " (z2ui5-xapp-state), set via client->app_state_set_active( ) or
-    " follow_up_action( cs_event-app_state_set_active ). On the app - and
-    " therefore in its draft - for the same reason as mv_nav_mode above, and
-    " it has to be: the intent is re-asserted on every response, but
-    " ms_next-s_nav is per-request (z2ui5_cl_ui5_handler=>main clears it) and
-    " the frontend reads a missing setAppStateActive as "clear the hash"
-    " (bundle/webapp/core/Router.js). Held only on ms_next, the flag would
-    " survive exactly one response: opening a bookmarked app-state URL would
-    " restore the draft, and the first button click then wipe z2ui5-xapp-state
-    " from the address bar - the bookmark would stop tracking its app.
-    " main_end re-sends it, the way it re-sends mv_nav_mode.
+    " Whether THIS app handed out app-state links, set via
+    " client->app_state_set_active( ) or
+    " follow_up_action( cs_event-app_state_set_active ). The app state IS
+    " KEEP routing (mv_nav_mode above, which app_state_set_active sets with
+    " it): the URL carries the route #/app/<CLASS>/<DRAFT>, and there is no
+    " hash format and no frontend action of its own. The flag stays for the
+    " two things the routing mode alone does not say: the chain of such an
+    " app is not pruned (db_save) - every URL it handed out names a draft a
+    " bookmark may hold - and a draft saved before the two were one carries
+    " only the flag, from which z2ui5_cl_ui5_handler=>main_end_nav gives it
+    " the mode. On the app - and therefore in its draft - for the same
+    " reason as mv_nav_mode.
     DATA mv_app_state_active TYPE abap_bool.
 
     " What the browser told us about itself. It lives on the app - and
@@ -8275,6 +8606,15 @@ CLASS z2ui5_cl_ui5_app_cont DEFINITION.
     "! the handle db_load_by_app( ) resolves an app reference by, so it has to
     "! follow ms_draft-id whenever that changes.
     METHODS app_refresh_draft_id.
+
+    METHODS model_update
+      IMPORTING
+        it_before  TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_t_snapshot
+        is_request TYPE z2ui5_if_ui5_types=>ty_s_request
+      EXPORTING
+        ev_model   TYPE string
+        ev_base    TYPE string
+        ev_cells   TYPE string.
 
     METHODS model_json_stringify
       RETURNING
@@ -8443,6 +8783,7 @@ CLASS z2ui5_cl_ui5_handler DEFINITION.
   PUBLIC SECTION.
     DATA mo_action       TYPE REF TO z2ui5_cl_ui5_action.
     DATA mv_request_json TYPE string.
+    DATA mv_model_patch  TYPE string.
     DATA ms_request      TYPE z2ui5_if_ui5_types=>ty_s_request.
     DATA ms_response     TYPE z2ui5_if_ui5_types=>ty_s_response.
     DATA mv_response     TYPE string.
@@ -8459,6 +8800,18 @@ CLASS z2ui5_cl_ui5_handler DEFINITION.
     " this and drop the flag when it is false. PUBLIC because both the HTTP
     " handler and z2ui5_cl_ui5_action reach it - neither is a friend
     DATA mv_session_sticky TYPE abap_bool.
+
+    " whether the platform this request is served on HAS a stateful session
+    " at all - set by z2ui5_cl_ui5_http_handler=>_http_post, the one place
+    " that knows the server. ABAP Cloud has none: the released HTTP
+    " interface offers no switch, z2ui5_cl_ui5_util_http=>
+    " set_session_stateful does nothing there and every request lands in a
+    " fresh session. set_session_stateful( abap_true ) of an app is dropped
+    " while this is up (z2ui5_cl_ui5_client), so the app runs stateless
+    " instead of sticky without a session. Down everywhere else, and for
+    " the test harness (z2ui5_cl_ui5_headless), which keeps the handler
+    " itself and so has a stateful session on any platform
+    DATA mv_session_stateless_only TYPE abap_bool.
 
     " the app INSTANCE a first start runs, in place of a new instance of
     " the class the request names - set by z2ui5_cl_ui5_headless->request(
@@ -8478,6 +8831,37 @@ CLASS z2ui5_cl_ui5_handler DEFINITION.
     METHODS main
       RETURNING
         VALUE(result) TYPE z2ui5_if_ui5_types=>ty_s_http_res.
+
+    "! The request of a KEPT handler failed: put back what it started with.
+    "! A kept handler answers the NEXT request from whatever action it
+    "! holds when this one ends. main( ) replaces the action on every nav
+    "! hop, so an exception mid-hop would leave the CALLED app's action in
+    "! place - the next request (factory_by_frontend ignores the id while
+    "! the sticky container holds an app) would run against an app the
+    "! frontend never saw, with the state main( ) had left it in. The action
+    "! the request started with is put back and its queues cleared; the
+    "! app's own state stays what main( ) made of it, like in any stateful
+    "! ABAP session.
+    "! The sticky flag the app may have switched in this roundtrip
+    "! (set_session_stateful) goes back to the request's start state too:
+    "! the switch is applied to the ICF session only on the 200 path, so
+    "! after a 500 the session is still stateful while a flag left at
+    "! abap_false would let the host drop the handler - the next event then
+    "! ran on a fresh stateless handler against a draft that was never
+    "! written.
+    "! Called from a CLEANUP block by whoever keeps handlers
+    "! (z2ui5_cl_ui5_http_handler=>_http_post, z2ui5_cl_ui5_headless), so it
+    "! raises nothing
+    METHODS session_roll_back
+      IMPORTING
+        io_action_before TYPE REF TO z2ui5_cl_ui5_action.
+
+    "! Whether the host keeps this handler for the next request - the app
+    "! the answered action holds asked for a stateful session. No app (a
+    "! request that failed before one was there) is no session
+    METHODS check_session_keep
+      RETURNING
+        VALUE(result) TYPE abap_bool.
 
     METHODS request_json_to_abap
       IMPORTING
@@ -8516,11 +8900,11 @@ CLASS z2ui5_cl_ui5_handler DEFINITION.
     " catalog must not carry - see "Utilities" in AGENTS.md.)
     CLASS-METHODS app_get_url
       IMPORTING
-        !classname    TYPE clike
-        !origin       TYPE clike
-        !pathname     TYPE clike
+        classname     TYPE clike
+        origin        TYPE clike
+        pathname      TYPE clike
         !search       TYPE clike
-        !hash         TYPE clike OPTIONAL
+        hash          TYPE clike OPTIONAL
       RETURNING
         VALUE(result) TYPE string.
 
@@ -8993,6 +9377,17 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
       CHANGING
         cs_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
 
+    "! The GET config as the installed exit leaves it, asked with the
+    "! request's context. The one place the exit is called for it: a
+    "! subclass of the shipped exit is the instance itself (set_instance,
+    "! exit_install), so its redefinition is called directly - and called
+    "! without the context it read an initial is_context, where an exit
+    "! behind the shipped one got the request's.
+    "! @parameter cs_config | the config, as the exit left it
+    CLASS-METHODS config_http_get
+      CHANGING
+        cs_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config.
+
     "! The response headers of the exit (t_security_header of the GET
     "! config) for a response that is not the page - a roundtrip, a bundle,
     "! a HEAD, an error. Every response carries them, but only the page
@@ -9057,7 +9452,7 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
     " customer exit installed set_config_http_get runs on EVERY request -
     " z2ui5_cl_ui5_http_handler=>set_response reads the exit's security
     " headers on a POST as well (security_headers) - and the tag is a
-    " constant, so the seven-fragment template ran per roundtrip for the
+    " constant, so the multi-fragment template ran per roundtrip for the
     " same string. Lazily filled on first use, not in a class
     " constructor: a class_constructor outside the PUBLIC SECTION is the
     " activation trap abap-check names, and the view builder's
@@ -9089,6 +9484,11 @@ CLASS z2ui5_cl_ui5_user_exit DEFINITION.
     CLASS-METHODS exit_instantiate
       IMPORTING
         iv_class_name TYPE string.
+
+    " what exit_instantiate bound, put where it is called from: a subclass
+    " of this class answers as the instance itself, never as a customer
+    " exit the shipped body dispatches to (see there)
+    CLASS-METHODS exit_install.
   PRIVATE SECTION.
 ENDCLASS.
 CLASS z2ui5_cl_ui5_action DEFINITION.
@@ -9110,6 +9510,8 @@ CLASS z2ui5_cl_ui5_action DEFINITION.
     " what an unchanged timer tick answers with instead of a new one
     " (z2ui5_cl_ui5_handler=>main_end_reuse). Empty on every other factory:
     " a hop, a start and a sticky session never reuse a draft
+    " A live model basis only, never a persisted draft for timer reuse.
+    DATA mv_live_base TYPE string.
     DATA ms_loaded TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
 
     METHODS factory_system_startup
@@ -9146,6 +9548,11 @@ CLASS z2ui5_cl_ui5_action DEFINITION.
         VALUE(result) TYPE string.
 
   PROTECTED SECTION.
+    "! the characters a class name an app start may name is made of - one
+    "! list for the check (app_create) and for the strip of the name the
+    "! error text quotes (app_start_safe), which must never drift apart
+    CONSTANTS c_class_name_chars TYPE string VALUE `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/`.
+
     "! whether the session is stateful at the END of this roundtrip: what a
     "! set_session_stateful( ) of this request switched it to, else what the
     "! request found (z2ui5_cl_ui5_handler->mv_session_sticky)
@@ -9504,8 +9911,7 @@ CLASS z2ui5_cx_ui5_util_error IMPLEMENTATION.
     ENDIF.
     lv_message = temp6.
 
-    result = `--- error ---` && lv_nl && lv_message &&
-             lv_nl && lv_nl && `--- exception chain ---`.
+    result = |--- error ---{ lv_nl }{ lv_message }{ lv_nl }{ lv_nl }--- exception chain ---|.
 
     DATA lo_x LIKE val.
     lo_x = val.
@@ -9588,8 +9994,7 @@ CLASS z2ui5_cx_ui5_util_error IMPLEMENTATION.
     " the time - the server-side logs carry the rest
     DATA ls_sy TYPE z2ui5_cl_ui5_util_context=>ty_s_sy.
     ls_sy = z2ui5_cl_ui5_util_context=>sy_get( ).
-    result = `--- context ---` && lv_nl &&
-             |    system   : { ls_sy-sysid } / release { ls_sy-saprl }| && lv_nl &&
+    result = |--- context ---{ lv_nl }    system   : { ls_sy-sysid } / release { ls_sy-saprl }{ lv_nl }| &&
              |    time     : { ls_sy-datum } { ls_sy-uzeit }|.
 
   ENDMETHOD.
@@ -9953,6 +10358,52 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `s.oDialog.close();this.oDialog.destroy();this.oDialog=null}},toggle(){if(this.oDialog?.isOpen()){this.close()}else{this.show()}},renderer:Lib.EMPTY_RENDERER});return Env.ownClass(DeveloperTools)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
+             `      "z2ui5/devtools/Diff.js": function(){sap.ui.define([],()=>{"use strict";const MAX_DIFF_ENTRIES=200;const MAX_DIFF_DEPTH=12;const MAX_DIFF_LINES=4e3;const DIFF_LOOKAHEAD=25;function isPlainObject` &&
+             `(value){return value!==null&&typeof value==="object"&&!Array.isArray(value)}function walk(before,after,path,out,depth){if(out.length>=MAX_DIFF_ENTRIES)return;if(before===after)return;if(depth>MAX_DIFF` &&
+             `_DEPTH){out.push({path,type:"changed",before:"(too deep)",after:""});return}const bothObjects=isPlainObject(before)&&isPlainObject(after);const bothArrays=Array.isArray(before)&&Array.isArray(after);i` &&
+             `f(bothObjects){const keys=new Set([...Object.keys(before),...Object.keys(after)]);for(const key of keys){walk(before[key],after[key],``${path}/${key}``,out,depth+1)}return}if(bothArrays){const length=` &&
+             `Math.max(before.length,after.length);for(let i=0;i<length;i++){walk(before[i],after[i],``${path}/${i}``,out,depth+1)}return}if(before===undefined){out.push({path,type:"added",before:undefined,after});` &&
+             `return}if(after===undefined){out.push({path,type:"removed",before,after:undefined});return}out.push({path,type:"changed",before,after})}function collectDiff(before,after){const out=[];walk(before,afte` &&
+             `r,"",out,0);return out}function diffLines(beforeText,afterText){const a=beforeText.split("\n").slice(0,MAX_DIFF_LINES);const b=afterText.split("\n").slice(0,MAX_DIFF_LINES);const out=[];let i=0;let j=` &&
+             `0;while((i<a.length||j<b.length)&&out.length<MAX_DIFF_ENTRIES){if(i<a.length&&j<b.length&&a[i]===b[j]){i+=1;j+=1;continue}let addedRun=-1;let removedRun=-1;for(let k=1;k<=DIFF_LOOKAHEAD;k+=1){if(added` &&
+             `Run<0&&i<a.length&&j+k<b.length&&a[i]===b[j+k]){addedRun=k}if(removedRun<0&&j<b.length&&i+k<a.length&&b[j]===a[i+k]){removedRun=k}if(addedRun>=0||removedRun>=0)break}if(addedRun>=0&&(removedRun<0||add` &&
+             `edRun<=removedRun)){for(let k=0;k<addedRun;k+=1){out.push({type:"+",line:b[j+k],number:j+k+1})}j+=addedRun}else if(removedRun>=0){for(let k=0;k<removedRun;k+=1){out.push({type:"-",line:a[i+k],number:i` &&
+             `+k+1})}i+=removedRun}else{if(i<a.length){out.push({type:"-",line:a[i],number:i+1});i+=1}if(j<b.length){out.push({type:"+",line:b[j],number:j+1});j+=1}}}return out}return{collectDiff,diffLines,MAX_DIFF` &&
+             `_ENTRIES,_internals:{MAX_DIFF_DEPTH,MAX_DIFF_LINES,DIFF_LOOKAHEAD}}});` && |\n| &&
+             `` && |\n| &&
+             `},` && |\n| &&
+             `      "z2ui5/devtools/Format.js": function(){sap.ui.define([],()=>{"use strict";const INDENT_UNIT=3;function toJson(val){const safe=val===undefined?null:val;const ancestors=[];try{return JSON.stringif` &&
+             `y(safe,function(key,value){if(typeof value==="object"&&value!==null){while(ancestors.length>0&&ancestors[ancestors.length-1]!==this){ancestors.pop()}if(ancestors.includes(value))return"[Circular]";anc` &&
+             `estors.push(value)}return value},INDENT_UNIT)}catch{return String(safe)}}const XML_INDENT_UNIT=2;const ELEMENT_NODE=1;const TEXT_NODE=3;const CDATA_SECTION_NODE=4;const PROCESSING_INSTRUCTION_NODE=7;c` &&
+             `onst COMMENT_NODE=8;let _domParser=null;function getDomParser(){if(!_domParser)_domParser=new DOMParser;return _domParser}function escapeText(text){return text.replace(/&/g,"&amp;").replace(/</g,"&lt;` &&
+             `").replace(/]]>/g,"]]&gt;")}function escapeAttribute(value){return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;").replace(/\t/g,"&#9;").replace(/\n/g,"&#10;").replace(/\r/g,"&` &&
+             `#13;")}function isTextLike(node){return node.nodeType===TEXT_NODE||node.nodeType===CDATA_SECTION_NODE}function isBlank(node){return isTextLike(node)&&!/\S/.test(node.nodeValue)}function serializeNode(` &&
+             `node,depth,indented){const pad=indented?" ".repeat(depth*XML_INDENT_UNIT):"";switch(node.nodeType){case ELEMENT_NODE:return pad+serializeElement(node,depth,indented);case TEXT_NODE:return pad+escapeTe` &&
+             `xt(node.nodeValue);case CDATA_SECTION_NODE:return``${pad}<![CDATA[${node.nodeValue}]]>``;case COMMENT_NODE:return``${pad}\x3c!--${node.nodeValue}--\x3e``;case PROCESSING_INSTRUCTION_NODE:return``${pad` &&
+             `}<?${node.target} ${node.data}?>``;default:return""}}function serializeElement(el,depth,indented){let open=``<${el.nodeName}``;const attrs=el.attributes||[];for(let i=0;i<attrs.length;i++){open+=`` ${` &&
+             `attrs[i].name}="${escapeAttribute(attrs[i].value)}"``}const children=Array.prototype.slice.call(el.childNodes||[]);if(children.length===0)return``${open}/>``;const close=``</${el.nodeName}>``;const mi` &&
+             `xed=children.some(c=>isTextLike(c)&&!isBlank(c));if(mixed||!indented){return``${open}>${children.map(c=>serializeNode(c,0,false)).join("")}${close}``}const kept=children.filter(c=>!isBlank(c));if(kept` &&
+             `.length===0)return``${open}/>``;const pad=" ".repeat(depth*XML_INDENT_UNIT);return``${open}>\n${kept.map(c=>serializeNode(c,depth+1,true)).join("\n")}\n${pad}${close}``}function prettifyXml(sourceXml)` &&
+             `{if(!sourceXml)return"";try{const xmlDoc=getDomParser().parseFromString(sourceXml,"application/xml");if(!xmlDoc||!xmlDoc.documentElement)return sourceXml;if(xmlDoc.documentElement.nodeName==="parserer` &&
+             `ror"||xmlDoc.getElementsByTagName("parsererror").length>0){return sourceXml}return Array.prototype.slice.call(xmlDoc.childNodes).filter(node=>!isBlank(node)).map(node=>serializeNode(node,0,true)).join` &&
+             `("\n")}catch{return sourceXml}}function truncate(text,max){const str=String(text);if(str.length<=max)return str;return``${str.slice(0,max)}... (${str.length} chars)``}function formatBytes(bytes){if(by` &&
+             `tes===null||bytes===undefined)return"-";if(bytes<1024)return``${bytes} B``;if(bytes<1024*1024)return``${Math.round(bytes/1024)} KB``;return``${(bytes/(1024*1024)).toFixed(1)} MB``}function section(tit` &&
+             `le){return``\n${title}\n${"-".repeat(title.length)}``}function renderValue(value,max){if(value===undefined)return"(absent)";if(value===null)return"null";let text;if(typeof value==="object"){try{text=J` &&
+             `SON.stringify(value)}catch{text=String(value)}}else{text=String(value)}return truncate(text,max)}function describeValue(value,{max=60,typed=false,absent="(absent)",empty="(empty)"}={}){if(value===null` &&
+             `)return"null";if(value===undefined)return absent;if(Array.isArray(value))return``table, ${value.length} row(s)``;if(typeof value==="object"){return``structure, ${Object.keys(value).length} field(s)``}` &&
+             `if(value==="")return typed?``${typeof value} ${empty}``:empty;const preview=truncate(value,max);return typed?``${typeof value}  ${preview}``:preview}const SECRET_NAME=/(PASSW|PWD|SECRET|CREDENTIAL|API` &&
+             `_?KEY|BEARER|(?:ACCESS|AUTH|SESSION|REFRESH|CSRF|XSRF)[_-]?TOKEN)/i;const WEAK_SECRET_NAME=/_TOKEN$/i;const MASK="***";const UNKNOWN={};function isSecretName(name,value=UNKNOWN){if(typeof name!=="stri` &&
+             `ng")return false;if(SECRET_NAME.test(name))return true;if(!WEAK_SECRET_NAME.test(name))return false;return value===UNKNOWN||typeof value==="string"&&value!==""}function isMaskable(value){return typeof` &&
+             ` value==="string"&&value!==""||typeof value==="number"}const MIN_SMEAR_LENGTH=8;function isDistinctive(value){return value.length>=MIN_SMEAR_LENGTH&&!/^\d+$/.test(value)}const EVENT_ARGS="T_EVENT_ARG"` &&
+             `;function mapSecrets(value,secret,leaf){const ancestors=[];const visit=(val,under,inArgs)=>{if(val===null||typeof val!=="object"){return leaf(val,under,inArgs)}if(ancestors.includes(val))return"[Circu` &&
+             `lar]";ancestors.push(val);let out;if(Array.isArray(val)){out=val.map(item=>visit(item,under&&(item===null||typeof item!=="object"),inArgs))}else{out={};for(const key of Object.keys(val)){out[key]=visi` &&
+             `t(val[key],under||isSecretName(key,val[key]),inArgs||key===EVENT_ARGS)}}ancestors.pop();return out};return visit(value,secret,false)}function secretValues(value){const found=new Set;try{mapSecrets(val` &&
+             `ue,false,(val,under)=>{if(under&&typeof val==="string"&&val!=="")found.add(val);return val})}catch{}return found}function maskSecrets(value,{secret=false,values=null,inArgs=false}={}){try{return mapSe` &&
+             `crets(value,secret,(val,under,args)=>{if(under&&isMaskable(val))return MASK;if(values&&typeof val==="string"&&values.has(val)&&(inArgs||args||isDistinctive(val))){return MASK}return val})}catch{return` &&
+             ` MASK}}const FRAMEWORK_CALL=/\b(eB|eBP|eF)\s*\((?:[^[)"'&]*\[)?\s*(?:&apos;|&quot;|['"])([A-Za-z0-9_.-]+)/;return{toJson,prettifyXml,truncate,formatBytes,section,renderValue,describeValue,FRAMEWORK_CA` &&
+             `LL,MASK,isSecretName,maskSecrets,secretValues}});` && |\n| &&
+             `` && |\n| &&
+             `},` && |\n| &&
              `      "z2ui5/devtools/Help.js": function(){sap.ui.define([],()=>{"use strict";const HELP=["abap2UI5 Developer Tools","","Opening","-------","  Ctrl+F12                    open / close these tools","  ` &&
              `?z2ui5-devtools=1           open them on page load (for problems","                              that happen during startup)","  ?z2ui5-devtools=HISTORY     open them directly on a view, by its key","` &&
              `","  Without one named, they reopen where you left off.","","The six tabs, and what each is for","----------------------------------","  Overview      which app, which roundtrip, is anything broken - ` &&
@@ -9960,7 +10411,8 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `System        what the app is running on, and its ABAP class","  Search        one term across EVERY other tab at once - answers","                'where does /CUSTOMER appear?' without opening each",` &&
              `"","Problems","--------","  Error         the last fatal error, with Retry / Restart / Logout","  Log           ONE timeline of everything logged: the framework's","                own error log (with` &&
              ` stack traces), UI5's log (binding","                and control problems), uncaught errors, unhandled","                rejections, every console.* call, and the backend","                messages th` &&
-             `e user was shown - so the browser's own","                devtools do not have to be open","","Roundtrips","----------","  History       every roundtrip: backend vs. render time, payload","           ` &&
+             `e user was shown - so the browser's own","                devtools do not have to be open","","Roundtrips","----------","  History       every roundtrip: backend vs. render time, payload","           `.
+    result = result &&
              `     sizes, draft ids - and the ones that never rendered","  Request /     the raw JSON on the wire","  Response","  Actions       the response's VIEWS, NAV and ACTIONS, readable","  Model Diff    wha` &&
              `t the backend changed between two responses","  View Diff     what changed in the view XML between two rebuilds","  Journey       a click-through recorded as steps - what was typed","                a` &&
              `nd pressed, what each screen showed. 'Record","                Journey' starts and stops it, 'Export ABAP Unit'","                turns it into a local test class that replays the","                st` &&
@@ -9982,6 +10434,50 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `"  evidence - those rows are marked with a '*'."].join("\n");function formatHelp(){return HELP}return{formatHelp}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
+             `      "z2ui5/devtools/History.js": function(){sap.ui.define(["z2ui5/devtools/Diff","z2ui5/devtools/Format","z2ui5/devtools/Recorder"],(Diff,Format,Recorder)=>{"use strict";const{formatBytes,renderValu` &&
+             `e,isSecretName,maskSecrets,secretValues}=Format;const{collectDiff,diffLines,MAX_DIFF_ENTRIES}=Diff;const{getRecords,isRecordingPayloads,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BU` &&
+             `DGET_BYTES}=Recorder;const MAX_DIFF_VALUE_CHARS=120;function pad(value,width,right){const text=value===null||value===undefined?"-":String(value);if(text.length>=width)return text;const fill=" ".repeat` &&
+             `(width-text.length);return right?fill+text:text+fill}function formatMs(ms){return ms===null||ms===undefined?"-":``${ms} ms``}function shortId(id){if(!id)return"-";return id.length>8?``..${id.slice(-6)` &&
+             `}``:id}function navigationLines(list){const hops=[];let previous=null;for(const record of list){if(!record.app||record.app===previous)continue;hops.push({seq:record.seq,from:previous,to:record.app,eve` &&
+             `nt:record.event,draft:record.idReceived});previous=record.app}if(hops.length<2)return[];const out=["App navigation observed this session"];for(const hop of hops){out.push(``  #${String(hop.seq).padEnd` &&
+             `(4)}``+``${hop.from?``${hop.from} -> ``:"start "}${hop.to}``+``${hop.event?``   via ${hop.event}``:""}``+``   draft ${shortId(hop.draft)}``)}out.push("");return out}function summaryLines(list){const t` &&
+             `imed=list.filter(r=>r.backendMs!==null);if(!timed.length)return[];const out=["Summary"];const backend=timed.map(r=>r.backendMs);const avg=Math.round(backend.reduce((a,b)=>a+b,0)/backend.length);const ` &&
+             `slowest=timed.reduce((a,b)=>b.backendMs>a.backendMs?b:a);out.push(``  Backend: avg ${avg} ms over ${timed.length} roundtrip(s),``+`` slowest #${slowest.seq} ${slowest.event||"(start)"}``+`` at ${slowe` &&
+             `st.backendMs} ms``);const sized=list.filter(r=>r.respBytes!==null);if(sized.length){const biggest=sized.reduce((a,b)=>b.respBytes>a.respBytes?b:a);const total=sized.reduce((sum,r)=>sum+r.respBytes,0);` &&
+             `out.push(``  Response: ${formatBytes(total)} total,``+`` largest #${biggest.seq} ${biggest.event||"(start)"}``+`` at ${formatBytes(biggest.respBytes)}``)}const failed=list.filter(r=>!r.rendered).lengt` &&
+             `h;if(failed){out.push(``  ${failed} roundtrip(s) never reached the render phase.``)}return out}function formatHistory(ctx){const list=getRecords(ctx);const lines=[];lines.push(``Roundtrip history - ${` &&
+             `list.length} of max ${MAX_RECORDS} records``);const recording=isRecordingPayloads();lines.push(``Payload recording: ${recording?"ON":"OFF"}``+`` (retained ${formatBytes(payloadBytes(ctx))} of ``+``${f` &&
+             `ormatBytes(PAYLOAD_BUDGET_BYTES)} budget)``);if(!recording){lines.push(``Switch "Record Payloads" on to keep request/response bodies and``+`` enable the Model Diff and View Diff tabs.``)}lines.push(""` &&
+             `);if(!list.length){lines.push("(no roundtrip recorded yet)");return lines.join("\n")}lines.push(pad("#",5)+pad("TIME",14)+pad("EVENT",22)+pad("TOTAL",10,true)+pad("BACKEND",10,true)+pad("RENDER",10,tr` &&
+             `ue)+pad("REQ",10,true)+pad("RESP",10,true)+"  "+pad("DRAFT",10)+pad("ACT",8)+"PAYLOAD");lines.push("-".repeat(118));for(const record of list){const time=record.ts.slice(11,23);const actions=``${record` &&
+             `.viewCount}/${record.actionCount}``;let payload="-";if(record.request||record.response)payload="kept";else if(record.payloadEvicted)payload="evicted";lines.push(pad(record.previousLoad?``${record.seq}` &&
+             `*``:record.seq,5)+pad(time,14)+pad(record.rendered?record.event||"(start)":"(no render)",22)+pad(formatMs(record.totalMs),10,true)+pad(formatMs(record.backendMs),10,true)+pad(formatMs(record.renderMs)` &&
+             `,10,true)+pad(formatBytes(record.reqBytes),10,true)+pad(formatBytes(record.respBytes),10,true)+"  "+pad(shortId(record.idReceived),10)+pad(actions,8)+payload)}lines.push("");lines.push(...navigationLi` &&
+             `nes(list));lines.push(...summaryLines(list));lines.push("");lines.push("TOTAL = request start to rendered, BACKEND = network + ABAP,"+" RENDER = response end to rendered.");lines.push("ACT = slots cha` &&
+             `nged / actions queued. A '(no render)' row is a"+" roundtrip that never reached the render phase");lines.push("(error response, aborted request, or a parallel request whose"+" result was discarded as ` &&
+             `stale).");if(list.some(record=>record.previousLoad)){lines.push("A '*' after the number marks a roundtrip of the PREVIOUS page"+" load, carried across the reload.")}return lines.join("\n")}function la` &&
+             `stTwoViews(ctx,slotKey){const records=getRecords(ctx);const withView=[];for(let i=records.length-1;i>=0&&withView.length<2;i--){const xml=displayedXml(records[i].response,slotKey);if(xml)withView.unsh` &&
+             `ift({record:records[i],xml})}return withView.length<2?null:withView}function formatViewDiff(ctx){if(!isRecordingPayloads()){return"View diff needs payload recording.\n\n"+'Switch "Record Payloads" on ` &&
+             `in the Roundtrips action bar, then'+" trigger at least two roundtrips that rebuild the view - the diff\n"+"compares the view XML of the two most recently recorded rebuilds."}const pair=lastTwoViews(ct` &&
+             `x,"MAIN");if(!pair){return"Not enough recorded view rebuilds yet - the diff needs two.\n\n"+"Only a response that actually rebuilt the MAIN view counts; a\n"+"roundtrip that only pushed the model does` &&
+             ` not."}const[previous,current]=pair;const out=[``View XML diff: roundtrip #${previous.record.seq}``+`` (${previous.record.event||"(start)"}) ->``+`` #${current.record.seq} (${current.record.event||"(s` &&
+             `tart)"})``,""];const changes=diffLines(prettifyForDiff(previous.xml),prettifyForDiff(current.xml));if(!changes.length){out.push("(the two rebuilds produced identical view XML)");return out.join("\n")}` &&
+             `out.push(``${changes.length}${changes.length>=MAX_DIFF_ENTRIES?"+":""} changed line(s):``);out.push("");for(const change of changes){out.push(``  ${change.type} ${String(change.number).padStart(5)}  ` &&
+             ```+``${change.line.trim()}``)}if(changes.length>=MAX_DIFF_ENTRIES){out.push("");out.push(``(stopped after ${MAX_DIFF_ENTRIES} changes)``)}return out.join("\n")}function prettifyForDiff(xml){return xml` &&
+             `.replace(/></g,">\n<")}function lastTwoResponses(ctx){const withPayload=getRecords(ctx).filter(record=>record.response?.MODEL!==undefined);if(withPayload.length<2)return null;return withPayload.slice(` &&
+             `-2)}function formatModelDiff(ctx){if(!isRecordingPayloads()){return"Model diff needs payload recording.\n\n"+'Switch "Record Payloads" on in the Roundtrips action bar, then'+" trigger at least two rou` &&
+             `ndtrips - the diff compares the MODEL of\n"+"the two most recently recorded responses."}const pair=lastTwoResponses(ctx);if(!pair){return"Not enough recorded responses yet - the diff needs two.\n\n"+"` &&
+             `Trigger another roundtrip and reopen this tab."}const[previous,current]=pair;const out=collectDiff(previous.response?.MODEL,current.response?.MODEL);const header=[``Model diff: roundtrip #${previous.s` &&
+             `eq} (${previous.event||"(start)"})``+`` -> #${current.seq} (${current.event||"(start)"})``,""];if(!out.length){header.push("(the two responses carry an identical MODEL)");return header.join("\n")}head` &&
+             `er.push(``${out.length}${out.length>=MAX_DIFF_ENTRIES?"+":""}``+`` differing path(s):``);header.push("");for(const entry of out){const path=entry.path||"/";const show=value=>renderValue(maskSecrets(va` &&
+             `lue,{secret:isSecretName(path,value)}),MAX_DIFF_VALUE_CHARS);if(entry.type==="added"){header.push(``+ ${path}``);header.push(``    ${show(entry.after)}``)}else if(entry.type==="removed"){header.push(` &&
+             ```- ${path}``);header.push(``    ${show(entry.before)}``)}else{header.push(``~ ${path}``);header.push(``    before: ${show(entry.before)}``);header.push(``    after:  ${show(entry.after)}``)}}if(out.l` &&
+             `ength>=MAX_DIFF_ENTRIES){header.push("");header.push(``(stopped after ${MAX_DIFF_ENTRIES} differences)``)}return header.join("\n")}function maskRecord(record){const values=secretValues([record.request` &&
+             `,record.response]);return maskSecrets(record,{values})}function exportJson(ctx){const records=getRecords(ctx).map(maskRecord);const payload={exportedAt:(new Date).toISOString(),payloadsRecorded:isReco` &&
+             `rdingPayloads(),records};try{return JSON.stringify(payload,null,2)}catch{const metaOnly=records.map(withoutPayloads);return JSON.stringify({...payload,records:metaOnly},null,2)}}return{formatHistory,f` &&
+             `ormatModelDiff,formatViewDiff,exportJson}});` && |\n| &&
+             `` && |\n| &&
+             `},` && |\n| &&
              `      "z2ui5/devtools/Inspect.js": function(){sap.ui.define(["sap/ui/Device","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ScrollFocus","z2ui5/core/ViewSlots","z2ui5/devtools/Recorder","z2ui5/devtools` &&
              `/Format","z2ui5/devtools/SlotXml","z2ui5/devtools/Log","z2ui5/devtools/Bindings","z2ui5/devtools/Help"],(Device,Lib,Env,ScrollFocus,ViewSlots,Recorder,Format,SlotXml,Log,Bindings,Help)=>{"use strict";` &&
              `const MAX_ARG_CHARS=160;const MAX_SCRAPED_EVENTS=200;const BOOTSTRAP_ATTRS=[["Bootstrap theme","theme"],["Resource roots","resourceroots"],["On init","oninit"],["Compat version","compatversion"],["Asy` &&
@@ -9989,7 +10485,8 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `eforeEventFrontend","onErrorDetails"];const EVENT_CALL=new RegExp(Format.FRAMEWORK_CALL.source,"g");const WORD_CHAR=/[a-z0-9_]/;const isWordChar=ch=>ch!==undefined&&WORD_CHAR.test(ch);const LABEL_WIDT` &&
              `H=24;function line(label,value){const text=value===undefined||value===null||value===""?"-":value;return``  ${label.padEnd(LABEL_WIDTH)}${text}``}function yesNo(value){return value?"yes":"no"}const{tru` &&
              `ncate,section,renderValue}=Format;function bootstrapElement(){try{return document.getElementById("sap-ui-bootstrap")}catch{return null}}function bootstrapAttr(el,name){return el?.getAttribute?.(``data` &&
-             `-sap-ui-${name}``)||""}function resourceUrl(namespace){try{return sap.ui.require?.toUrl?sap.ui.require.toUrl(namespace):""}catch{return""}}function getContentDensity(){try{const classes=document.body?` &&
+             `-sap-ui-${name}``)||""}function resourceUrl(namespace){try{return sap.ui.require?.toUrl?sap.ui.require.toUrl(namespace):""}catch{return""}}function getContentDensity(){try{const classes=document.body?`.
+    result = result &&
              `.classList;if(classes?.contains("sapUiSizeCompact"))return"Compact";if(classes?.contains("sapUiSizeCozy"))return"Cozy"}catch{return""}return"(neither class set)"}function getDistribution(sUi5){const g` &&
              `av=sUi5?.GAV||"";if(!gav)return"";return gav.includes("com.sap.ui5")?"SAPUI5":"OpenUI5"}function modelAttributeCount(ctx,slotKey){const data=ViewSlots.trackedModel(ViewSlots.getView(ctx,slotKey))?.get` &&
              `Data?.();if(!data)return 0;return Object.keys(data).length}function formatSlots(ctx){const lines=[];for(const slot of ViewSlots.slots){const view=ViewSlots.getView(ctx,slot.key);const xml=ViewSlots.ge` &&
@@ -10009,8 +10506,7 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `No(Device.support.retina)));out.push(...formatFrontendInfo(ctx));out.push(section("View slots"));out.push(...formatSlots(ctx));return out.join("\n")}function formatBootstrap(ctx){const out=[section("U` &&
              `I5 bootstrap")];const el=bootstrapElement();if(!el){out.push('  (no <script id="sap-ui-bootstrap"> on this page -');out.push("  UI5 was started some other way, e.g. by a launchpad)")}else{out.push(lin` &&
              `e("SDK source",el.src||bootstrapAttr(el,"src")));for(const[label,attr]of BOOTSTRAP_ATTRS){const value=bootstrapAttr(el,attr);if(value)out.push(line(label,truncate(value,MAX_ARG_CHARS)))}}out.push("");` &&
-             `out.push(line("Resource base",resourceUrl("")));out.push(line("z2ui5 root",resourceUrl("z2ui5")));const cci=ctx.state.ccResourceRoot;const ccc=ctx.state.cccResourceRoot;if(cci)out.push(line("z2ui5_cci`.
-    result = result &&
+             `out.push(line("Resource base",resourceUrl("")));out.push(line("z2ui5 root",resourceUrl("z2ui5")));const cci=ctx.state.ccResourceRoot;const ccc=ctx.state.cccResourceRoot;if(cci)out.push(line("z2ui5_cci` &&
              ` root",cci));if(ccc)out.push(line("z2ui5_ccc root",ccc));return out}function formatFrontendInfo(ctx){const out=[section("Frontend info sent to the backend")];out.push("  (client->get( )-s_focus / -s_s` &&
              `croll, live for the next");out.push("  roundtrip - see -s_ui5 / -s_device above)");out.push("");let focus;let scroll;try{focus=ScrollFocus.getFocusInfo(ctx);scroll=ScrollFocus.getScrollInfo(ctx)}catch` &&
              `(e){Lib.logError("DevTools Inspect: reading focus/scroll failed",e);out.push("  (focus / scroll info unavailable)");return out}out.push(line("Focused control",focus?.ID));if(focus?.SELECTION_START!==u` &&
@@ -10066,7 +10562,8 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `_ARG)?sFront.T_EVENT_ARG:[];return{event:sFront?.EVENT||"",args:args.map(arg=>typeof arg==="string"?arg:safeJson(arg)),delta:copyDelta(oBody?.MODEL),app:response?.S_FRONT?.APP||"",views:displayedViews` &&
              `(response),destroyed:destroyedSlots(response),messages:Recorder.extractMessages(response).map(m=>m.text),ts:(new Date).toISOString()}}function safeJson(value){try{return JSON.stringify(value)??""}catc` &&
              `h{return""}}function onAfterRendering(ctx){try{const rec=journeyOf(ctx);const journey=current(rec);if(!rec?.recording||!journey)return;if(ctx.state.oBody?.S_FRONT?.TIMER)return;if(journey.steps.length` &&
-             `>=MAX_STEPS){journey.overflow=true;return}const step=readStep(ctx.state.oBody,ctx.state.responseData);step.seq=journey.steps.length+1;journey.steps.push(step);if(!journey.app&&step.app)journey.app=ste` &&
+             `>=MAX_STEPS){journey.overflow=true;return}const step=readStep(ctx.state.oBody,ctx.state.responseData);step.seq=journey.steps.length+1;journey.steps.push(step);if(!journey.app&&step.app)journey.app=ste`.
+    result = result &&
              `p.app}catch(e){Lib.logError("DevTools Journey: onAfterRendering failed",e)}}function start(ctx){const rec=ensure(ctx);if(!rec||rec.recording)return;const journey={app:appOf(ctx),startedAt:(new Date).t` &&
              `oISOString(),steps:[],overflow:false};rec.journeys.push(journey);while(rec.journeys.length>MAX_JOURNEYS){rec.journeys.shift();rec.dropped+=1}rec.recording=true;if(ctx.state?.responseData){const step=r` &&
              `eadStep(ctx.state.oBody,ctx.state.responseData);step.event="";step.args=[];step.delta=null;step.seq=1;journey.steps.push(step)}rec.hook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx,"onAfterRende` &&
@@ -10075,64 +10572,66 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `.journeys||[]}function stepCount(ctx){return getJourneys(ctx).reduce((sum,j)=>sum+j.steps.length,0)}function literal(value,indent){const text=String(value);if(/[\u0000-\u001f\u007f]/.test(text))return` &&
              ` null;const escaped=text.replace(/``/g,"````");if(escaped.length<=LITERAL_CHUNK)return``\``${escaped}\````;const chunks=[];let i=0;while(i<escaped.length){let end=Math.min(i+LITERAL_CHUNK,escaped.leng` &&
              `th);let run=0;while(end-1-run>=i&&escaped[end-1-run]==="``")run+=1;if(run%2===1&&escaped[end]==="``")end+=1;chunks.push(``\``${escaped.slice(i,end)}\````);i=end}return chunks.join(`` &&\n${" ".repeat(` &&
-             `indent)}``)}function jsonLiteral(value,indent){return literal(JSON.stringify(value),indent)}function isPlainName(name){return/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)}function editStatements(delta,indent)` &&
-             `{const pad=" ".repeat(indent);const out=[];if(!delta)return out;if(delta.dropped){out.push(``${pad}" model changes not replayed: ${delta.dropped}``);return out}const model=delta.value;if(!model||typeo` &&
-             `f model!=="object"||Array.isArray(model)){return out}for(const[name,value]of Object.entries(model)){if(isRowDelta(value)){rowDeltaStatements(out,pad,name,``/${name}``,value.__delta)}else{attributeStat` &&
-             `ements(out,pad,name,value)}}return out}function isRowDelta(value){return value!==null&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===1&&value.__delta!==null&&typeof value` &&
-             `.__delta==="object"}function masked(out,pad,name,value){const shown=maskSecrets(value,{secret:isSecretName(name,value)});if(safeJson(shown)!==safeJson(value)){out.push(``${pad}" ${name}: the value typ` &&
-             `ed is not exported - put a test value here``)}return shown}function attributeStatements(out,pad,name,value){const plain=isPlainName(name);value=masked(out,pad,name,value);if(typeof value==="string"&&p` &&
-             `lain){const lit=literal(value,pad.length+24);if(lit!==null){out.push(``${pad}sim->set_value( name  = \``${name}\````);out.push(``${pad}                value = ${lit} ).``);return}}if(typeof value==="b` &&
-             `oolean"&&plain){out.push(``${pad}sim->set_bool( name  = \``${name}\````);out.push(``${pad}               value = ${value?"abap_true":"abap_false"} ).``);return}jsonStatement(out,pad,``/${name}``,value` &&
-             `)}function rowDeltaStatements(out,pad,table,path,rows,nested){for(const[row,cells]of Object.entries(rows)){const rowIndex=Number(row);if(!cells||typeof cells!=="object")continue;for(const[column,rawCe` &&
-             `ll]of Object.entries(cells)){const cellPath=``${path}/${row}/${column}``;if(isRowDelta(rawCell)){rowDeltaStatements(out,pad,column,cellPath,rawCell.__delta,true);continue}const cell=masked(out,pad,cel` &&
-             `lPath,rawCell);const lit=typeof cell==="string"?literal(cell,pad.length+23):null;if(lit!==null&&!nested&&Number.isInteger(rowIndex)&&isPlainName(table)&&isPlainName(column)){out.push(``${pad}sim->set_` &&
-             `cell( table  = \``${table}\````);out.push(``${pad}               row    = ${rowIndex+1}``);out.push(``${pad}               column = \``${column}\````);out.push(``${pad}               value  = ${lit} )`.
-    result = result &&
-             `.``);continue}jsonStatement(out,pad,cellPath,cell)}}}function jsonStatement(out,pad,path,value){const lit=jsonLiteral(value,pad.length+23);const pathLit=literal(path,pad.length+23)||"``/``";out.push(` &&
-             ```${pad}sim->set_json( path = ${pathLit}``);out.push(``${pad}               json = ${lit} ).``)}function journeySecrets(journey){return secretValues(journey.steps.map(step=>step.delta?.value).filter(B` &&
-             `oolean))}function maskedArgs(args,values){return args.map(arg=>{if(values.has(arg))return MASK;if(!/^[[{]/.test(arg))return arg;try{const parsed=JSON.parse(arg);const shown=maskSecrets(parsed,{values,` &&
-             `inArgs:true});return safeJson(shown)===safeJson(parsed)?arg:safeJson(shown)}catch{return arg}})}function clickStatement(step,indent,values=new Set){const pad=" ".repeat(indent);const event=literal(ste` &&
-             `p.event,indent)||"````";if(!step.args.length)return[``${pad}sim->click( ${event} ).``];const out=[``${pad}sim->click( event = ${event}``];const argPad=``${pad}            t_arg = VALUE #( ``;const arg` &&
-             `s=maskedArgs(step.args,values);if(args.some((arg,i)=>arg!==step.args[i])){out.unshift(``${pad}" an argument typed into a secret is not exported - put a test value here``)}args.forEach((arg,i)=>{const ` &&
-             `lit=literal(arg,argPad.length+2)||jsonLiteral(arg,argPad.length+2);const lead=i===0?argPad:" ".repeat(argPad.length);const tail=i===args.length-1?" ) ).":"";out.push(``${lead}( ${lit} )${tail}``)});re` &&
-             `turn out}function assertEquals(pad,exp,act){const lit=literal(exp,pad.length+42)||jsonLiteral(exp,pad.length+42);return[``${pad}cl_abap_unit_assert=>assert_equals( exp = ${lit}``,``${pad}             ` &&
-             `                       act = ${act} ).``]}function assertTrue(pad,expression){return[``${pad}cl_abap_unit_assert=>assert_true( ${expression} ).``]}function assertionStatements(step,previousApp,indent)` &&
-             `{const pad=" ".repeat(indent);const out=[];if(step.messages.length){const last=step.messages[step.messages.length-1];out.push(...assertEquals(pad,last,"sim->get_message( )"))}if(step.app&&previousApp&` &&
-             `&step.app!==previousApp){out.push(...assertEquals(pad,step.app,"sim->get_app( )"))}const top=SLOT_ORDER.find(slot=>step.views.some(view=>view.slot===slot));if(top){out.push(...assertEquals(pad,top,"si` &&
-             `m->get_layer( )"))}else if(step.destroyed.includes("POPUP")){out.push(``${pad}cl_abap_unit_assert=>assert_initial( sim->get_popup( ) ).``)}else if(step.destroyed.includes("POPOVER")){out.push(``${pad}` &&
-             `cl_abap_unit_assert=>assert_initial( sim->get_popover( ) ).``)}if(!top)return out;const active=step.views.filter(view=>top==="MAIN"?view.slot!=="POPUP"&&view.slot!=="POPOVER":view.slot===top);const id` &&
-             `s=unique(collect(active,"ids")).slice(0,MAX_ASSERT_IDS);const events=unique(collect(active,"events")).slice(0,MAX_ASSERT_EVENTS);for(const id of ids){out.push(...assertTrue(pad,``sim->check_id_exists(` &&
-             ` ${literal(id,0)||"````"} )``))}if(!ids.length){for(const event of events){out.push(...assertTrue(pad,``sim->check_event_exists( ${literal(event,0)||"````"} )``))}}return out}function collect(views,fi` &&
-             `eld){return views.reduce((all,view)=>all.concat(view[field]),[])}function unique(list){return list.filter((item,i)=>list.indexOf(item)===i)}function methodLines(journey,name){const pad="    ";const ou` &&
-             `t=[``  METHOD ${name}.``,""];const app=journey.app||journey.steps.find(s=>s.app)?.app||"";const first=journey.steps[0];out.push(``${pad}DATA(sim) = z2ui5_cl_frontend_sim=>start( ${literal(app,0)||"``` &&
-             ```"} ).``);if(first&&first.event){out.push(``${pad}" the recording began after roundtrips this test does not replay -``,``${pad}" the steps below run against the fresh start above``)}let previousApp=a` &&
-             `pp;const secrets=journeySecrets(journey);journey.steps.forEach((step,index)=>{if(index===0&&!step.event){out.push(...assertionStatements(step,previousApp,pad.length));previousApp=step.app||previousApp` &&
-             `;return}out.push("");if(!step.event){out.push(``${pad}" step ${step.seq}: a roundtrip without an event (reload, navigation) - not replayed``);return}out.push(``${pad}" step ${step.seq}: ${step.event}` &&
-             ```);out.push(...editStatements(step.delta,pad.length));out.push(...clickStatement(step,pad.length,secrets));out.push(...assertionStatements(step,previousApp,pad.length));previousApp=step.app||previous` &&
-             `App});if(journey.overflow){out.push("",``${pad}" the recording stopped taking steps after ${MAX_STEPS}``)}out.push("","  ENDMETHOD.");return out}function buildAbapUnit(ctx){const journeys=getJourneys(` &&
-             `ctx).filter(j=>j.steps.length);const app=journeys[0]?.app||appOf(ctx)||"";const out=[``" Journey of ${app||"(unknown app)"}, recorded with the abap2UI5 developer tools (Ctrl+F12, Roundtrips > Journey)` &&
-             `.``,``" Replays it on z2ui5_cl_frontend_sim - https://github.com/abap2UI5/headless-frontend -``,``" in the app's test include: no browser, no HTTP, the real handler and the real main( ).``,``" The tes` &&
-             `t starts the app fresh and replays what the user typed (set_value / set_json / set_cell)``,``" and pressed (click); the assertions name the messages, layers, ids and events the screens showed.``,``" W` &&
-             `hat never reached the backend is not here: a popup closed in the browser alone, a frontend action.``,``" DANGEROUS because a draft-based app writes Z2UI5_T_99 - install the in-memory store the``,``" h` &&
-             `eadless-frontend README shows to make it HARMLESS.``,"CLASS ltcl_journey DEFINITION FINAL","  FOR TESTING RISK LEVEL DANGEROUS DURATION SHORT.","","  PRIVATE SECTION."];if(!journeys.length){out.push(` &&
-             ```    " no journey recorded yet - press "Record Journey", click through the app, press it again``)}journeys.forEach((_j,i)=>{out.push(``    METHODS journey_${i+1} FOR TESTING RAISING cx_static_check.` &&
-             ```)});out.push("ENDCLASS.","","","CLASS ltcl_journey IMPLEMENTATION.","");journeys.forEach((journey,i)=>{out.push(...methodLines(journey,``journey_${i+1}``));out.push("")});out.push("ENDCLASS.");retur` &&
-             `n out.join("\n")}function exportFileName(ctx){const app=(getJourneys(ctx)[0]?.app||appOf(ctx)||"journey").toLowerCase();return``${app}_journey.clas.testclasses.abap``}function describeDelta(delta){if(` &&
-             `!delta)return"";if(delta.dropped)return"(model changes too large to keep)";const parts=[];for(const[name,value]of Object.entries(delta.value||{})){if(isRowDelta(value)){const rows=Object.keys(value.__` &&
-             `delta);parts.push(``${name}[${rows.join(",")}]``)}else{const shown=maskSecrets(value,{secret:isSecretName(name,value)});let text=typeof shown==="string"?JSON.stringify(shown):safeJson(shown);if(text.l` &&
-             `ength>40)text=``${text.slice(0,37)}...``;parts.push(``${name} = ${text}``)}}return parts.join(", ")}function describeScreen(step){const parts=[];for(const view of step.views){let text=view.slot;if(vie` &&
-             `w.ids.length)text+=`` ids: ${view.ids.slice(0,5).join(", ")}``;else if(view.events.length)text+=`` events: ${view.events.slice(0,5).join(", ")}``;parts.push(text)}for(const slot of step.destroyed){if(` &&
-             `!step.views.some(view=>view.slot===slot))parts.push(``${slot} closed``)}for(const message of step.messages)parts.push(``message "${message}"``);return parts.join("; ")}function formatJourney(ctx){cons` &&
-             `t journeys=getJourneys(ctx);const lines=[``Journey recorder - ${isRecording(ctx)?"RECORDING":"OFF"} ``+``(${stepCount(ctx)} step(s) in ${journeys.length} journey(s))``,"",'Press "Record Journey", clic` &&
-             `k through the app, press it again to stop.','"Export ABAP Unit" turns the recorded steps into a local test class that',"replays them on z2ui5_cl_frontend_sim (abap2UI5/headless-frontend):","set_value(` &&
-             ` ) for what was typed, click( ) for every event, assertions on","the messages, layers, ids and events of the screens reached.","Record from the app start for a replay that reaches the same screens.","` &&
-             `"];if(!journeys.length){lines.push("(no journey recorded yet)");return lines.join("\n")}const dropped=journeyOf(ctx)?.dropped||0;if(dropped){lines.push(``(${dropped} older journey(s) dropped - at most` &&
-             ` ${MAX_JOURNEYS} are kept)``,"")}journeys.forEach((journey,i)=>{const secrets=journeySecrets(journey);lines.push(``Journey ${i+1} - ${journey.app||"(app unknown)"} - ``+``${journey.steps.length} step(` &&
-             `s), started ${journey.startedAt.slice(11,19)}``+``${isRecording(ctx)&&i===journeys.length-1?" - recording":""}``);for(const step of journey.steps){const event=step.event||"(start)";const args=step.arg` &&
-             `s.length?`` (${maskedArgs(step.args,secrets).join(", ")})``:"";lines.push(``  #${String(step.seq).padEnd(4)}${event}${args}``);const delta=describeDelta(step.delta);if(delta)lines.push(``        typed` &&
-             `:  ${delta}``);const screen=describeScreen(step);if(screen)lines.push(``        screen: ${screen}``)}if(journey.overflow){lines.push(``  (stopped taking steps after ${MAX_STEPS})``)}lines.push("")});r` &&
-             `eturn lines.join("\n")}return{start,stop,clear,isRecording,getJourneys,stepCount,buildAbapUnit,exportFileName,formatJourney,_internals:{MAX_STEPS,MAX_JOURNEYS,MAX_ASSERT_IDS,MAX_DELTA_CHARS,readStep,i` &&
-             `dsOf,eventsOf,literal,editStatements,clickStatement}}});` && |\n| &&
+             `indent)}``)}const TEMPLATE_ESCAPES={"\\":"\\\\","|":"\\|","{":"\\{","}":"\\}","\n":"\\n","\r":"\\r","\t":"\\t"};function textLiteral(value,indent){const plain=literal(value,indent);if(plain!==null)ret` &&
+             `urn plain;const pieces=[];for(const ch of String(value)){if(Object.prototype.hasOwnProperty.call(TEMPLATE_ESCAPES,ch)){pieces.push(TEMPLATE_ESCAPES[ch])}else if(/[\u0000-\u001f\u007f]/.test(ch)){retur` &&
+             `n null}else{pieces.push(ch)}}const chunks=[];let chunk="";for(const piece of pieces){if(chunk.length+piece.length>LITERAL_CHUNK&&chunk!==""){chunks.push(chunk);chunk=""}chunk+=piece}chunks.push(chunk)` &&
+             `;return chunks.map(c=>``|${c}|``).join(`` &&\n${" ".repeat(indent)}``)}function jsonLiteral(value,indent){return literal(JSON.stringify(value),indent)}function isPlainName(name){return/^[A-Za-z_][A-Za` &&
+             `-z0-9_]*$/.test(name)}function editStatements(delta,indent){const pad=" ".repeat(indent);const out=[];if(!delta)return out;if(delta.dropped){out.push(``${pad}" model changes not replayed: ${delta.drop` &&
+             `ped}``);return out}const model=delta.value;if(!model||typeof model!=="object"||Array.isArray(model)){return out}for(const[name,value]of Object.entries(model)){if(isRowDelta(value)){rowDeltaStatements(` &&
+             `out,pad,name,``/${name}``,value.__delta)}else{attributeStatements(out,pad,name,value)}}return out}function isRowDelta(value){return value!==null&&typeof value==="object"&&!Array.isArray(value)&&Object` &&
+             `.keys(value).length===1&&value.__delta!==null&&typeof value.__delta==="object"}function masked(out,pad,name,value){const shown=maskSecrets(value,{secret:isSecretName(name,value)});if(safeJson(shown)!=` &&
+             `=safeJson(value)){out.push(``${pad}" ${name}: the value typed is not exported - put a test value here``)}return shown}function attributeStatements(out,pad,name,value){const plain=isPlainName(name);val` &&
+             `ue=masked(out,pad,name,value);if(typeof value==="string"&&plain){const lit=literal(value,pad.length+24);if(lit!==null){out.push(``${pad}sim->set_value( name  = \``${name}\````);out.push(``${pad}      ` &&
+             `          value = ${lit} ).``);return}}if(typeof value==="boolean"&&plain){out.push(``${pad}sim->set_bool( name  = \``${name}\````);out.push(``${pad}               value = ${value?"abap_true":"abap_fa` &&
+             `lse"} ).``);return}jsonStatement(out,pad,``/${name}``,value)}function rowDeltaStatements(out,pad,table,path,rows,nested){for(const[row,cells]of Object.entries(rows)){const rowIndex=Number(row);if(!cel` &&
+             `ls||typeof cells!=="object")continue;for(const[column,rawCell]of Object.entries(cells)){const cellPath=``${path}/${row}/${column}``;if(isRowDelta(rawCell)){rowDeltaStatements(out,pad,column,cellPath,r` &&
+             `awCell.__delta,true);continue}const cell=masked(out,pad,cellPath,rawCell);const lit=typeof cell==="string"?literal(cell,pad.length+23):null;if(lit!==null&&!nested&&Number.isInteger(rowIndex)&&isPlainN` &&
+             `ame(table)&&isPlainName(column)){out.push(``${pad}sim->set_cell( table  = \``${table}\````);out.push(``${pad}               row    = ${rowIndex+1}``);out.push(``${pad}               column = \``${colu` &&
+             `mn}\````);out.push(``${pad}               value  = ${lit} ).``);continue}jsonStatement(out,pad,cellPath,cell)}}}function jsonStatement(out,pad,path,value){const lit=jsonLiteral(value,pad.length+23);co` &&
+             `nst pathLit=literal(path,pad.length+23)||"``/``";out.push(``${pad}sim->set_json( path = ${pathLit}``);out.push(``${pad}               json = ${lit} ).``)}function journeySecrets(journey){return secret` &&
+             `Values(journey.steps.map(step=>step.delta?.value).filter(Boolean))}function maskedArgs(args,values){return args.map(arg=>{if(values.has(arg))return MASK;if(!/^[[{]/.test(arg))return arg;try{const pars` &&
+             `ed=JSON.parse(arg);const shown=maskSecrets(parsed,{values,inArgs:true});return safeJson(shown)===safeJson(parsed)?arg:safeJson(shown)}catch{return arg}})}function clickStatement(step,indent,values=new` &&
+             ` Set){const pad=" ".repeat(indent);const event=literal(step.event,indent)||"````";if(!step.args.length)return[``${pad}sim->click( ${event} ).``];const out=[``${pad}sim->click( event = ${event}``];cons` &&
+             `t argPad=``${pad}            t_arg = VALUE #( ``;const args=maskedArgs(step.args,values);if(args.some((arg,i)=>arg!==step.args[i])){out.unshift(``${pad}" an argument typed into a secret is not exporte` &&
+             `d - put a test value here``)}args.forEach((arg,i)=>{const lit=textLiteral(arg,argPad.length+2)||jsonLiteral(arg,argPad.length+2);const lead=i===0?argPad:" ".repeat(argPad.length);const tail=i===args.l` &&
+             `ength-1?" ) ).":"";out.push(``${lead}( ${lit} )${tail}``)});return out}function assertEquals(pad,exp,act){const lit=textLiteral(exp,pad.length+42)||jsonLiteral(exp,pad.length+42);return[``${pad}cl_aba` &&
+             `p_unit_assert=>assert_equals( exp = ${lit}``,``${pad}                                    act = ${act} ).``]}function assertTrue(pad,expression){return[``${pad}cl_abap_unit_assert=>assert_true( ${expre` &&
+             `ssion} ).``]}function assertionStatements(step,previousApp,indent){const pad=" ".repeat(indent);const out=[];if(step.messages.length){const last=step.messages[step.messages.length-1];out.push(...asser` &&
+             `tEquals(pad,last,"sim->get_message( )"))}if(step.app&&previousApp&&step.app!==previousApp){out.push(...assertEquals(pad,step.app,"sim->get_app( )"))}const top=SLOT_ORDER.find(slot=>step.views.some(vie` &&
+             `w=>view.slot===slot));if(top){out.push(...assertEquals(pad,top,"sim->get_layer( )"))}else if(step.destroyed.includes("POPUP")){out.push(``${pad}cl_abap_unit_assert=>assert_initial( sim->get_popup( ) )` &&
+             `.``)}else if(step.destroyed.includes("POPOVER")){out.push(``${pad}cl_abap_unit_assert=>assert_initial( sim->get_popover( ) ).``)}if(!top)return out;const active=step.views.filter(view=>top==="MAIN"?vi` &&
+             `ew.slot!=="POPUP"&&view.slot!=="POPOVER":view.slot===top);const ids=unique(collect(active,"ids")).slice(0,MAX_ASSERT_IDS);const events=unique(collect(active,"events")).slice(0,MAX_ASSERT_EVENTS);for(c` &&
+             `onst id of ids){out.push(...assertTrue(pad,``sim->check_id_exists( ${literal(id,0)||"````"} )``))}if(!ids.length){for(const event of events){out.push(...assertTrue(pad,``sim->check_event_exists( ${lit` &&
+             `eral(event,0)||"````"} )``))}}return out}function collect(views,field){return views.reduce((all,view)=>all.concat(view[field]),[])}function unique(list){return list.filter((item,i)=>list.indexOf(item)` &&
+             `===i)}function methodLines(journey,name){const pad="    ";const out=[``  METHOD ${name}.``,""];const app=journey.app||journey.steps.find(s=>s.app)?.app||"";const first=journey.steps[0];out.push(``${pa` &&
+             `d}DATA(sim) = z2ui5_cl_frontend_sim=>start( ${literal(app,0)||"````"} ).``);if(first&&first.event){out.push(``${pad}" the recording began after roundtrips this test does not replay -``,``${pad}" the s` &&
+             `teps below run against the fresh start above``)}let previousApp=app;const secrets=journeySecrets(journey);journey.steps.forEach((step,index)=>{if(index===0&&!step.event){out.push(...assertionStatement` &&
+             `s(step,previousApp,pad.length));previousApp=step.app||previousApp;return}out.push("");if(!step.event){out.push(``${pad}" step ${step.seq}: a roundtrip without an event (reload, navigation) - not repla` &&
+             `yed``);return}out.push(``${pad}" step ${step.seq}: ${step.event}``);out.push(...editStatements(step.delta,pad.length));out.push(...clickStatement(step,pad.length,secrets));out.push(...assertionStateme` &&
+             `nts(step,previousApp,pad.length));previousApp=step.app||previousApp});if(journey.overflow){out.push("",``${pad}" the recording stopped taking steps after ${MAX_STEPS}``)}out.push("","  ENDMETHOD.");re` &&
+             `turn out}function buildAbapUnit(ctx){const journeys=getJourneys(ctx).filter(j=>j.steps.length);const app=journeys[0]?.app||appOf(ctx)||"";const out=[``" Journey of ${app||"(unknown app)"}, recorded wi` &&
+             `th the abap2UI5 developer tools (Ctrl+F12, Roundtrips > Journey).``,``" Replays it on z2ui5_cl_frontend_sim - https://github.com/abap2UI5/headless-frontend -``,``" in the app's test include: no browse` &&
+             `r, no HTTP, the real handler and the real main( ).``,``" The test starts the app fresh and replays what the user typed (set_value / set_json / set_cell)``,``" and pressed (click); the assertions name ` &&
+             `the messages, layers, ids and events the screens showed.``,``" What never reached the backend is not here: a popup closed in the browser alone, a frontend action.``,``" DANGEROUS because a draft-based` &&
+             ` app writes Z2UI5_T_99 - install the in-memory store the``,``" headless-frontend README shows to make it HARMLESS.``,"CLASS ltcl_journey DEFINITION FINAL","  FOR TESTING RISK LEVEL DANGEROUS DURATION ` &&
+             `SHORT.","","  PRIVATE SECTION."];if(!journeys.length){out.push(``    " no journey recorded yet - press "Record Journey", click through the app, press it again``)}journeys.forEach((_j,i)=>{out.push(`` ` &&
+             `   METHODS journey_${i+1} FOR TESTING RAISING cx_static_check.``)});out.push("ENDCLASS.","","","CLASS ltcl_journey IMPLEMENTATION.","");journeys.forEach((journey,i)=>{out.push(...methodLines(journey,` &&
+             ```journey_${i+1}``));out.push("")});out.push("ENDCLASS.");return out.join("\n")}function exportFileName(ctx){const app=(getJourneys(ctx)[0]?.app||appOf(ctx)||"journey").toLowerCase();return``${app}_jo` &&
+             `urney.clas.testclasses.abap``}function describeDelta(delta){if(!delta)return"";if(delta.dropped)return"(model changes too large to keep)";const parts=[];for(const[name,value]of Object.entries(delta.va` &&
+             `lue||{})){if(isRowDelta(value)){const rows=Object.keys(value.__delta);parts.push(``${name}[${rows.join(",")}]``)}else{const shown=maskSecrets(value,{secret:isSecretName(name,value)});let text=typeof s` &&
+             `hown==="string"?JSON.stringify(shown):safeJson(shown);if(text.length>40)text=``${text.slice(0,37)}...``;parts.push(``${name} = ${text}``)}}return parts.join(", ")}function describeScreen(step){const p` &&
+             `arts=[];for(const view of step.views){let text=view.slot;if(view.ids.length)text+=`` ids: ${view.ids.slice(0,5).join(", ")}``;else if(view.events.length)text+=`` events: ${view.events.slice(0,5).join(` &&
+             `", ")}``;parts.push(text)}for(const slot of step.destroyed){if(!step.views.some(view=>view.slot===slot))parts.push(``${slot} closed``)}for(const message of step.messages)parts.push(``message "${messag` &&
+             `e}"``);return parts.join("; ")}function formatJourney(ctx){const journeys=getJourneys(ctx);const lines=[``Journey recorder - ${isRecording(ctx)?"RECORDING":"OFF"} ``+``(${stepCount(ctx)} step(s) in ${` &&
+             `journeys.length} journey(s))``,"",'Press "Record Journey", click through the app, press it again to stop.','"Export ABAP Unit" turns the recorded steps into a local test class that',"replays them on z` &&
+             `2ui5_cl_frontend_sim (abap2UI5/headless-frontend):","set_value( ) for what was typed, click( ) for every event, assertions on","the messages, layers, ids and events of the screens reached.","Record fr` &&
+             `om the app start for a replay that reaches the same screens.",""];if(!journeys.length){lines.push("(no journey recorded yet)");return lines.join("\n")}const dropped=journeyOf(ctx)?.dropped||0;if(dropp` &&
+             `ed){lines.push(``(${dropped} older journey(s) dropped - at most ${MAX_JOURNEYS} are kept)``,"")}journeys.forEach((journey,i)=>{const secrets=journeySecrets(journey);lines.push(``Journey ${i+1} - ${jou` &&
+             `rney.app||"(app unknown)"} - ``+``${journey.steps.length} step(s), started ${journey.startedAt.slice(11,19)}``+``${isRecording(ctx)&&i===journeys.length-1?" - recording":""}``);for(const step of journ` &&
+             `ey.steps){const event=step.event||"(start)";const args=step.args.length?`` (${maskedArgs(step.args,secrets).join(", ")})``:"";lines.push(``  #${String(step.seq).padEnd(4)}${event}${args}``);const delt` &&
+             `a=describeDelta(step.delta);if(delta)lines.push(``        typed:  ${delta}``);const screen=describeScreen(step);if(screen)lines.push(``        screen: ${screen}``)}if(journey.overflow){lines.push(``  ` &&
+             `(stopped taking steps after ${MAX_STEPS})``)}lines.push("")});return lines.join("\n")}return{start,stop,clear,isRecording,getJourneys,stepCount,buildAbapUnit,exportFileName,formatJourney,_internals:{M` &&
+             `AX_STEPS,MAX_JOURNEYS,MAX_ASSERT_IDS,MAX_DELTA_CHARS,readStep,idsOf,eventsOf,literal,textLiteral,editStatements,clickStatement}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/LiveEdit.js": function(){sap.ui.define(["z2ui5/core/actions/Slots","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/devtools/Tabs"],(Slots,Lib,ViewSlots,Tabs)=>{"use strict";functi` &&
@@ -10140,7 +10639,8 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `Slots.getView(ctx,slotKey))}async function apply(ctx,tabKey,xml){const slotKey=slotOfTab(tabKey);if(!slotKey)return"This tab shows no view slot - nothing to apply.";if(!xml||!xml.trim())return"The edi` &&
              `tor is empty - nothing to apply.";const oldView=ViewSlots.getView(ctx,slotKey);if(!oldView)return``Slot ${slotKey} is not filled - nothing to apply.``;const oldModel=oldView.getModel?.();const modelDa` &&
              `ta=oldModel?.getData?.();try{const options=slotKey==="MAIN"?ctx.state.lastMainDisplayOptions||{}:{};await Slots.action(ctx,"display",slotKey,xml,options,undefined)}catch(e){Lib.logError("DevTools Live` &&
-             `Edit: applying the edited XML failed",e);return``Could not build the view: ${e?.message||e}``}try{const newView=ViewSlots.getView(ctx,slotKey);const newModel=newView?.getModel?.();if(modelData&&newMod` &&
+             `Edit: applying the edited XML failed",e);return``Could not build the view: ${e?.message||e}``}try{const newView=ViewSlots.getView(ctx,slotKey);const newModel=newView?.getModel?.();if(modelData&&newMod`.
+    result = result &&
              `el?.setData&&slotKey!=="MAIN"){newModel.setData(modelData)}}catch(e){Lib.logError("DevTools LiveEdit: restoring the model failed",e)}return``Applied to slot ${slotKey}. This is a LOCAL preview - the b` &&
              `ackend ``+``knows nothing about it, and the next roundtrip replaces it.``}function isBusy(ctx){return Boolean(ctx?.state?.isBusy)}return{apply,canApply,slotOfTab,isBusy}});` && |\n| &&
              `` && |\n| &&
@@ -10160,8 +10660,7 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `e the user was shown");lines.push("");const counts=countLevels(entries);const dropped=Console.getDropped();lines.push(``  ${entries.length} entr(ies) - ${counts.error} error,``+`` ${counts.warn} warn,` &&
              ` ${counts.info} info, ${counts.log} log,``+`` ${counts.debug} debug``+(dropped?`` (${dropped} older console entries dropped)``:""));lines.push("");if(!entries.length){lines.push("  (nothing logged yet` &&
              `)");return lines.join("\n")}for(const entry of entries){const label=LEVEL_LABEL[entry.level]||entry.level.toUpperCase();const head=``  ${entry.ts.slice(11,23)}${entry.previousLoad?"*":" "} ``+``${labe` &&
-             `l}  ${entry.source.padEnd(SOURCE_WIDTH)}``;const[first,...rest]=String(entry.text).split("\n");lines.push(``${head}${first}``);for(const line of rest){lines.push(``${CONTINUATION_INDENT}${line.trim()}`.
-    result = result &&
+             `l}  ${entry.source.padEnd(SOURCE_WIDTH)}``;const[first,...rest]=String(entry.text).split("\n");lines.push(``${head}${first}``);for(const line of rest){lines.push(``${CONTINUATION_INDENT}${line.trim()}` &&
              ```)}}if(entries.some(entry=>entry.previousLoad)){lines.push("");lines.push("  A '*' after the time marks an entry of the PREVIOUS page load,"+" carried across the reload.")}return lines.join("\n")}ret` &&
              `urn{collectLog,countLevels,formatLog}});` && |\n| &&
              `` && |\n| &&
@@ -10198,88 +10697,91 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `.devtools?.pickReport||"",_internals:{collectBindings,collectEvents,renderValue}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
-             `      "z2ui5/devtools/Report.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Format","z2ui5/devtools/Recorder","z2ui5/devtools/Tabs"],(Lib,Format,Recorder,Tabs)=>{"use strict";const MA` &&
-             `X_SECTION=1e5;const ABAP_SOURCE_ORDER=55;const ABAP_SOURCE_TITLE="ABAP SOURCE";const{isSecretName,MASK}=Format;function redactForExport(text){return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$` &&
-             `/gim,(_m,lead,value)=>value==="-"?lead+value:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,` &&
-             `-1):Number(raw))?``"${key}"${colon}"${MASK}"``:match)}function buildExport(ctx,abapSource){const sections=[];const push=(title,content)=>{if(!content)return;let body=String(content);if(body.length>MAX` &&
-             `_SECTION){body=``${body.slice(0,MAX_SECTION)}\n\n... [truncated ``+``${body.length-MAX_SECTION} more characters - the developer ``+``tools show the full ${title} content]``}sections.push(``===== ${tit` &&
-             `le} =====\n${body}``)};const entries=Tabs.exportTabs(ctx).map(tab=>({order:tab.exportOrder,title:Tabs.exportTitle(tab),body:redactForExport(Tabs.render(ctx,tab.key))}));if(abapSource){entries.push({or` &&
-             `der:ABAP_SOURCE_ORDER,title:ABAP_SOURCE_TITLE,body:abapSource})}entries.sort((a,b)=>a.order-b.order);for(const entry of entries)push(entry.title,entry.body);return sections.join("\n\n")||"(nothing to ` &&
-             `export)"}function codeFence(body){let longest=0;for(const run of String(body).match(/``+/g)||[]){if(run.length>longest)longest=run.length}return"``".repeat(Math.max(3,longest+1))}function buildMarkdow` &&
-             `n(ctx,abapSource,plain=buildExport(ctx,abapSource)){const blocks=plain.split(/^===== (.+) =====$/m);const out=["## abap2UI5 - Developer Tools export",""];for(let i=1;i<blocks.length;i+=2){const title=` &&
-             `blocks[i];const body=(blocks[i+1]||"").trim();if(!body)continue;const open=title==="ENVIRONMENT"?" open":"";const lang=title.includes("SOURCE")?"abap":"text";const fence=codeFence(body);out.push(``<de` &&
-             `tails${open}>``);out.push(``<summary>${title}</summary>``);out.push("");out.push(``${fence}${lang}``);out.push(body);out.push(fence);out.push("");out.push("</details>");out.push("")}return out.join("\` &&
-             `n")}function exportFileName(appName,extension){const stamp=(new Date).toISOString().replace(/[:.]/g,"-");return``${appName||"abap2ui5"}_${stamp}.${extension}``}function downloadText(fileName,content,m` &&
-             `imeType){try{const blob=new Blob([content],{type:``${mimeType||"text/plain"};charset=utf-8``});const url=URL.createObjectURL(blob);const anchor=document.createElement("a");anchor.href=url;anchor.downl` &&
-             `oad=fileName;document.body.appendChild(anchor);anchor.click();setTimeout(()=>{URL.revokeObjectURL(url);anchor.remove()},4e4)}catch(e){Lib.logError("DevTools Report: download failed",e)}}const confirmS` &&
-             `tate=new WeakMap;function confirmOnButton(oButton,label="Copied"){let state=confirmState.get(oButton);if(state){clearTimeout(state.timer)}else{state={original:oButton.getText(),timer:null};confirmStat` &&
-             `e.set(oButton,state)}oButton.setText(label);state.timer=setTimeout(()=>{confirmState.delete(oButton);if(!Lib.isDestroyed(oButton))oButton.setText(state.original)},1500)}async function copyWithFeedback` &&
-             `(oButton,text){let copied=false;if(text){try{copied=await Lib.copyToClipboard(text)===true}catch(e){Lib.logError("DevTools Report: copy failed",e)}}if(Lib.isDestroyed(oButton))return copied;let label=` &&
-             `"Copied";if(!text)label="Nothing to copy";else if(!copied)label="Copy failed";confirmOnButton(oButton,label);return copied}function openDialog(ctx,appName,abapSource){const text=buildExport(ctx,abapSo` &&
-             `urce);sap.ui.require(["sap/m/Dialog","sap/m/TextArea","sap/m/Button"],(Dialog,TextArea,Button)=>{const area=new TextArea({editable:true,width:"100%",rows:25,growing:false});area.setValue(text);const d` &&
-             `ialog=new Dialog({title:"abap2UI5 - Developer Tools Export",stretch:true,content:[area],buttons:[new Button({text:"Copy",type:"Emphasized",press:oEvent=>copyWithFeedback(oEvent.getSource(),area.getVal` &&
-             `ue())}),new Button({text:"Download Report",press:()=>downloadText(exportFileName(appName,"txt"),area.getValue())}),new Button({text:"Download History (JSON)",press:()=>downloadText(exportFileName(appN` &&
-             `ame,"json"),Recorder.exportJson(ctx),"application/json")}),new Button({text:"Close",press:()=>dialog.close()})],afterClose:()=>dialog.destroy()});dialog.open()})}const ISSUE_FORM="https://github.com/a` &&
-             `bap2UI5/abap2UI5/issues/new";function issueUrl(){const fields=[["template","bug_report.yml"],["context","Paste the copied report here (Ctrl+V / Cmd+V)."]];const query=fields.map(([key,value])=>``${key` &&
-             `}=${encodeURIComponent(value)}``).join("&");return``${ISSUE_FORM}?${query}``}const COPIED="Bug report copied as Markdown - paste it into the issue form on GitHub (Additional context).";async function ` &&
-             `copyMarkdown(ctx,abapSource){try{const copied=await Lib.copyToClipboard(buildMarkdown(ctx,abapSource));if(copied===false){return"The browser did not allow the copy - press again."}return COPIED}catch(` &&
-             `e){Lib.logError("DevTools Report: markdown export failed",e);return``Could not build the report: ${e?.message||e}``}}return{COPIED,buildExport,buildMarkdown,confirmOnButton,copyMarkdown,copyWithFeedba` &&
-             `ck,issueUrl,redactForExport,downloadText,exportFileName,openDialog}});` && |\n| &&
+             `      "z2ui5/devtools/Report.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Format","z2ui5/devtools/History","z2ui5/devtools/Tabs"],(Lib,Format,History,Tabs)=>{"use strict";const MAX_` &&
+             `SECTION=1e5;const ABAP_SOURCE_ORDER=55;const ABAP_SOURCE_TITLE="ABAP SOURCE";const{isSecretName,maskSecrets,secretValues,MASK}=Format;function redactJson(text){const trimmed=text.trim();if(!/^[{[]/.te` &&
+             `st(trimmed))return null;let value;try{value=JSON.parse(trimmed)}catch{return null}if(value===null||typeof value!=="object")return null;return Format.toJson(maskSecrets(value,{values:secretValues(value` &&
+             `)}))}function redactForExport(text){const json=redactJson(String(text));if(json!==null)return json;return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$/gim,(_m,lead,value)=>value==="-"?lead+valu` &&
+             `e:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,-1):Number(raw))?``"${key}"${colon}"${MASK}` &&
+             `"``:match)}function buildExport(ctx,abapSource){const sections=[];const push=(title,content)=>{if(!content)return;let body=String(content);if(body.length>MAX_SECTION){body=``${body.slice(0,MAX_SECTION` &&
+             `)}\n\n... [truncated ``+``${body.length-MAX_SECTION} more characters - the developer ``+``tools show the full ${title} content]``}sections.push(``===== ${title} =====\n${body}``)};const entries=Tabs.e` &&
+             `xportTabs(ctx).map(tab=>({order:tab.exportOrder,title:Tabs.exportTitle(tab),body:redactForExport(Tabs.render(ctx,tab.key))}));if(abapSource){entries.push({order:ABAP_SOURCE_ORDER,title:ABAP_SOURCE_TIT` &&
+             `LE,body:abapSource})}entries.sort((a,b)=>a.order-b.order);for(const entry of entries)push(entry.title,entry.body);return sections.join("\n\n")||"(nothing to export)"}function codeFence(body){let longe` &&
+             `st=0;for(const run of String(body).match(/``+/g)||[]){if(run.length>longest)longest=run.length}return"``".repeat(Math.max(3,longest+1))}function buildMarkdown(ctx,abapSource,plain=buildExport(ctx,abap` &&
+             `Source)){const blocks=plain.split(/^===== (.+) =====$/m);const out=["## abap2UI5 - Developer Tools export",""];for(let i=1;i<blocks.length;i+=2){const title=blocks[i];const body=(blocks[i+1]||"").trim` &&
+             `();if(!body)continue;const open=title==="ENVIRONMENT"?" open":"";const lang=title.includes("SOURCE")?"abap":"text";const fence=codeFence(body);out.push(``<details${open}>``);out.push(``<summary>${titl` &&
+             `e}</summary>``);out.push("");out.push(``${fence}${lang}``);out.push(body);out.push(fence);out.push("");out.push("</details>");out.push("")}return out.join("\n")}function exportFileName(appName,extensi` &&
+             `on){const stamp=(new Date).toISOString().replace(/[:.]/g,"-");return``${appName||"abap2ui5"}_${stamp}.${extension}``}function downloadText(fileName,content,mimeType){try{const blob=new Blob([content],`.
+    result = result &&
+             `{type:``${mimeType||"text/plain"};charset=utf-8``});const url=URL.createObjectURL(blob);const anchor=document.createElement("a");anchor.href=url;anchor.download=fileName;document.body.appendChild(anch` &&
+             `or);anchor.click();setTimeout(()=>{URL.revokeObjectURL(url);anchor.remove()},4e4)}catch(e){Lib.logError("DevTools Report: download failed",e)}}const confirmState=new WeakMap;function confirmOnButton(o` &&
+             `Button,label="Copied"){let state=confirmState.get(oButton);if(state){clearTimeout(state.timer)}else{state={original:oButton.getText(),timer:null};confirmState.set(oButton,state)}oButton.setText(label)` &&
+             `;state.timer=setTimeout(()=>{confirmState.delete(oButton);if(!Lib.isDestroyed(oButton))oButton.setText(state.original)},1500)}async function copyWithFeedback(oButton,text){let copied=false;if(text){tr` &&
+             `y{copied=await Lib.copyToClipboard(text)===true}catch(e){Lib.logError("DevTools Report: copy failed",e)}}if(Lib.isDestroyed(oButton))return copied;let label="Copied";if(!text)label="Nothing to copy";e` &&
+             `lse if(!copied)label="Copy failed";confirmOnButton(oButton,label);return copied}function openDialog(ctx,appName,abapSource){const text=buildExport(ctx,abapSource);sap.ui.require(["sap/m/Dialog","sap/m` &&
+             `/TextArea","sap/m/Button"],(Dialog,TextArea,Button)=>{const area=new TextArea({editable:true,width:"100%",rows:25,growing:false});area.setValue(text);const dialog=new Dialog({title:"abap2UI5 - Develop` &&
+             `er Tools Export",stretch:true,content:[area],buttons:[new Button({text:"Copy",type:"Emphasized",press:oEvent=>copyWithFeedback(oEvent.getSource(),area.getValue())}),new Button({text:"Download Report",` &&
+             `press:()=>downloadText(exportFileName(appName,"txt"),area.getValue())}),new Button({text:"Download History (JSON)",press:()=>downloadText(exportFileName(appName,"json"),History.exportJson(ctx),"applic` &&
+             `ation/json")}),new Button({text:"Close",press:()=>dialog.close()})],afterClose:()=>dialog.destroy()});dialog.open()})}const ISSUE_FORM="https://github.com/abap2UI5/abap2UI5/issues/new";function issueU` &&
+             `rl(){const fields=[["template","bug_report.yml"],["context","Paste the copied report here (Ctrl+V / Cmd+V)."]];const query=fields.map(([key,value])=>``${key}=${encodeURIComponent(value)}``).join("&");` &&
+             `return``${ISSUE_FORM}?${query}``}const COPIED="Bug report copied as Markdown - paste it into the issue form on GitHub (Additional context).";async function copyMarkdown(ctx,abapSource){try{const copie` &&
+             `d=await Lib.copyToClipboard(buildMarkdown(ctx,abapSource));if(copied===false){return"The browser did not allow the copy - press again."}return COPIED}catch(e){Lib.logError("DevTools Report: markdown e` &&
+             `xport failed",e);return``Could not build the report: ${e?.message||e}``}}return{COPIED,buildExport,buildMarkdown,confirmOnButton,copyMarkdown,copyWithFeedback,issueUrl,redactForExport,downloadText,exp` &&
+             `ortFileName,openDialog}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/SlotXml.js": function(){sap.ui.define(["z2ui5/core/ViewSlots"],ViewSlots=>{"use strict";function viewContent(view){return view?.mProperties?.viewContent}function slotXml(ctx,slot` &&
              `Key){if(!slotKey)return"";return viewContent(ViewSlots.getView?.(ctx,slotKey))||ViewSlots.getViewXml?.(ctx,slotKey)||""}return{viewContent,slotXml}});` && |\n| &&
-             `` && |\n|.
-    result = result &&
-             `},` && |\n| &&
-             `      "z2ui5/devtools/Tabs.js": function(){sap.ui.define(["z2ui5/core/ViewSlots","z2ui5/devtools/Format","z2ui5/devtools/Inspect","z2ui5/devtools/Journey","z2ui5/devtools/Picker","z2ui5/devtools/Recor` &&
-             `der","z2ui5/devtools/SlotXml"],(ViewSlots,Format,Inspect,Journey,Picker,Recorder,SlotXml)=>{"use strict";function getModelJson(view){const model=ViewSlots.trackedModel(view)??view?.getModel?.();return` &&
-             ` model?.getData?.()}function hasModelData(ctx,slotKey){const data=getModelJson(ViewSlots.getView(ctx,slotKey));return Boolean(data)&&Object.keys(data).length>0}function getRenderedContent(view){return` &&
-             ` view?._xContent?.outerHTML}const getSlotXml=SlotXml.slotXml;function slotFilled(ctx,slotKey){return Boolean(getSlotXml(ctx,slotKey))}const GROUPS=[{key:"OVERVIEW",label:"Overview"},{key:"PROBLEMS",la` &&
-             `bel:"Problems"},{key:"ROUNDTRIPS",label:"Roundtrips"},{key:"VIEWDATA",label:"View & Data"},{key:"SYSTEM",label:"System"},{key:"SEARCH",label:"Search"}];const DEFAULT_GROUP="OVERVIEW";const SLOTS=[{key` &&
-             `:"MAIN",label:"Main"},{key:"POPUP",label:"Popup"},{key:"POPOVER",label:"Popover"},{key:"NEST",label:"Nested 1"},{key:"NEST2",label:"Nested 2"}];const ASPECTS=["XML","MODEL","BINDINGS"];const TABS=[{ke` &&
-             `y:"OVERVIEW",group:"OVERVIEW",label:"Overview",kind:"text",produce:ctx=>Inspect.formatOverview(ctx),searchable:false},{key:"ERROR",group:"PROBLEMS",label:"Error",kind:"text",produce:ctx=>Inspect.forma` &&
-             `tError(ctx),enabled:ctx=>Boolean(ctx.state.lastError),exportOrder:20},{key:"LOG",group:"PROBLEMS",label:"Log",kind:"text",produce:ctx=>Inspect.formatLog(ctx),exportOrder:30},{key:"HISTORY",group:"ROUN` &&
-             `DTRIPS",label:"History",kind:"text",produce:ctx=>Recorder.formatHistory(ctx),exportOrder:40},{key:"REQUEST",group:"ROUNDTRIPS",label:"Request",kind:"json",produce:ctx=>Format.toJson(ctx.state.oBody),e` &&
-             `xportOrder:80},{key:"PLAIN",group:"ROUNDTRIPS",label:"Response",kind:"json",produce:ctx=>Format.toJson(ctx.state.responseData),exportOrder:70},{key:"ACTIONS",group:"ROUNDTRIPS",label:"Actions",kind:"t` &&
-             `ext",produce:ctx=>Inspect.formatActions(ctx),exportOrder:60},{key:"DIFF",group:"ROUNDTRIPS",label:"Model Diff",kind:"text",produce:ctx=>Recorder.formatModelDiff(ctx),exportOrder:50,inExport:_ctx=>Reco` &&
-             `rder.isRecordingPayloads()},{key:"VIEWDIFF",group:"ROUNDTRIPS",label:"View Diff",kind:"text",produce:ctx=>Recorder.formatViewDiff(ctx),exportOrder:51,inExport:_ctx=>Recorder.isRecordingPayloads()},{ke` &&
-             `y:"JOURNEY",group:"ROUNDTRIPS",label:"Journey",kind:"text",produce:ctx=>Journey.formatJourney(ctx),exportOrder:45,inExport:ctx=>Journey.stepCount(ctx)>0},{key:"VIEW",group:"VIEWDATA",slot:"MAIN",aspec` &&
-             `t:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"MAIN")),rendered:ctx=>Format.prettifyXml(getRenderedContent(ViewSlots.getView(ctx,"MAIN"))),enabled:ctx=>slotFilled(ctx,"` &&
-             `MAIN"),exportOrder:90,exportTitle:"VIEW"},{key:"MODEL",group:"VIEWDATA",slot:"MAIN",aspect:"MODEL",label:"Model",kind:"json",produce:ctx=>Format.toJson(getModelJson(ViewSlots.getView(ctx,"MAIN"))),ena` &&
-             `bled:ctx=>hasModelData(ctx,"MAIN"),exportOrder:91,exportTitle:"VIEW MODEL"},{key:"BINDINGS",group:"VIEWDATA",slot:"MAIN",aspect:"BINDINGS",label:"Bindings",kind:"text",produce:ctx=>Inspect.formatBindi` &&
-             `ngs(ctx,"MAIN"),enabled:ctx=>hasModelData(ctx,"MAIN"),exportOrder:92,exportTitle:"VIEW BINDINGS"},{key:"POPUP",group:"VIEWDATA",slot:"POPUP",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.pre` &&
-             `ttifyXml(getSlotXml(ctx,"POPUP")),enabled:ctx=>slotFilled(ctx,"POPUP"),exportOrder:100,exportTitle:"POPUP"},{key:"POPUP_MODEL",group:"VIEWDATA",slot:"POPUP",aspect:"MODEL",label:"Model",kind:"json",pr` &&
-             `oduce:ctx=>Format.toJson(getModelJson(ViewSlots.getView(ctx,"POPUP"))),enabled:ctx=>hasModelData(ctx,"POPUP"),exportOrder:101,exportTitle:"POPUP MODEL"},{key:"POPUP_BINDINGS",group:"VIEWDATA",slot:"PO` &&
-             `PUP",aspect:"BINDINGS",label:"Bindings",kind:"text",produce:ctx=>Inspect.formatBindings(ctx,"POPUP"),enabled:ctx=>hasModelData(ctx,"POPUP"),exportOrder:102,exportTitle:"POPUP BINDINGS"},{key:"POPOVER"` &&
-             `,group:"VIEWDATA",slot:"POPOVER",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"POPOVER")),enabled:ctx=>slotFilled(ctx,"POPOVER"),exportOrder:110,exportTitle:"POPO` &&
-             `VER"},{key:"POPOVER_MODEL",group:"VIEWDATA",slot:"POPOVER",aspect:"MODEL",label:"Model",kind:"json",produce:ctx=>Format.toJson(getModelJson(ViewSlots.getView(ctx,"POPOVER"))),enabled:ctx=>hasModelData` &&
-             `(ctx,"POPOVER"),exportOrder:111,exportTitle:"POPOVER MODEL"},{key:"POPOVER_BINDINGS",group:"VIEWDATA",slot:"POPOVER",aspect:"BINDINGS",label:"Bindings",kind:"text",produce:ctx=>Inspect.formatBindings(` &&
-             `ctx,"POPOVER"),enabled:ctx=>hasModelData(ctx,"POPOVER"),exportOrder:112,exportTitle:"POPOVER BINDINGS"},{key:"NEST1",group:"VIEWDATA",slot:"NEST",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Forma` &&
-             `t.prettifyXml(getSlotXml(ctx,"NEST")),rendered:ctx=>Format.prettifyXml(getRenderedContent(ViewSlots.getView(ctx,"NEST"))),enabled:ctx=>slotFilled(ctx,"NEST"),exportOrder:120,exportTitle:"NEST1"},{key:` &&
-             `"NEST2",group:"VIEWDATA",slot:"NEST2",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"NEST2")),rendered:ctx=>Format.prettifyXml(getRenderedContent(ViewSlots.getView` &&
-             `(ctx,"NEST2"))),enabled:ctx=>slotFilled(ctx,"NEST2"),exportOrder:121,exportTitle:"NEST2"},{key:"PICK",group:"VIEWDATA",aspect:"PICK",label:"Picked Control",kind:"text",produce:ctx=>Picker.lastReport(c` &&
-             `tx)||'No control picked yet - press "Pick Control", then click any'+" control in the app.",searchable:true},{key:"SEARCH",group:"SEARCH",label:"Search",kind:"search",produce:()=>"",searchable:false},{` &&
-             `key:"ENV",group:"SYSTEM",label:"Environment",kind:"text",produce:ctx=>Inspect.formatEnvironment(ctx),exportOrder:10},{key:"REGISTRY",group:"SYSTEM",label:"Registry",kind:"text",produce:ctx=>Inspect.fo` &&
-             `rmatRegistry(ctx),exportOrder:61},{key:"SOURCE",group:"SYSTEM",label:"ABAP Source",kind:"source",produce:()=>"",searchable:false}];const byKey=new Map(TABS.map(tab=>[tab.key,tab]));function get(tabKey` &&
-             `){return byKey.get(tabKey)}function isKnown(tabKey){return Boolean(tabKey&&byKey.has(tabKey))}function isEnabled(ctx,tab){if(!tab)return false;try{return tab.enabled?Boolean(tab.enabled(ctx)):true}cat` &&
-             `ch{return false}}function groupOf(tabKey){return get(tabKey)?.group||DEFAULT_GROUP}function enabledTabs(ctx,groupKey){return TABS.filter(tab=>tab.group===groupKey&&isEnabled(ctx,tab))}function firstTa` &&
-             `bOf(ctx,groupKey){const first=TABS.find(tab=>tab.group===groupKey&&isEnabled(ctx,tab));return first?.key||""}function enabledSlots(ctx){const available=new Set(enabledTabs(ctx,"VIEWDATA").filter(tab=>` &&
-             `tab.slot).map(tab=>tab.slot));return SLOTS.filter(slot=>available.has(slot.key))}function aspectsOfSlot(ctx,slotKey){return enabledTabs(ctx,"VIEWDATA").filter(tab=>tab.slot===slotKey).sort((a,b)=>ASPE` &&
-             `CTS.indexOf(a.aspect)-ASPECTS.indexOf(b.aspect))}function tabFor(ctx,slotKey,aspect){const aspects=aspectsOfSlot(ctx,slotKey);const exact=aspects.find(tab=>tab.aspect===aspect);return(exact||aspects[0` &&
-             `])?.key||""}function render(ctx,tabKey){const tab=get(tabKey);if(!tab)return"";try{return tab.produce(ctx)??""}catch(e){return``(${tab.label} could not be rendered: ${e?.message||e})``}}function rende` &&
-             `rTemplated(ctx,tabKey){const tab=get(tabKey);if(!tab?.rendered)return"";try{return tab.rendered(ctx)||""}catch{return""}}function searchableTabs(ctx){return TABS.filter(tab=>tab.searchable!==false&&is` &&
-             `Enabled(ctx,tab))}function exportTabs(ctx){return TABS.filter(tab=>{if(tab.exportOrder===undefined)return false;if(!isEnabled(ctx,tab))return false;try{return tab.inExport?Boolean(tab.inExport(ctx)):t` &&
-             `rue}catch{return false}}).sort((a,b)=>a.exportOrder-b.exportOrder)}function exportTitle(tab){return tab.exportTitle||tab.label.toUpperCase()}const MAX_HITS_PER_TAB=20;function searchLabel(tab){const g` &&
-             `roup=GROUPS.find(entry=>entry.key===tab.group);const slot=SLOTS.find(entry=>entry.key===tab.slot);const parts=[group?.label||tab.group];if(slot)parts.push(slot.label);parts.push(tab.label);return part` &&
-             `s.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const tab of searchableTabs(ctx)){con` &&
-             `st text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(needle))continue;hits.push(``    $` &&
-             `{String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(tab)}]  ${hits.length}``+``${hi` &&
-             `ts.length>=MAX_HITS_PER_TAB?"+":""} hit(s)``);sections.push(...hits);sections.push("")}const head=[``Search for "${term}" across every tab``,"",totalHits?``${totalHits} hit(s) - the tab is named in br` &&
-             `ackets.``:"(no hit in any tab)",""];return head.concat(sections).join("\n")}return{GROUPS,SLOTS,ASPECTS,DEFAULT_GROUP,get,isKnown,isEnabled,groupOf,enabledTabs,firstTabOf,enabledSlots,aspectsOfSlot,ta` &&
-             `bFor,render,renderTemplated,search,searchableTabs,exportTabs,exportTitle,_internals:{TABS,getSlotXml,hasModelData,searchLabel}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
+             `      "z2ui5/devtools/Tabs.js": function(){sap.ui.define(["z2ui5/core/ViewSlots","z2ui5/devtools/Format","z2ui5/devtools/History","z2ui5/devtools/Inspect","z2ui5/devtools/Journey","z2ui5/devtools/Pick` &&
+             `er","z2ui5/devtools/Recorder","z2ui5/devtools/SlotXml"],(ViewSlots,Format,History,Inspect,Journey,Picker,Recorder,SlotXml)=>{"use strict";function getModelJson(view){const model=ViewSlots.trackedModel` &&
+             `(view)??view?.getModel?.();return model?.getData?.()}function hasModelData(ctx,slotKey){const data=getModelJson(ViewSlots.getView(ctx,slotKey));return Boolean(data)&&Object.keys(data).length>0}functio` &&
+             `n getRenderedContent(view){return view?._xContent?.outerHTML}const getSlotXml=SlotXml.slotXml;function slotFilled(ctx,slotKey){return Boolean(getSlotXml(ctx,slotKey))}const GROUPS=[{key:"OVERVIEW",lab` &&
+             `el:"Overview"},{key:"PROBLEMS",label:"Problems"},{key:"ROUNDTRIPS",label:"Roundtrips"},{key:"VIEWDATA",label:"View & Data"},{key:"SYSTEM",label:"System"},{key:"SEARCH",label:"Search"}];const DEFAULT_G` &&
+             `ROUP="OVERVIEW";const SLOTS=[{key:"MAIN",label:"Main"},{key:"POPUP",label:"Popup"},{key:"POPOVER",label:"Popover"},{key:"NEST",label:"Nested 1"},{key:"NEST2",label:"Nested 2"}];const ASPECTS=["XML","M` &&
+             `ODEL","BINDINGS"];const TABS=[{key:"OVERVIEW",group:"OVERVIEW",label:"Overview",kind:"text",produce:ctx=>Inspect.formatOverview(ctx),searchable:false},{key:"ERROR",group:"PROBLEMS",label:"Error",kind:` &&
+             `"text",produce:ctx=>Inspect.formatError(ctx),enabled:ctx=>Boolean(ctx.state.lastError),exportOrder:20},{key:"LOG",group:"PROBLEMS",label:"Log",kind:"text",produce:ctx=>Inspect.formatLog(ctx),exportOrd` &&
+             `er:30},{key:"HISTORY",group:"ROUNDTRIPS",label:"History",kind:"text",produce:ctx=>History.formatHistory(ctx),exportOrder:40},{key:"REQUEST",group:"ROUNDTRIPS",label:"Request",kind:"json",produce:ctx=>` &&
+             `Format.toJson(ctx.state.oBody),exportOrder:80},{key:"PLAIN",group:"ROUNDTRIPS",label:"Response",kind:"json",produce:ctx=>Format.toJson(ctx.state.responseData),exportOrder:70},{key:"ACTIONS",group:"ROU` &&
+             `NDTRIPS",label:"Actions",kind:"text",produce:ctx=>Inspect.formatActions(ctx),exportOrder:60},{key:"DIFF",group:"ROUNDTRIPS",label:"Model Diff",kind:"text",produce:ctx=>History.formatModelDiff(ctx),exp` &&
+             `ortOrder:50,inExport:_ctx=>Recorder.isRecordingPayloads()},{key:"VIEWDIFF",group:"ROUNDTRIPS",label:"View Diff",kind:"text",produce:ctx=>History.formatViewDiff(ctx),exportOrder:51,inExport:_ctx=>Recor` &&
+             `der.isRecordingPayloads()},{key:"JOURNEY",group:"ROUNDTRIPS",label:"Journey",kind:"text",produce:ctx=>Journey.formatJourney(ctx),exportOrder:45,inExport:ctx=>Journey.stepCount(ctx)>0},{key:"VIEW",grou` &&
+             `p:"VIEWDATA",slot:"MAIN",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"MAIN")),rendered:ctx=>Format.prettifyXml(getRenderedContent(ViewSlots.getView(ctx,"MAIN")))` &&
+             `,enabled:ctx=>slotFilled(ctx,"MAIN"),exportOrder:90,exportTitle:"VIEW"},{key:"MODEL",group:"VIEWDATA",slot:"MAIN",aspect:"MODEL",label:"Model",kind:"json",produce:ctx=>Format.toJson(getModelJson(ViewS` &&
+             `lots.getView(ctx,"MAIN"))),enabled:ctx=>hasModelData(ctx,"MAIN"),exportOrder:91,exportTitle:"VIEW MODEL"},{key:"BINDINGS",group:"VIEWDATA",slot:"MAIN",aspect:"BINDINGS",label:"Bindings",kind:"text",pr` &&
+             `oduce:ctx=>Inspect.formatBindings(ctx,"MAIN"),enabled:ctx=>hasModelData(ctx,"MAIN"),exportOrder:92,exportTitle:"VIEW BINDINGS"},{key:"POPUP",group:"VIEWDATA",slot:"POPUP",aspect:"XML",label:"XML",kind` &&
+             `:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"POPUP")),enabled:ctx=>slotFilled(ctx,"POPUP"),exportOrder:100,exportTitle:"POPUP"},{key:"POPUP_MODEL",group:"VIEWDATA",slot:"POPUP",aspect:"MODEL` &&
+             `",label:"Model",kind:"json",produce:ctx=>Format.toJson(getModelJson(ViewSlots.getView(ctx,"POPUP"))),enabled:ctx=>hasModelData(ctx,"POPUP"),exportOrder:101,exportTitle:"POPUP MODEL"},{key:"POPUP_BINDI` &&
+             `NGS",group:"VIEWDATA",slot:"POPUP",aspect:"BINDINGS",label:"Bindings",kind:"text",produce:ctx=>Inspect.formatBindings(ctx,"POPUP"),enabled:ctx=>hasModelData(ctx,"POPUP"),exportOrder:102,exportTitle:"P` &&
+             `OPUP BINDINGS"},{key:"POPOVER",group:"VIEWDATA",slot:"POPOVER",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"POPOVER")),enabled:ctx=>slotFilled(ctx,"POPOVER"),exp` &&
+             `ortOrder:110,exportTitle:"POPOVER"},{key:"POPOVER_MODEL",group:"VIEWDATA",slot:"POPOVER",aspect:"MODEL",label:"Model",kind:"json",produce:ctx=>Format.toJson(getModelJson(ViewSlots.getView(ctx,"POPOVER` &&
+             `"))),enabled:ctx=>hasModelData(ctx,"POPOVER"),exportOrder:111,exportTitle:"POPOVER MODEL"},{key:"POPOVER_BINDINGS",group:"VIEWDATA",slot:"POPOVER",aspect:"BINDINGS",label:"Bindings",kind:"text",produc` &&
+             `e:ctx=>Inspect.formatBindings(ctx,"POPOVER"),enabled:ctx=>hasModelData(ctx,"POPOVER"),exportOrder:112,exportTitle:"POPOVER BINDINGS"},{key:"NEST1",group:"VIEWDATA",slot:"NEST",aspect:"XML",label:"XML"` &&
+             `,kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"NEST")),rendered:ctx=>Format.prettifyXml(getRenderedContent(ViewSlots.getView(ctx,"NEST"))),enabled:ctx=>slotFilled(ctx,"NEST"),exportOrder:` &&
+             `120,exportTitle:"NEST1"},{key:"NEST2",group:"VIEWDATA",slot:"NEST2",aspect:"XML",label:"XML",kind:"xml",produce:ctx=>Format.prettifyXml(getSlotXml(ctx,"NEST2")),rendered:ctx=>Format.prettifyXml(getRen` &&
+             `deredContent(ViewSlots.getView(ctx,"NEST2"))),enabled:ctx=>slotFilled(ctx,"NEST2"),exportOrder:121,exportTitle:"NEST2"},{key:"PICK",group:"VIEWDATA",aspect:"PICK",label:"Picked Control",kind:"text",pr` &&
+             `oduce:ctx=>Picker.lastReport(ctx)||'No control picked yet - press "Pick Control", then click any'+" control in the app.",searchable:true},{key:"SEARCH",group:"SEARCH",label:"Search",kind:"search",prod` &&
+             `uce:()=>"",searchable:false},{key:"ENV",group:"SYSTEM",label:"Environment",kind:"text",produce:ctx=>Inspect.formatEnvironment(ctx),exportOrder:10},{key:"REGISTRY",group:"SYSTEM",label:"Registry",kind:` &&
+             `"text",produce:ctx=>Inspect.formatRegistry(ctx),exportOrder:61},{key:"SOURCE",group:"SYSTEM",label:"ABAP Source",kind:"source",produce:()=>"",searchable:false}];const byKey=new Map(TABS.map(tab=>[tab.` &&
+             `key,tab]));function get(tabKey){return byKey.get(tabKey)}function isKnown(tabKey){return Boolean(tabKey&&byKey.has(tabKey))}function isEnabled(ctx,tab){if(!tab)return false;try{return tab.enabled?Bool` &&
+             `ean(tab.enabled(ctx)):true}catch{return false}}function groupOf(tabKey){return get(tabKey)?.group||DEFAULT_GROUP}function enabledTabs(ctx,groupKey){return TABS.filter(tab=>tab.group===groupKey&&isEnab` &&
+             `led(ctx,tab))}function firstTabOf(ctx,groupKey){const first=TABS.find(tab=>tab.group===groupKey&&isEnabled(ctx,tab));return first?.key||""}function enabledSlots(ctx){const available=new Set(enabledTab` &&
+             `s(ctx,"VIEWDATA").filter(tab=>tab.slot).map(tab=>tab.slot));return SLOTS.filter(slot=>available.has(slot.key))}function aspectsOfSlot(ctx,slotKey){return enabledTabs(ctx,"VIEWDATA").filter(tab=>tab.sl` &&
+             `ot===slotKey).sort((a,b)=>ASPECTS.indexOf(a.aspect)-ASPECTS.indexOf(b.aspect))}function tabFor(ctx,slotKey,aspect){const aspects=aspectsOfSlot(ctx,slotKey);const exact=aspects.find(tab=>tab.aspect===a` &&
+             `spect);return(exact||aspects[0])?.key||""}function render(ctx,tabKey){const tab=get(tabKey);if(!tab)return"";try{return tab.produce(ctx)??""}catch(e){return``(${tab.label} could not be rendered: ${e?.` &&
+             `message||e})``}}function renderTemplated(ctx,tabKey){const tab=get(tabKey);if(!tab?.rendered)return"";try{return tab.rendered(ctx)||""}catch{return""}}function searchableTabs(ctx){return TABS.filter(t` &&
+             `ab=>tab.searchable!==false&&isEnabled(ctx,tab))}function exportTabs(ctx){return TABS.filter(tab=>{if(tab.exportOrder===undefined)return false;if(!isEnabled(ctx,tab))return false;try{return tab.inExpor` &&
+             `t?Boolean(tab.inExport(ctx)):true}catch{return false}}).sort((a,b)=>a.exportOrder-b.exportOrder)}function exportTitle(tab){return tab.exportTitle||tab.label.toUpperCase()}const MAX_HITS_PER_TAB=20;fun` &&
+             `ction searchLabel(tab){const group=GROUPS.find(entry=>entry.key===tab.group);const slot=SLOTS.find(entry=>entry.key===tab.slot);const parts=[group?.label||tab.group];if(slot)parts.push(slot.label);par` &&
+             `ts.push(tab.label);return parts.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const t` &&
+             `ab of searchableTabs(ctx)){const text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(need` &&
+             `le))continue;hits.push(``    ${String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(t` &&
+             `ab)}]  ${hits.length}``+``${hits.length>=MAX_HITS_PER_TAB?"+":""} hit(s)``);sections.push(...hits);sections.push("")}const head=[``Search for "${term}" across every tab``,"",totalHits?``${totalHits} h` &&
+             `it(s) - the tab is named in brackets.``:"(no hit in any tab)",""];return head.concat(sections).join("\n")}return{GROUPS,SLOTS,ASPECTS,DEFAULT_GROUP,get,isKnown,isEnabled,groupOf,enabledTabs,firstTabOf` &&
+             `,enabledSlots,aspectsOfSlot,tabFor,render,renderTemplated,search,searchableTabs,exportTabs,exportTitle,_internals:{TABS,getSlotXml,hasModelData,searchLabel}}});` && |\n| &&
+             `` && |\n| &&
+             `},` && |\n|.
+    result = result &&
              `});` && |\n|.
 
   ENDMETHOD.
@@ -10352,72 +10854,75 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/ExcelBridge.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Lib,Env,CcLib)=>{"use strict";const DEFAULT_MAX_CELLS=2e4;co` &&
-             `nst HARD_MAX_CELLS=1e5;const SELECTION_DEBOUNCE_MS=300;const EXCEL_EPOCH_MS=Date.UTC(1899,11,30);const DAY_MS=864e5;const ISO_DATE=/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+` &&
-             `-]\d{2}:?\d{2})?)?$/;const CELL_ADDRESS=/^\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}$/;let excelReady;function excel(){if(excelReady)return excelReady;const w=window;const Office=w.Office;if(!Office||typeof O` &&
-             `ffice.onReady!=="function"){return Promise.resolve(undefined)}excelReady=Promise.resolve().then(()=>Office.onReady()).then(info=>{const host=info?.host??Office.context?.host;const isExcel=host!=null&&` &&
-             `host===Office.HostType?.Excel;return isExcel&&typeof w.Excel?.run==="function"?w.Excel:undefined},()=>undefined);return excelReady}function hasOwn(obj,name){return Object.prototype.hasOwnProperty.call` &&
-             `(obj,name)}function member(obj,names){if(!obj||typeof obj!=="object")return undefined;for(const name of names){if(hasOwn(obj,name)&&obj[name]!==undefined)return obj[name];const hit=Object.keys(obj).fi` &&
-             `nd(k=>k.toLowerCase()===name.toLowerCase());if(hit!==undefined)return obj[hit]}return undefined}function normalizeColumns(columns,firstRow){let list=columns;if(typeof list==="string"){list=list.split(` &&
-             `",").map(s=>s.trim()).filter(Boolean)}if(!Array.isArray(list)||!list.length){if(Array.isArray(firstRow)){return firstRow.map((_v,i)=>({key:i,header:``COL${i+1}``,format:""}))}return firstRow&&typeof f` &&
-             `irstRow==="object"?Object.keys(firstRow).map(k=>({key:k,header:k,format:""})):[]}return list.map(c=>{if(c&&typeof c==="object"){const key=Lib.toText(member(c,["key","name","field"]));const header=memb` &&
-             `er(c,["header","text","label"]);return{key,header:Lib.toText(header)||key,format:Lib.toText(member(c,["number_format","numberFormat"]))}}const key=Lib.toText(c);return{key,header:key,format:""}})}func` &&
-             `tion resolveKey(row,key){if(!row||typeof row!=="object"||Array.isArray(row))return key;if(hasOwn(row,key))return key;const hit=Object.keys(row).find(k=>k.toLowerCase()===String(key).toLowerCase());ret` &&
-             `urn hit===undefined?key:hit}function isoToSerial(text){const m=ISO_DATE.exec(text);if(!m)return undefined;const[,y,mo,d,h="0",mi="0",s="0"]=m;if(Number(y)<1900)return undefined;const ms=Date.UTC(+y,+m` &&
-             `o-1,+d,+h,+mi,+s);const dt=new Date(ms);if(dt.getUTCFullYear()!==+y||dt.getUTCMonth()!==+mo-1||dt.getUTCDate()!==+d||dt.getUTCHours()!==+h||dt.getUTCMinutes()!==+mi||dt.getUTCSeconds()!==+s)return und` &&
-             `efined;return{serial:(ms-EXCEL_EPOCH_MS)/DAY_MS,hasTime:m[4]!==undefined}}function toCell(value,format){if(typeof value==="number"){return Number.isFinite(value)?{value,format:format||"General"}:{valu` &&
-             `e:"",format:"@"}}if(typeof value==="boolean")return{value,format:"General"};if(value==null||typeof value==="object"){return{value:"",format:"@"}}const text=String(value);const date=isoToSerial(text);i`.
+             `nst HARD_MAX_CELLS=1e5;const SELECTION_DEBOUNCE_MS=300;const EXCEL_EPOCH_MS=Date.UTC(1899,11,30);const DAY_MS=864e5;const EXCEL_FIRST_REAL_SERIAL=61;const ISO_DATE=/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})` &&
+             `:(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;const CELL_ADDRESS=/^\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}$/;let excelReady;function excel(){if(excelReady)return excelReady;const w=window;const Off` &&
+             `ice=w.Office;if(!Office||typeof Office.onReady!=="function"){return Promise.resolve(undefined)}excelReady=Promise.resolve().then(()=>Office.onReady()).then(info=>{const host=info?.host??Office.context` &&
+             `?.host;const isExcel=host!=null&&host===Office.HostType?.Excel;return isExcel&&typeof w.Excel?.run==="function"?w.Excel:undefined},()=>undefined);return excelReady}function hasOwn(obj,name){return Obj` &&
+             `ect.prototype.hasOwnProperty.call(obj,name)}function member(obj,names){if(!obj||typeof obj!=="object")return undefined;for(const name of names){if(hasOwn(obj,name)&&obj[name]!==undefined)return obj[na` &&
+             `me];const hit=Object.keys(obj).find(k=>k.toLowerCase()===name.toLowerCase());if(hit!==undefined)return obj[hit]}return undefined}function normalizeColumns(columns,firstRow){let list=columns;if(typeof ` &&
+             `list==="string"){list=list.split(",").map(s=>s.trim()).filter(Boolean)}if(!Array.isArray(list)||!list.length){if(Array.isArray(firstRow)){return firstRow.map((_v,i)=>({key:i,header:``COL${i+1}``,forma` &&
+             `t:""}))}return firstRow&&typeof firstRow==="object"?Object.keys(firstRow).map(k=>({key:k,header:k,format:""})):[]}return list.map(c=>{if(c&&typeof c==="object"){const key=Lib.toText(member(c,["key","n` &&
+             `ame","field"]));const header=member(c,["header","text","label"]);return{key,header:Lib.toText(header)||key,format:Lib.toText(member(c,["number_format","numberFormat"]))}}const key=Lib.toText(c);return` &&
+             `{key,header:key,format:""}})}function isoToSerial(text){const m=ISO_DATE.exec(text);if(!m)return undefined;const[,y,mo,d,h="0",mi="0",s="0"]=m;if(Number(y)<1900)return undefined;const ms=Date.UTC(+y,+` &&
+             `mo-1,+d,+h,+mi,+s);const dt=new Date(ms);if(dt.getUTCFullYear()!==+y||dt.getUTCMonth()!==+mo-1||dt.getUTCDate()!==+d||dt.getUTCHours()!==+h||dt.getUTCMinutes()!==+mi||dt.getUTCSeconds()!==+s)return un` &&
+             `defined;const serial=(ms-EXCEL_EPOCH_MS)/DAY_MS;return{serial:serial<EXCEL_FIRST_REAL_SERIAL?serial-1:serial,hasTime:m[4]!==undefined}}function toCell(value,format){if(typeof value==="number"){return ` &&
+             `Number.isFinite(value)?{value,format:format||"General"}:{value:"",format:"@"}}if(typeof value==="boolean")return{value,format:"General"};if(value==null||typeof value==="object"){return{value:"",format` &&
+             `:"@"}}const text=String(value);const date=isoToSerial(text);if(date&&text.length<=25){const own=date.hasTime?"yyyy-mm-dd hh:mm:ss":"yyyy-mm-dd";return{value:date.serial,format:format||own}}return{valu`.
     result = result &&
-             `f(date&&text.length<=25){const own=date.hasTime?"yyyy-mm-dd hh:mm:ss":"yyyy-mm-dd";return{value:date.serial,format:format||own}}return{value:text,format:"@"}}function buildMatrix({rows,columns,numberF` &&
-             `ormats,header}){const list=Array.isArray(rows)?rows:[];const cols=normalizeColumns(columns,list[0]);if(!cols.length)return{values:[],formats:[],columns:0};const keys=cols.map(c=>resolveKey(list[0],c.k` &&
-             `ey));const formats=cols.map((c,i)=>{if(c.format)return c.format;if(Array.isArray(numberFormats)){return Lib.toText(numberFormats[i])}return Lib.toText(member(numberFormats,[String(c.key)]))});const va` &&
-             `lues=[];const cellFormats=[];if(header){values.push(cols.map(c=>c.header));cellFormats.push(cols.map(()=>"@"))}for(const row of list){const valueRow=[];const formatRow=[];keys.forEach((key,i)=>{const ` &&
-             `own=row!=null&&hasOwn(row,key);const cell=toCell(own?row[key]:undefined,formats[i]);valueRow.push(cell.value);formatRow.push(cell.format)});values.push(valueRow);cellFormats.push(formatRow)}return{val` &&
-             `ues,formats:cellFormats,columns:cols.length}}function unquotedFormat(format){return String(format??"").replace(/"[^"]*"/g,"").replace(/\\./g,"")}function bareFormat(format){return unquotedFormat(forma` &&
-             `t).replace(/\[[^\]]*\]/g,"")}function formatParts(format){const bare=bareFormat(format);const elapsed=/\[(h+|m+|s+)\]/i.test(unquotedFormat(format));return{hasDate:/[dy]/i.test(bare),hasTime:elapsed||` &&
-             `/[hs]/i.test(bare),elapsed}}function isDateFormat(format){const{hasDate,hasTime}=formatParts(format);return hasDate||hasTime}function serialToDuration(serial){const total=Math.round(Math.abs(serial)*8` &&
-             `6400);const pad=n=>String(n).padStart(2,"0");const text=``${pad(Math.floor(total/3600))}:${pad(Math.floor(total%3600/60))}:${pad(total%60)}``;return serial<0?``-${text}``:text}function serialToIso(ser` &&
-             `ial,format){const{hasDate,hasTime,elapsed}=formatParts(format);if(elapsed&&!hasDate)return serialToDuration(serial);const ms=Math.round(serial*DAY_MS)+EXCEL_EPOCH_MS;const iso=new Date(ms).toISOString` &&
-             `();if(hasDate&&hasTime)return iso.slice(0,19);if(hasTime)return iso.slice(11,19);return iso.slice(0,10)}function toRows(values,formats){return(values||[]).map((row,r)=>{const out={};row.forEach((v,c)=` &&
-             `>{const format=formats?.[r]?.[c];let value=v;if(typeof v==="number"&&format&&isDateFormat(format)){value=serialToIso(v,format)}out[``COL${c+1}``]=value});return out})}function failure(e,fallback){retu` &&
-             `rn{message:Lib.toText(e?.message??e)||fallback,code:Lib.toText(e?.code)}}const definition={metadata:{properties:{rows:{type:"any",defaultValue:null},columns:{type:"any",defaultValue:null},numberFormat` &&
-             `s:{type:"any",defaultValue:null},target:{type:"string",defaultValue:"A1"},sheetName:{type:"string",defaultValue:""},asTable:{type:"boolean",defaultValue:true},header:{type:"boolean",defaultValue:true}` &&
-             `,maxCells:{type:"int",defaultValue:2e4},selection:{type:"any",defaultValue:null},selectionAddress:{type:"string",defaultValue:""},readText:{type:"boolean",defaultValue:false},selectionChange:{type:"bo` &&
-             `olean",defaultValue:false},available:{type:"boolean",defaultValue:false}},events:{OnWritten:{parameters:{address:{type:"string"},rowCount:{type:"int"},columnCount:{type:"int"}}},OnRead:{parameters:{ad` &&
-             `dress:{type:"string"},rowCount:{type:"int"},columnCount:{type:"int"}}},OnSelectionChange:{parameters:{address:{type:"string"}}},OnError:{parameters:{message:{type:"string"},code:{type:"string"}}}}},in` &&
-             `it(){this._queue=Promise.resolve();this._probed=false;this._subscription=null;this._subscribing=false;this._selectionTimer=null;this._lastAddress="";this._pendingFires=new Set},exit(){clearTimeout(thi` &&
-             `s._selectionTimer);this._cancelSelectionFire?.();for(const cancel of this._pendingFires||[])cancel();this._pendingFires?.clear();this._unsubscribe()},setSelectionChange(val){this.setProperty("selectio` &&
-             `nChange",val,true);this._syncSubscription();return this},onAfterRendering(){if(!this._probed)this._probe();this._syncSubscription()},_probe(){const w=window;if(!w.Office)return;this._probed=true;excel` &&
-             `().then(Excel=>{if(Lib.isDestroyed(this))return;const available=Boolean(Excel);if(this.getProperty("available")!==available){this.setProperty("available",available,true)}})},_fail(message,code){if(Lib` &&
-             `.isDestroyed(this))return;this._fireWhenIdle(()=>this.fireOnError({message,code:code||""}))},_fireWhenIdle(fire){let cancel=null;let fired=false;cancel=CcLib.fireWhenIdle(this,()=>{fired=true;if(cance` &&
-             `l)this._pendingFires.delete(cancel);fire()});if(!fired)this._pendingFires.add(cancel)},_limit(){const max=Number(this.getProperty("maxCells"))||DEFAULT_MAX_CELLS;return Math.min(Math.max(1,max),HARD_M` &&
-             `AX_CELLS)},_enqueue(name,op){const run=()=>excel().then(Excel=>{if(Lib.isDestroyed(this))return undefined;if(!Excel){this._fail("Excel not available","NotAvailable");return undefined}return Promise.re` &&
-             `solve().then(()=>op(Excel)).catch(e=>{const f=failure(e,``${name} failed``);Lib.logError(``ExcelBridge: ${name} - ${f.message}``,e);this._fail(f.message,f.code)})});this._queue=this._queue.then(run,ru` &&
-             `n);return this._queue},write(){const asTable=Boolean(this.getProperty("asTable"));const matrix=buildMatrix({rows:this.getProperty("rows"),columns:this.getProperty("columns"),numberFormats:this.getProp` &&
-             `erty("numberFormats"),header:asTable||Boolean(this.getProperty("header"))});const target=Lib.toText(this.getProperty("target")).trim()||"A1";const sheetName=Lib.toText(this.getProperty("sheetName")).t` &&
-             `rim();const limit=this._limit();return this._enqueue("write",Excel=>{const rowCount=matrix.values.length;const columnCount=matrix.columns;if(!rowCount||!columnCount){this._fail("nothing to write","NoD` &&
-             `ata");return Promise.resolve()}if(rowCount*columnCount>limit){this._fail(``${rowCount*columnCount} cells exceed the limit of ${limit}``,"TooLarge");return Promise.resolve()}const mode=target.toLowerCa` &&
-             `se();if(mode!=="selection"&&mode!=="newsheet"&&!CELL_ADDRESS.test(target)){this._fail(``invalid target '${target}'``,"InvalidTarget");return Promise.resolve()}return Excel.run(async context=>{const bo` &&
-             `ok=context.workbook;let anchor;let sheet;if(mode==="selection"){anchor=book.getSelectedRange().getCell(0,0);sheet=anchor.worksheet}else if(mode==="newsheet"){sheet=book.worksheets.add(sheetName||undef` &&
-             `ined);sheet.activate();anchor=sheet.getRange("A1")}else{sheet=sheetName?book.worksheets.getItem(sheetName):book.worksheets.getActiveWorksheet();anchor=sheet.getRange(target)}const range=anchor.getResi` &&
-             `zedRange(rowCount-1,columnCount-1);range.numberFormat=matrix.formats;range.values=matrix.values;if(asTable)sheet.tables.add(range,true);range.format.autofitColumns();range.load("address");await contex` &&
-             `t.sync();if(Lib.isDestroyed(this))return;const address=Lib.toText(range.address);this._fireWhenIdle(()=>this.fireOnWritten({address,rowCount,columnCount}))})})},read(){const readText=Boolean(this.getP` &&
-             `roperty("readText"));const limit=this._limit();return this._enqueue("read",Excel=>Excel.run(async context=>{let range=context.workbook.getSelectedRange();range.load("address,rowCount,columnCount");awa` &&
-             `it context.sync();if(range.rowCount*range.columnCount>limit){range=range.getUsedRangeOrNullObject(true);range.load("address,rowCount,columnCount,isNullObject");await context.sync()}if(range.isNullObje` &&
-             `ct){this._deliver([],"",0,0);return}const cells=range.rowCount*range.columnCount;if(cells>limit){this._fail(``${cells} cells exceed the limit of ${limit}``,"TooLarge");return}range.load(readText?"text` &&
-             `":"values,numberFormat");await context.sync();const rows=readText?toRows(range.text,null):toRows(range.values,range.numberFormat);this._deliver(rows,Lib.toText(range.address),range.rowCount,range.colu` &&
-             `mnCount)}))},_deliver(rows,address,rowCount,columnCount){if(Lib.isDestroyed(this))return;this.setProperty("selection",rows,true);this.setProperty("selectionAddress",address,true);this._fireWhenIdle(()` &&
-             `=>this.fireOnRead({address,rowCount,columnCount}))},_syncSubscription(){const wanted=Boolean(this.getProperty("selectionChange"))&&!Lib.isDestroyed(this);if(wanted&&!this._subscription&&!this._subscri` &&
-             `bing){this._subscribe()}else if(!wanted&&this._subscription){this._unsubscribe()}},_subscribe(){this._subscribing=true;excel().then(Excel=>{if(!Excel||Lib.isDestroyed(this))return undefined;return Exc` &&
-             `el.run(async context=>{const handler=context.workbook.onSelectionChanged.add(()=>this._selectionChanged(Excel));await context.sync();return handler})}).then(handler=>{this._subscribing=false;if(!handl` &&
-             `er)return;this._subscription=handler;this._syncSubscription()},e=>{this._subscribing=false;Lib.logError("ExcelBridge: selection subscription failed",e)})},_unsubscribe(){const handler=this._subscripti` &&
-             `on;if(!handler)return;this._subscription=null;const Excel=window.Excel;if(typeof Excel?.run!=="function"||!handler.context)return;Excel.run(handler.context,async context=>{handler.remove();await conte` &&
-             `xt.sync()}).catch(e=>Lib.logError("ExcelBridge: selection unsubscribe failed",e))},_selectionChanged(Excel){clearTimeout(this._selectionTimer);this._selectionTimer=setTimeout(()=>{if(Lib.isDestroyed(t` &&
-             `his)||!this._subscription)return;Excel.run(async context=>{const range=context.workbook.getSelectedRange();range.load("address");await context.sync();this._reportSelection(Lib.toText(range.address))})` &&
-             `.catch(e=>Lib.logError("ExcelBridge: reading the selection failed",e))},SELECTION_DEBOUNCE_MS)},_reportSelection(address){if(Lib.isDestroyed(this))return;this.setProperty("selectionAddress",address,tr` &&
-             `ue);this._cancelSelectionFire?.();this._cancelSelectionFire=null;if(address===this._lastAddress)return;this._cancelSelectionFire=CcLib.fireWhenIdle(this,()=>{this._cancelSelectionFire=null;this._lastA` &&
-             `ddress=address;this.fireOnSelectionChange({address})})},renderer:{apiVersion:2,render(oRm,oControl){CcLib.renderInvisibleSpan(oRm,oControl)}}};for(const name of Object.keys(definition.metadata.propert` &&
-             `ies)){const setter=``set${name[0].toUpperCase()}${name.slice(1)}``;if(definition[setter])continue;definition[setter]=function(val){this.setProperty(name,val,true);return this}}const ExcelBridge=Contro` &&
-             `l.extend("z2ui5.cc.ExcelBridge",definition);ExcelBridge._buildMatrix=buildMatrix;ExcelBridge._toRows=toRows;return Env.ownClass(ExcelBridge)});` && |\n| &&
+             `e:text,format:"@"}}function buildMatrix({rows,columns,numberFormats,header},limit=Infinity){const list=Array.isArray(rows)?rows:[];const cols=normalizeColumns(columns,list[0]);if(!cols.length)return{v` &&
+             `alues:[],formats:[],columns:0};const cells=(list.length+(header?1:0))*cols.length;if(cells>limit)return{tooLarge:cells};const aliases=[];const formats=cols.map((c,i)=>{if(c.format)return c.format;if(A` &&
+             `rray.isArray(numberFormats)){return Lib.toText(numberFormats[i])}return Lib.toText(member(numberFormats,[String(c.key)]))});const values=[];const cellFormats=[];if(header){values.push(cols.map(c=>c.he` &&
+             `ader));cellFormats.push(cols.map(()=>"@"))}for(const row of list){const valueRow=[];const formatRow=[];let names;cols.forEach(({key},i)=>{let value;if(row!=null&&hasOwn(row,key)){value=row[key]}else i` &&
+             `f(row&&typeof row==="object"&&!Array.isArray(row)){const alias=aliases[i];if(alias!==undefined&&hasOwn(row,alias)){value=row[alias]}else{if(!names){names=new Map;for(const name of Object.keys(row)){co` &&
+             `nst lower=name.toLowerCase();if(!names.has(lower))names.set(lower,name)}}const actual=names.get(String(key).toLowerCase());if(actual!==undefined){aliases[i]=actual;value=row[actual]}}}const cell=toCel` &&
+             `l(value,formats[i]);valueRow.push(cell.value);formatRow.push(cell.format)});values.push(valueRow);cellFormats.push(formatRow)}return{values,formats:cellFormats,columns:cols.length}}function unquotedFo` &&
+             `rmat(format){return String(format??"").replace(/"[^"]*"/g,"").replace(/\\./g,"")}function formatParts(format){const unquoted=unquotedFormat(format);const bare=unquoted.replace(/\[[^\]]*\]/g,"");const ` &&
+             `elapsed=/\[(h+|m+|s+)\]/i.test(unquoted);return{hasDate:/[dy]/i.test(bare),hasTime:elapsed||/[hs]/i.test(bare),elapsed}}function serialToDuration(serial){const total=Math.round(Math.abs(serial)*86400)` &&
+             `;const pad=n=>String(n).padStart(2,"0");const text=``${pad(Math.floor(total/3600))}:${pad(Math.floor(total%3600/60))}:${pad(total%60)}``;return serial<0?``-${text}``:text}function serialToIso(serial,{` &&
+             `hasDate,hasTime,elapsed}){if(elapsed&&!hasDate)return serialToDuration(serial);const shifted=serial>=1&&serial<EXCEL_FIRST_REAL_SERIAL?serial+1:serial;const ms=Math.round(shifted*DAY_MS)+EXCEL_EPOCH_M` &&
+             `S;const iso=new Date(ms).toISOString();if(hasDate&&hasTime)return iso.slice(0,19);if(hasTime)return iso.slice(11,19);return iso.slice(0,10)}function toRows(values,formats){const parsed=new Map;return(` &&
+             `values||[]).map((row,r)=>{const out={};row.forEach((v,c)=>{const format=formats?.[r]?.[c];let value=v;if(typeof v==="number"&&format){let parts=parsed.get(format);if(!parts){parts=formatParts(format);` &&
+             `parsed.set(format,parts)}if(parts.hasDate||parts.hasTime)value=serialToIso(v,parts)}out[``COL${c+1}``]=value});return out})}function failure(e,fallback){return{message:Lib.toText(e?.message??e)||fallb` &&
+             `ack,code:Lib.toText(e?.code)}}const definition={metadata:{properties:{rows:{type:"any",defaultValue:null},columns:{type:"any",defaultValue:null},numberFormats:{type:"any",defaultValue:null},target:{ty` &&
+             `pe:"string",defaultValue:"A1"},sheetName:{type:"string",defaultValue:""},asTable:{type:"boolean",defaultValue:true},header:{type:"boolean",defaultValue:true},maxCells:{type:"int",defaultValue:2e4},sel` &&
+             `ection:{type:"any",defaultValue:null},selectionAddress:{type:"string",defaultValue:""},readText:{type:"boolean",defaultValue:false},selectionChange:{type:"boolean",defaultValue:false},available:{type:` &&
+             `"boolean",defaultValue:false}},events:{OnWritten:{parameters:{address:{type:"string"},rowCount:{type:"int"},columnCount:{type:"int"}}},OnRead:{parameters:{address:{type:"string"},rowCount:{type:"int"}` &&
+             `,columnCount:{type:"int"}}},OnSelectionChange:{parameters:{address:{type:"string"}}},OnError:{parameters:{message:{type:"string"},code:{type:"string"}}}}},init(){this._queue=Promise.resolve();this._pr` &&
+             `obed=false;this._subscription=null;this._subscribing=false;this._selectionTimer=null;this._lastAddress="";this._pendingFires=new Set},exit(){clearTimeout(this._selectionTimer);this._cancelSelectionFir` &&
+             `e?.();for(const cancel of this._pendingFires||[])cancel();this._pendingFires?.clear();this._unsubscribe()},setSelectionChange(val){this.setProperty("selectionChange",val,true);this._syncSubscription()` &&
+             `;return this},onAfterRendering(){if(!this._probed)this._probe();this._syncSubscription()},_probe(){const w=window;if(!w.Office)return;this._probed=true;excel().then(Excel=>{if(Lib.isDestroyed(this))re` &&
+             `turn;const available=Boolean(Excel);if(this.getProperty("available")!==available){this.setProperty("available",available,true)}})},_fail(message,code){if(Lib.isDestroyed(this))return;this._fireWhenIdl` &&
+             `e(()=>this.fireOnError({message,code:code||""}))},_fireWhenIdle(fire){let cancel=null;let fired=false;cancel=CcLib.fireWhenIdle(this,()=>{fired=true;if(cancel)this._pendingFires.delete(cancel);fire()}` &&
+             `);if(!fired)this._pendingFires.add(cancel)},_limit(){const max=Number(this.getProperty("maxCells"))||DEFAULT_MAX_CELLS;return Math.min(Math.max(1,max),HARD_MAX_CELLS)},_enqueue(name,op){const run=()=>` &&
+             `excel().then(Excel=>{if(Lib.isDestroyed(this))return undefined;if(!Excel){this._fail("Excel not available","NotAvailable");return undefined}return Promise.resolve().then(()=>op(Excel)).catch(e=>{const` &&
+             ` f=failure(e,``${name} failed``);Lib.logError(``ExcelBridge: ${name} - ${f.message}``,e);this._fail(f.message,f.code)})});this._queue=this._queue.then(run,run);return this._queue},write(){const asTabl` &&
+             `e=Boolean(this.getProperty("asTable"));const limit=this._limit();const matrix=buildMatrix({rows:this.getProperty("rows"),columns:this.getProperty("columns"),numberFormats:this.getProperty("numberForma` &&
+             `ts"),header:asTable||Boolean(this.getProperty("header"))},limit);const target=Lib.toText(this.getProperty("target")).trim()||"A1";const sheetName=Lib.toText(this.getProperty("sheetName")).trim();retur` &&
+             `n this._enqueue("write",Excel=>{if(matrix.tooLarge){this._fail(``${matrix.tooLarge} cells exceed the limit of ${limit}``,"TooLarge");return Promise.resolve()}const rowCount=matrix.values.length;const ` &&
+             `columnCount=matrix.columns;if(!rowCount||!columnCount){this._fail("nothing to write","NoData");return Promise.resolve()}const mode=target.toLowerCase();if(mode!=="selection"&&mode!=="newsheet"&&!CELL_` &&
+             `ADDRESS.test(target)){this._fail(``invalid target '${target}'``,"InvalidTarget");return Promise.resolve()}return Excel.run(async context=>{const book=context.workbook;let anchor;let sheet;if(mode==="s` &&
+             `election"){anchor=book.getSelectedRange().getCell(0,0);sheet=anchor.worksheet}else if(mode==="newsheet"){sheet=book.worksheets.add(sheetName||undefined);sheet.activate();anchor=sheet.getRange("A1")}el` &&
+             `se{sheet=sheetName?book.worksheets.getItem(sheetName):book.worksheets.getActiveWorksheet();anchor=sheet.getRange(target)}const range=anchor.getResizedRange(rowCount-1,columnCount-1);range.numberFormat` &&
+             `=matrix.formats;range.values=matrix.values;if(asTable)sheet.tables.add(range,true);range.format.autofitColumns();range.load("address");await context.sync();if(Lib.isDestroyed(this))return;const addres` &&
+             `s=Lib.toText(range.address);this._fireWhenIdle(()=>this.fireOnWritten({address,rowCount,columnCount}))})})},read(){const readText=Boolean(this.getProperty("readText"));const limit=this._limit();return` &&
+             ` this._enqueue("read",Excel=>Excel.run(async context=>{let range=context.workbook.getSelectedRange();range.load("address,rowCount,columnCount");await context.sync();if(range.rowCount*range.columnCount` &&
+             `>limit){range=range.getUsedRangeOrNullObject(true);range.load("address,rowCount,columnCount,isNullObject");await context.sync()}if(range.isNullObject){this._deliver([],"",0,0);return}const cells=range` &&
+             `.rowCount*range.columnCount;if(cells>limit){this._fail(``${cells} cells exceed the limit of ${limit}``,"TooLarge");return}range.load(readText?"text":"values,numberFormat");await context.sync();const r` &&
+             `ows=readText?toRows(range.text,null):toRows(range.values,range.numberFormat);this._deliver(rows,Lib.toText(range.address),range.rowCount,range.columnCount)}))},_deliver(rows,address,rowCount,columnCou` &&
+             `nt){if(Lib.isDestroyed(this))return;this.setProperty("selection",rows,true);this.setProperty("selectionAddress",address,true);this._fireWhenIdle(()=>{if(this.getProperty("selection")!==rows)this.setPr` &&
+             `operty("selection",rows,true);if(this.getProperty("selectionAddress")!==address)this.setProperty("selectionAddress",address,true);this.fireOnRead({address,rowCount,columnCount})})},_syncSubscription()` &&
+             `{const wanted=Boolean(this.getProperty("selectionChange"))&&!Lib.isDestroyed(this);if(wanted&&!this._subscription&&!this._subscribing){this._subscribe()}else if(!wanted&&this._subscription){this._unsu` &&
+             `bscribe()}},_subscribe(){this._subscribing=true;excel().then(Excel=>{if(!Excel||Lib.isDestroyed(this))return undefined;return Excel.run(async context=>{const handler=context.workbook.onSelectionChange` &&
+             `d.add(()=>this._selectionChanged(Excel));await context.sync();return handler})}).then(handler=>{this._subscribing=false;if(!handler)return;this._subscription=handler;this._syncSubscription()},e=>{this` &&
+             `._subscribing=false;Lib.logError("ExcelBridge: selection subscription failed",e)})},_unsubscribe(){const handler=this._subscription;if(!handler)return;this._subscription=null;const Excel=window.Excel;` &&
+             `if(typeof Excel?.run!=="function"||!handler.context)return;Excel.run(handler.context,async context=>{handler.remove();await context.sync()}).catch(e=>Lib.logError("ExcelBridge: selection unsubscribe f` &&
+             `ailed",e))},_selectionChanged(Excel){clearTimeout(this._selectionTimer);this._selectionTimer=setTimeout(()=>{if(Lib.isDestroyed(this)||!this._subscription)return;Excel.run(async context=>{const range=` &&
+             `context.workbook.getSelectedRange();range.load("address");await context.sync();this._reportSelection(Lib.toText(range.address))}).catch(e=>Lib.logError("ExcelBridge: reading the selection failed",e))}` &&
+             `,SELECTION_DEBOUNCE_MS)},_reportSelection(address){if(Lib.isDestroyed(this))return;this.setProperty("selectionAddress",address,true);this._cancelSelectionFire?.();this._cancelSelectionFire=null;if(add` &&
+             `ress===this._lastAddress)return;this._cancelSelectionFire=CcLib.fireWhenIdle(this,()=>{this._cancelSelectionFire=null;this._lastAddress=address;if(this.getProperty("selectionAddress")!==address)this.s` &&
+             `etProperty("selectionAddress",address,true);this.fireOnSelectionChange({address})})},renderer:{apiVersion:2,render(oRm,oControl){CcLib.renderInvisibleSpan(oRm,oControl)}}};for(const name of Object.key` &&
+             `s(definition.metadata.properties)){const setter=``set${name[0].toUpperCase()}${name.slice(1)}``;if(definition[setter])continue;definition[setter]=function(val){this.setProperty(name,val,true);return t` &&
+             `his}}const ExcelBridge=Control.extend("z2ui5.cc.ExcelBridge",definition);ExcelBridge._buildMatrix=buildMatrix;ExcelBridge._toRows=toRows;return Env.ownClass(ExcelBridge)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/FileUploader.js": function(){sap.ui.define(["sap/ui/core/Control","sap/m/Button","sap/ui/unified/FileUploader","sap/m/HBox","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/cc/lib"],(Control,B` &&
@@ -10428,21 +10933,22 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `alue:false},maximumFileSize:{type:"float",defaultValue:0}},events:{fileSizeExceed:{parameters:{fileName:{type:"string"},fileSize:{type:"float"}}},typeMissmatch:{parameters:{fileName:{type:"string"},fi` &&
              `leType:{type:"string"},mimeType:{type:"string"}}},upload:{allowPreventDefault:true,parameters:{}}}},_readFiles(selected){const files=CcLib.withinFileSize(selected,this.getProperty("maximumFileSize"),f` &&
              `ile=>this.fireFileSizeExceed({fileName:file.name,fileSize:file.size/(1024*1024)}));if(!files.length)return;if(!this._reader){this._reader=CcLib.readFilesInTurn(this,"FileUploader",(_,result)=>{this.se` &&
-             `tProperty("value",result,true);this.fireUpload()})}this._reader.add(files)},_uploadPendingFiles(){const files=this._pendingFiles;this._pendingFiles=null;if(files?.length)this._readFiles(files)},exit()` &&
-             `{if(this._oHBox)this._oHBox.destroy();if(this._reader)this._reader.cancel()},_ensureControls(directUpload){if(this._oHBox&&this._builtDirectUpload===directUpload)return;if(this._oHBox)this._oHBox.dest` &&
-             `roy();this._builtDirectUpload=directUpload;this.oUploadButton=null;if(!directUpload){this.oUploadButton=new Button({enabled:this.getProperty("path")!=="",press:()=>{this.setProperty("path",this.oFileU` &&
-             `ploader.getProperty("value"));this._uploadPendingFiles()}})}this.oFileUploader=new FileUploader({uploadOnChange:false,sameFilenameAllowed:true,change:oEvent=>{const files=oEvent.getParameter("files");` &&
-             `this._pendingFiles=files?Array.from(files):[];const value=oEvent.getSource().getProperty("value");if(directUpload){this.setProperty("path",value);this._uploadPendingFiles();return}this.setProperty("pa` &&
-             `th",value);if(this.oUploadButton){this.oUploadButton.setEnabled(Boolean(value))}},fileSizeExceed:oEvent=>{this.fireFileSizeExceed({fileName:oEvent.getParameter("fileName"),fileSize:Number(oEvent.getPa` &&
-             `rameter("fileSize"))})},typeMissmatch:oEvent=>{this.fireTypeMissmatch({fileName:Lib.toText(oEvent.getParameter("fileName")),fileType:Lib.toText(oEvent.getParameter("fileType")),mimeType:Lib.toText(oEv` &&
-             `ent.getParameter("mimeType"))})}});this._oHBox=(new HBox).addItem(this.oFileUploader);if(this.oUploadButton){this._oHBox.addItem(this.oUploadButton)}this.setAggregation("_content",this._oHBox,true)},_` &&
-             `syncControls(){const u=this.oFileUploader;u.setTooltip(this.getTooltip_AsString());u.setIcon(this.getProperty("icon"));u.setIconOnly(this.getProperty("iconOnly"));u.setButtonOnly(this.getProperty("but` &&
-             `tonOnly"));u.setButtonText(this.getProperty("buttonText"));u.setStyle(this.getProperty("style"));u.setFileType(this.getProperty("fileType"));u.setVisible(this.getProperty("visible"));u.setMultiple(thi` &&
-             `s.getProperty("multiple"));u.setEnabled(this.getProperty("enabled"));u.setValue(this.getProperty("path"));u.setPlaceholder(this.getProperty("placeholder"));u.setMaximumFileSize(this.getProperty("maxim` &&
-             `umFileSize")||undefined);if(this.oUploadButton){this.oUploadButton.setText(this.getProperty("uploadButtonText"));this.oUploadButton.setEnabled(this.getProperty("path")!=="")}},renderer:{apiVersion:2,r` &&
-             `ender(oRm,oControl){oControl._ensureControls(oControl.getProperty("checkDirectUpload"));oControl._syncControls();oRm.openStart("div",oControl);oRm.openEnd();oRm.renderControl(oControl._oHBox);oRm.clos` &&
-             `e("div")}}});return Env.ownClass(FileUploaderControl)});` && |\n|.
+             `tProperty("value",result,true);this.fireUpload()})}this._reader.add(files)},_canUpload(){return Boolean(this.getProperty("enabled")&&this._pendingFiles?.length&&this.getProperty("path")===this._pendin` &&
+             `gPath)},_clearSelection(){this._pendingFiles=null;this._pendingPath="";this.oUploadButton?.setEnabled(false);this.setProperty("path","")},_uploadPendingFiles(){if(!this._canUpload())return;const files` &&
+             `=this._pendingFiles;this._pendingFiles=null;this.oUploadButton?.setEnabled(false);this._readFiles(files)},exit(){if(this._oHBox)this._oHBox.destroy();if(this._reader)this._reader.cancel()},_ensureCont` &&
+             `rols(directUpload){if(this._oHBox&&this._builtDirectUpload===directUpload)return;if(this._oHBox)this._oHBox.destroy();this._builtDirectUpload=directUpload;this.oUploadButton=null;if(!directUpload){thi` &&
+             `s.oUploadButton=new Button({enabled:false,press:()=>this._uploadPendingFiles()})}this.oFileUploader=new FileUploader({uploadOnChange:false,sameFilenameAllowed:true,change:oEvent=>{const files=oEvent.g` &&
+             `etParameter("files");this._pendingFiles=files?Array.from(files):[];const value=oEvent.getSource().getProperty("value");this._pendingPath=value;this.setProperty("path",value);if(directUpload)this._uplo` &&
+             `adPendingFiles();else this.oUploadButton?.setEnabled(this._canUpload())},fileSizeExceed:oEvent=>{this._clearSelection();this.fireFileSizeExceed({fileName:oEvent.getParameter("fileName"),fileSize:Numbe` &&
+             `r(oEvent.getParameter("fileSize"))})},typeMissmatch:oEvent=>{this._clearSelection();this.fireTypeMissmatch({fileName:Lib.toText(oEvent.getParameter("fileName")),fileType:Lib.toText(oEvent.getParameter` &&
+             `("fileType")),mimeType:Lib.toText(oEvent.getParameter("mimeType"))})}});this._oHBox=(new HBox).addItem(this.oFileUploader);if(this.oUploadButton){this._oHBox.addItem(this.oUploadButton)}this.setAggreg` &&
+             `ation("_content",this._oHBox,true)},_syncControls(){const u=this.oFileUploader;u.setTooltip(this.getTooltip_AsString());u.setIcon(this.getProperty("icon"));u.setIconOnly(this.getProperty("iconOnly"));` &&
+             `u.setButtonOnly(this.getProperty("buttonOnly"));u.setButtonText(this.getProperty("buttonText"));u.setStyle(this.getProperty("style"));u.setFileType(this.getProperty("fileType"));u.setVisible(this.getP` &&
+             `roperty("visible"));u.setMultiple(this.getProperty("multiple"));u.setEnabled(this.getProperty("enabled"));u.setValue(this.getProperty("path"));u.setPlaceholder(this.getProperty("placeholder"));u.setMa`.
     result = result &&
+             `ximumFileSize(this.getProperty("maximumFileSize")||undefined);if(this.oUploadButton){this.oUploadButton.setText(this.getProperty("uploadButtonText"));this.oUploadButton.setEnabled(this._canUpload())}}` &&
+             `,renderer:{apiVersion:2,render(oRm,oControl){oControl._ensureControls(oControl.getProperty("checkDirectUpload"));oControl._syncControls();oRm.openStart("div",oControl);oRm.openEnd();oRm.renderControl(` &&
+             `oControl._oHBox);oRm.close("div")}}});return Env.ownClass(FileUploaderControl)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/Geolocation.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Lib,Env,CcLib)=>{"use strict";const _GEO_PROPS=["longitude",` &&
@@ -10455,27 +10961,28 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `}: ${error.message}``);this._fireWhenIdle(()=>this.fireError({code:String(error.code),message:error.message}))},_fireWhenIdle(fire){this._cancelFire?.();this._cancelFire=CcLib.fireWhenIdle(this,fire)}` &&
              `,init(){this._pendingGeolocate=true},exit(){this._pendingGeolocate=false;this._cancelFire?.();this._cancelFire=null},onAfterRendering(){if(!this._pendingGeolocate)return;this._pendingGeolocate=false;t` &&
              `ry{if(!navigator.geolocation){this.callbackError({code:0,message:"Geolocation API not available"});return}navigator.geolocation.getCurrentPosition(this.callbackPosition.bind(this),this.callbackError.b` &&
-             `ind(this),{enableHighAccuracy:this.getProperty("enableHighAccuracy"),timeout:timeoutOf(this.getProperty("timeout"))})}catch(e){Lib.logError("Geolocation.onAfterRendering: getCurrentPosition failed",e)` &&
-             `}},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpan}});return Env.ownClass(Geolocation)});` && |\n| &&
+             `ind(this),{enableHighAccuracy:this.getProperty("enableHighAccuracy"),timeout:timeoutOf(this.getProperty("timeout"))})}catch(e){this.callbackError({code:0,message:e?.message||"getCurrentPosition failed` &&
+             `"})}},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpan}});return Env.ownClass(Geolocation)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/HTMLFrame.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/Env"],(Control,Lib,Env)=>{"use strict";const SANDBOX="allow-same-origin allow-scripts allow-` &&
              `forms allow-popups allow-popups-to-escape-sandbox";const SCHEME="sapevent:";const wired=new WeakSet;function parseSapevent(href){const value=String(href||"").trim();if(value.slice(0,SCHEME.length).toL` &&
              `owerCase()!==SCHEME)return null;const rest=value.slice(SCHEME.length);const q=rest.indexOf("?");return q<0?{action:rest,getdata:""}:{action:rest.slice(0,q),getdata:rest.slice(q+1)}}function formData(f` &&
-             `orm,submitter){const params=new URLSearchParams;for(const el of Array.from(form.elements||[])){if(!el.name||el.disabled)continue;const type=String(el.type||"").toLowerCase();if(["submit","button","ima` &&
-             `ge","reset","file"].includes(type)){continue}if((type==="checkbox"||type==="radio")&&!el.checked)continue;if(el.tagName==="SELECT"&&el.multiple){for(const opt of Array.from(el.options)){if(opt.selecte` &&
-             `d)params.append(el.name,opt.value)}continue}params.append(el.name,el.value)}if(submitter&&submitter.name){params.append(submitter.name,submitter.value||"")}return params.toString()}const HTMLFrame=Con` &&
-             `trol.extend("z2ui5.cc.HTMLFrame",{metadata:{properties:{content:{type:"string",defaultValue:""},width:{type:"sap.ui.core.CSSSize",defaultValue:"100%"},height:{type:"sap.ui.core.CSSSize",defaultValue:"` &&
-             `30rem"},title:{type:"string",defaultValue:""}},events:{sapevent:{parameters:{action:{type:"string"},getdata:{type:"string"},postdata:{type:"string"}}}}},onAfterRendering(){const frame=this.getDomRef()` &&
-             `;if(!frame)return;if(!wired.has(frame)){wired.add(frame);frame.addEventListener("load",()=>this._wire(frame))}this._wire(frame)},_wire(frame){if(Lib.isDestroyed(this))return;let doc;try{doc=frame.cont` &&
-             `entDocument}catch(e){Lib.logError("HTMLFrame: the document of the frame is out of reach",e);return}if(!doc||wired.has(doc))return;wired.add(doc);doc.addEventListener("click",e=>this._onClick(e),true);` &&
-             `doc.addEventListener("submit",e=>this._onSubmit(e),true)},_onClick(e){const link=e.target?.closest?.("a[href]");if(!link)return;const parsed=parseSapevent(link.getAttribute("href"));if(!parsed)return;` &&
-             `e.preventDefault();this.fireSapevent({...parsed,postdata:""})},_onSubmit(e){const form=e.target;e.preventDefault();if(!form||form.tagName!=="FORM")return;const submitter=e.submitter;const action=submi` &&
-             `tter?.getAttribute?.("formaction")||form.getAttribute("action");const method=submitter?.getAttribute?.("formmethod")||form.getAttribute("method");const parsed=parseSapevent(action);if(!parsed){Lib.log` &&
-             `Error(``HTMLFrame ${this.getId()}: a form to ${action} is not sent - only sapevent: actions are``);return}const data=formData(form,submitter);const get=String(method||"").toLowerCase()==="get";this.fi` &&
-             `reSapevent({action:parsed.action,getdata:get?[parsed.getdata,data].filter(Boolean).join("&"):parsed.getdata,postdata:get?"":data})},renderer:{apiVersion:2,render(oRm,oControl){oRm.openStart("iframe",o` &&
-             `Control);oRm.attr("sandbox",SANDBOX);oRm.attr("srcdoc",oControl.getContent());oRm.attr("title",oControl.getTitle());oRm.style("width",oControl.getWidth());oRm.style("height",oControl.getHeight());oRm.` &&
-             `style("border","0");oRm.style("display","block");oRm.openEnd();oRm.close("iframe")}}});HTMLFrame._parseSapevent=parseSapevent;HTMLFrame._formData=formData;return Env.ownClass(HTMLFrame)});` && |\n| &&
+             `orm,submitter){const params=new URLSearchParams;for(const el of Array.from(form.elements||[])){if(!el.name)continue;if(["FIELDSET","OUTPUT","OBJECT"].includes(el.tagName))continue;if(el.disabled||el.m` &&
+             `atches?.(":disabled"))continue;const type=String(el.type||"").toLowerCase();if(["submit","button","image","reset","file"].includes(type)){continue}if((type==="checkbox"||type==="radio")&&!el.checked)c` &&
+             `ontinue;if(el.tagName==="SELECT"&&el.multiple){for(const opt of Array.from(el.options)){if(opt.selected)params.append(el.name,opt.value)}continue}params.append(el.name,el.value)}if(submitter&&submitte` &&
+             `r.name){params.append(submitter.name,submitter.value||"")}return params.toString()}const HTMLFrame=Control.extend("z2ui5.cc.HTMLFrame",{metadata:{properties:{content:{type:"string",defaultValue:""},wi` &&
+             `dth:{type:"sap.ui.core.CSSSize",defaultValue:"100%"},height:{type:"sap.ui.core.CSSSize",defaultValue:"30rem"},title:{type:"string",defaultValue:""}},events:{sapevent:{parameters:{action:{type:"string"` &&
+             `},getdata:{type:"string"},postdata:{type:"string"}}}}},onAfterRendering(){const frame=this.getDomRef();if(!frame)return;if(!wired.has(frame)){wired.add(frame);frame.addEventListener("load",()=>this._w` &&
+             `ire(frame))}this._wire(frame)},_wire(frame){if(Lib.isDestroyed(this))return;let doc;try{doc=frame.contentDocument}catch(e){Lib.logError("HTMLFrame: the document of the frame is out of reach",e);return` &&
+             `}if(!doc||wired.has(doc))return;wired.add(doc);doc.addEventListener("click",e=>this._onClick(e),true);doc.addEventListener("submit",e=>this._onSubmit(e),true)},_onClick(e){const link=e.target?.closest` &&
+             `?.("a[href]");if(!link)return;const parsed=parseSapevent(link.getAttribute("href"));if(!parsed)return;e.preventDefault();this.fireSapevent({...parsed,postdata:""})},_onSubmit(e){const form=e.target;e.` &&
+             `preventDefault();if(!form||form.tagName!=="FORM")return;const submitter=e.submitter;const action=submitter?.getAttribute?.("formaction")||form.getAttribute("action");const method=submitter?.getAttribu` &&
+             `te?.("formmethod")||form.getAttribute("method");const parsed=parseSapevent(action);if(!parsed){Lib.logError(``HTMLFrame ${this.getId()}: a form to ${action} is not sent - only sapevent: actions are``)` &&
+             `;return}const data=formData(form,submitter);const get=String(method||"").toLowerCase()==="get";this.fireSapevent({action:parsed.action,getdata:get?[parsed.getdata,data].filter(Boolean).join("&"):parse` &&
+             `d.getdata,postdata:get?"":data})},renderer:{apiVersion:2,render(oRm,oControl){oRm.openStart("iframe",oControl);oRm.attr("sandbox",SANDBOX);oRm.attr("srcdoc",oControl.getContent());oRm.attr("title",oCo` &&
+             `ntrol.getTitle());oRm.style("width",oControl.getWidth());oRm.style("height",oControl.getHeight());oRm.style("border","0");oRm.style("display","block");oRm.openEnd();oRm.close("iframe")}}});HTMLFrame._` &&
+             `parseSapevent=parseSapevent;HTMLFrame._formData=formData;return Env.ownClass(HTMLFrame)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/InputExt.js": function(){sap.ui.define(["sap/m/Input","sap/m/InputRenderer","z2ui5/core/Lib","z2ui5/core/Env"],(Input,InputRenderer,Lib,Env)=>{"use strict";const HTML_MODES=new Set(["d` &&
@@ -10494,21 +11001,22 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `ing.removeMessages([...this._added.values()])}this._added.clear()},renderer:Lib.EMPTY_RENDERER,setup(){const messaging=Env.getMessaging();if(!CcLib.claimOnce(this,messaging))return;this._messaging=mes` &&
              `saging;const ctx=Context.of(this);if(!ctx){Lib.logError("MessageManager.setup: no component context, messages carry no processor")}const view=ctx?ViewSlots.getView(ctx,ViewSlots.containingSlotKey(ctx,` &&
              `this)??"MAIN"):undefined;this._processor=view?.getModel?.()??null;this._ready=true;this.reconcile()},setItems(aItems){this.setProperty("items",aItems,true);if(this._ready)this.reconcile();return this}` &&
-             `,reconcile(){const rows=this.getProperty("items")||[];const wanted=new Map(rows.map(r=>[keyOf(r),r]));let changed=false;for(const[key,oMessage]of this._added){if(!wanted.has(key)){this._messaging.remo` &&
-             `veMessages(oMessage);this._added.delete(key);changed=true}}for(const[key,r]of wanted){if(this._added.has(key))continue;changed=true;const oMessage=new Message({message:r.MESSAGE??"",description:r.DESC` &&
-             `RIPTION??"",type:r.TYPE||"Error",target:r.TARGET??"",additionalText:r.ADDITIONALTEXT??"",code:r.CODE??"",processor:this._processor});this._messaging.addMessages(oMessage);this._added.set(key,oMessage)` &&
-             `}if(changed)this.fireChange()}});return Env.ownClass(MessageManager)});` && |\n| &&
+             `,reconcile(){const rows=this.getProperty("items")||[];const wanted=new Map;for(const row of rows)wanted.set(keyOf(row),row);const removed=[];const added=[];const removedKeys=[];const addedKeys=[];for(` &&
+             `const[key,oMessage]of this._added){if(!wanted.has(key)){removed.push(oMessage);removedKeys.push(key)}}for(const[key,r]of wanted){if(this._added.has(key))continue;const oMessage=new Message({message:r.` &&
+             `MESSAGE??"",description:r.DESCRIPTION??"",type:r.TYPE||"Error",target:r.TARGET??"",additionalText:r.ADDITIONALTEXT??"",code:r.CODE??"",processor:this._processor});added.push(oMessage);addedKeys.push(k` &&
+             `ey)}if(removed.length){this._messaging.removeMessages(removed);for(const key of removedKeys)this._added.delete(key)}if(added.length){this._messaging.addMessages(added);addedKeys.forEach((key,i)=>this.` &&
+             `_added.set(key,added[i]))}if(removed.length||added.length)this.fireChange()}});return Env.ownClass(MessageManager)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/MultiInputExt.js": function(){sap.ui.define(["sap/ui/core/Control","sap/m/Token","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Token,Lib,ViewSlots,E` &&
-             `nv,CcLib)=>{"use strict";function plainToken(key,text){const token=new Token;token.setKey(key);token.setText(text);return token}const SETTINGS_CHARS=/[\\{}]/;function freeText(text,input){const given=` &&
+             `nv,CcLib)=>{"use strict";function plainToken(key,text){const token=new Token;token.setKey(key);token.setText(text);return token}const SETTINGS_CHARS=/[\\{}]/;function freeText(text,input){const given=`.
+    result = result &&
              `Lib.toText(text);if(!SETTINGS_CHARS.test(given))return given;let value="";try{value=Lib.toText(input?.getValue?.()).trim()}catch(e){Lib.logError("MultiInputExt: reading the input value failed",e)}if(v` &&
              `alue===given)return given;if(value&&value.replace(/[\\{}]/g,"\\$&")===given)return value;return/^(?:[^\\{}]|\\[\\{}])*$/.test(given)?given.replace(/\\([\\{}])/g,"$1"):given}const MultiInputExt=Control` &&
              `.extend("z2ui5.cc.MultiInputExt",{metadata:{properties:{MultiInputId:{type:"string"},MultiInputName:{type:"string"},addedTokens:{type:"object"},checkInit:{type:"boolean",defaultValue:false},removedTok` &&
              `ens:{type:"object"},TokenKeyCell:{type:"int",defaultValue:-1},TokenTextCells:{type:"string",defaultValue:""}},events:{change:{allowPreventDefault:true,parameters:{}}}},init(){this._unhook=CcLib.hookCa` &&
              `llback(this,"onAfterRendering","setControl")},exit(){this._unhook();this._detach()},_detach(){const input=this._target;this._target=null;if(!input||Lib.isDestroyed(input))return;if(this._onTokenUpdate` &&
-             `){input.detachTokenUpdate?.(this._onTokenUpdate)}if(this._validator)input.removeValidator?.(this._validator);this._onTokenUpdate=null;this._validator=null},onTokenUpdate(oEvent){CcLib.applyTokenUpdate`.
-    result = result &&
+             `){input.detachTokenUpdate?.(this._onTokenUpdate)}if(this._validator)input.removeValidator?.(this._validator);this._onTokenUpdate=null;this._validator=null},onTokenUpdate(oEvent){CcLib.applyTokenUpdate` &&
              `(this,oEvent);this.fireChange()},renderer:Lib.EMPTY_RENDERER,tokenFromRow(row){const keyIdx=this.getProperty("TokenKeyCell");if(!(keyIdx>=0))return null;const cells=typeof row.getCells==="function"?ro` &&
              `w.getCells():[];const cellText=i=>{const c=cells[i];return c&&typeof c.getText==="function"?c.getText():undefined};const key=cellText(keyIdx);if(key===undefined){Lib.logError(``MultiInputExt: TokenKey` &&
              `Cell ${keyIdx} is not a text cell of the picked row``);return null}const rest=String(this.getProperty("TokenTextCells")||"").split(",").map(s=>s.trim()).filter(s=>s!=="").map(Number).map(i=>{const v=c` &&
@@ -10569,41 +11077,45 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/Tree.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/Context","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Lib,ViewSlots,Context,E` &&
-             `nv,CcLib)=>{"use strict";const Tree=Control.extend("z2ui5.cc.Tree",{metadata:{properties:{tree_id:{type:"string"}}},_getTreeBinding(){const treeControl=ViewSlots.byIdOfOwner(this,this.getProperty("tre` &&
+             `nv,CcLib)=>{"use strict";const Tree=Control.extend("z2ui5.cc.Tree",{metadata:{properties:{tree_id:{type:"string"}}},_getTreeBinding(){const treeControl=ViewSlots.byIdOfOwner(this,this.getProperty("tre`.
+    result = result &&
              `e_id"));return treeControl?.getBinding("items")},_treeStates(where){const states=Context.of(this)?.state.treeStates;if(states)return states;if(!this._noContextLogged){this._noContextLogged=true;Lib.lo` &&
              `gError(``Tree.${where}: no component context, tree state not preserved``)}return null},_stateKey(){const id=this.getProperty("tree_id");if(!id)return undefined;const slot=ViewSlots.containingSlotKey(C` &&
-             `ontext.of(this),this)??"MAIN";return``${slot}/${id}``},setBackend(){try{const key=this._stateKey();if(!key)return;const treeStates=this._treeStates("setBackend");if(!treeStates)return;const binding=th` &&
-             `is._getTreeBinding();if(binding){treeStates[key]={treeState:binding.getCurrentTreeState(),path:binding.getPath?.()}}}catch(e){Lib.logError(``Tree.setBackend: failed for tree_id '${this.getProperty("tr` &&
-             `ee_id")}'``,e)}},init(){this._unhook=CcLib.hookCallback(this,"onBeforeRoundtrip","setBackend")},exit(){this._unhook()},onAfterRendering(){try{const key=this._stateKey();if(!key)return;const snapshot=t` &&
-             `his._treeStates("onAfterRendering")?.[key];if(!snapshot)return;const binding=this._getTreeBinding();if(!binding)return;if(snapshot.path!==binding.getPath?.())return;if(this._appliedSnapshot===snapshot`.
-    result = result &&
-             `&&this._appliedBinding===binding){return}this._appliedSnapshot=snapshot;this._appliedBinding=binding;binding.setTreeState(snapshot.treeState);binding.refresh(true)}catch(e){Lib.logError(``Tree.onAfter` &&
-             `Rendering: setTreeState failed for tree_id '${this.getProperty("tree_id")}'``,e)}},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpan}});return Env.ownClass(Tree)});` && |\n| &&
+             `ontext.of(this),this)??"MAIN";return``${slot}/${id}``},setBackend(){try{const key=this._stateKey();if(!key)return;const treeStates=this._treeStates("setBackend");if(!treeStates)return;if(!this._render` &&
+             `ed&&treeStates[key])return;const binding=this._getTreeBinding();if(binding){treeStates[key]={treeState:binding.getCurrentTreeState(),path:binding.getPath?.()}}}catch(e){Lib.logError(``Tree.setBackend:` &&
+             ` failed for tree_id '${this.getProperty("tree_id")}'``,e)}},init(){this._unhook=CcLib.hookCallback(this,"onBeforeRoundtrip","setBackend")},exit(){this._unhook()},onAfterRendering(){this._rendered=true` &&
+             `;try{const key=this._stateKey();if(!key)return;const snapshot=this._treeStates("onAfterRendering")?.[key];if(!snapshot)return;const binding=this._getTreeBinding();if(!binding)return;if(snapshot.path!=` &&
+             `=binding.getPath?.())return;if(this._appliedSnapshot===snapshot&&this._appliedBinding===binding){return}this._appliedSnapshot=snapshot;this._appliedBinding=binding;binding.setTreeState(snapshot.treeSt` &&
+             `ate);binding.refresh(true)}catch(e){Lib.logError(``Tree.onAfterRendering: setTreeState failed for tree_id '${this.getProperty("tree_id")}'``,e)}},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpa` &&
+             `n}});return Env.ownClass(Tree)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/UITableExt.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","z2ui5/core/Context","z2ui5/cc/lib"],(Control,Lib,Env,ViewSlots` &&
              `,Context,CcLib)=>{"use strict";const opSymbols={EQ:"=",NE:"!=",LT:"<",LE:"<=",GT:">",GE:">="};const filterDisplayFns={Contains:v=>``*${v??""}*``,StartsWith:v=>``${v??""}*``,EndsWith:v=>``*${v??""}``};` &&
-             `const UITableExt=Control.extend("z2ui5.cc.UITableExt",{metadata:{properties:{tableId:{type:"string"}}},init(){this._unhooks=[CcLib.hookCallback(this,"onBeforeRoundtrip","readBackend"),CcLib.hookCallba` &&
-             `ck(this,"onAfterRendering","applyBackend")]},exit(){for(const unhook of this._unhooks)unhook()},readBackend(){const table=this._getTable();this._readPath=undefined;this.readFilter(table);this.readSort` &&
-             `(table);const kept=this._tableStates();const key=this._stateKey();if(kept&&key){kept[key]={filters:this.aFilters,sorters:this.aSorters,path:this._readPath}}},_tableStates(){return Context.of(this)?.st` &&
-             `ate.tableStates??null},_stateKey(){const id=this.getProperty("tableId");if(!id)return undefined;const slot=ViewSlots.containingSlotKey(Context.of(this),this)??"MAIN";return``${slot}/${id}``},_keptFor(` &&
-             `oTable){try{const kept=this._tableStates()?.[this._stateKey()];if(!kept)return{};const path=oTable.getBinding()?.getPath?.();return kept.path===path?kept:{}}catch(e){Lib.logError(``UITableExt._keptFor` &&
-             ` failed${this._forTable()}``,e);return{}}},applyBackend(){try{const oTable=this._getTable();if(!oTable)return;if(this._applyPending&&this._pendingTable===oTable)return;this._applyPending=true;this._pe` &&
-             `ndingTable=oTable;Lib.whenRendered(oTable,this,()=>{if(this._pendingTable!==oTable)return;this._applyPending=false;this._pendingTable=null;const kept=this._keptFor(oTable);this._applyGuarded(oTable,th` &&
-             `is.aFilters??kept.filters,"_applyFilters");this._applyGuarded(oTable,this.aSorters??kept.sorters,"_applySorters")})}catch(e){this._applyPending=false;this._pendingTable=null;Lib.logError(``UITableExt.` &&
-             `applyBackend failed${this._forTable()}``,e)}},_applyGuarded(oTable,aValues,method){try{this[method](oTable,aValues)}catch(e){Lib.logError(``UITableExt.${method} failed${this._forTable()}``,e)}},_forTa` &&
-             `ble(){return`` for tableId '${this.getProperty("tableId")}'``},_getTable(){return ViewSlots.byIdOfOwner(this,this.getProperty("tableId"))},readFilter(oTable){try{const binding=oTable?.getBinding();thi` &&
-             `s._filterBinding=binding;this._readPath=binding?.getPath?.();this.aFilters=Env.controlFilters(binding)}catch(e){Lib.logError(``UITableExt.readFilter failed${this._forTable()}``,e)}},_applyFilters(oTab` &&
-             `le,aFilters){if(!aFilters)return;const binding=oTable.getBinding();if(!binding)return;if(binding===this._filterBinding)return;binding.filter(aFilters);this._filterBinding=binding;const columns=oTable.` &&
-             `getColumns();for(const oFilter of aFilters){let sProperty=oFilter.sPath;if(!sProperty&&oFilter.aFilters?.[0]){sProperty=oFilter.aFilters[0].sPath}if(!sProperty)continue;const operator=oFilter.sOperato` &&
-             `r;let vValue=oFilter.oValue1;if(vValue===undefined)vValue=oFilter.oValue2;if(vValue===undefined&&oFilter.aFilters?.[0]){vValue=oFilter.aFilters[0].oValue1}let displayFn;if(operator==="BT"){displayFn=v` &&
-             `=>{const from=Lib.toText(v);const to=Lib.toText(oFilter.oValue2);return``${from}..${to}``}}else if(filterDisplayFns[operator]){displayFn=filterDisplayFns[operator]}else if(opSymbols[operator]){const p` &&
-             `refix=opSymbols[operator];displayFn=v=>``${prefix}${Lib.toText(v)}``}const display=displayFn?displayFn(vValue):"";for(const oCol of columns){if(oCol.getFilterProperty?.()===sProperty){oCol.setFilterVa` &&
-             `lue(display);oCol.setFiltered(displayFn?Boolean(display):true)}}}},readSort(oTable){try{const binding=oTable?.getBinding();this._sortBinding=binding;this.aSorters=binding?binding.aSorters:undefined}ca` &&
-             `tch(e){Lib.logError(``UITableExt.readSort failed${this._forTable()}``,e)}},_applySorters(oTable,aSorters){if(!aSorters)return;const binding=oTable.getBinding();if(!binding)return;if(binding===this._so` &&
-             `rtBinding)return;binding.sort(aSorters);this._sortBinding=binding;const columns=oTable.getColumns();for(const[index,sorter]of aSorters.entries()){for(const oCol of columns){if(oCol.getSortProperty?.()` &&
-             `===sorter.sPath){oCol.setSorted(true);oCol.setSortOrder(sorter.bDescending?"Descending":"Ascending");if(oCol.setSortIndex)oCol.setSortIndex(index)}}}},renderer:Lib.EMPTY_RENDERER});return Env.ownClass` &&
-             `(UITableExt)});` && |\n| &&
+             `function columnIndex(columns,count,property){if(count<16||columns.length<32)return null;const index=new Map;for(const column of columns){const path=property(column);let matches=index.get(path);if(!mat` &&
+             `ches){matches=[];index.set(path,matches)}matches.push(column)}return index}const UITableExt=Control.extend("z2ui5.cc.UITableExt",{metadata:{properties:{tableId:{type:"string"}}},init(){this._unhooks=[` &&
+             `CcLib.hookCallback(this,"onBeforeRoundtrip","readBackend"),CcLib.hookCallback(this,"onAfterRendering","applyBackend")]},exit(){for(const unhook of this._unhooks)unhook()},readBackend(){const table=thi` &&
+             `s._getTable();if(this._applyPending&&this._pendingTable===table)return;this._readPath=undefined;this.readFilter(table);this.readSort(table);const kept=this._tableStates();const key=this._stateKey();if` &&
+             `(kept&&key){kept[key]={filters:this.aFilters,sorters:this.aSorters,path:this._readPath}}},_tableStates(){return Context.of(this)?.state.tableStates??null},_stateKey(){const id=this.getProperty("tableI` &&
+             `d");if(!id)return undefined;const slot=ViewSlots.containingSlotKey(Context.of(this),this)??"MAIN";return``${slot}/${id}``},_keptFor(oTable){try{const kept=this._tableStates()?.[this._stateKey()];if(!k` &&
+             `ept)return{};const path=oTable.getBinding()?.getPath?.();return kept.path===path?kept:{}}catch(e){Lib.logError(``UITableExt._keptFor failed${this._forTable()}``,e);return{}}},applyBackend(){try{const ` &&
+             `oTable=this._getTable();if(!oTable)return;if(this._applyPending&&this._pendingTable===oTable)return;this._applyPending=true;this._pendingTable=oTable;Lib.whenRendered(oTable,this,()=>{if(this._pending` &&
+             `Table!==oTable)return;this._applyPending=false;this._pendingTable=null;const kept=this._keptFor(oTable);this._applyGuarded(oTable,this.aFilters??kept.filters,"_applyFilters");this._applyGuarded(oTable` &&
+             `,this.aSorters??kept.sorters,"_applySorters")})}catch(e){this._applyPending=false;this._pendingTable=null;Lib.logError(``UITableExt.applyBackend failed${this._forTable()}``,e)}},_applyGuarded(oTable,a` &&
+             `Values,method){try{this[method](oTable,aValues)}catch(e){Lib.logError(``UITableExt.${method} failed${this._forTable()}``,e)}},_forTable(){return`` for tableId '${this.getProperty("tableId")}'``},_getT` &&
+             `able(){return ViewSlots.byIdOfOwner(this,this.getProperty("tableId"))},readFilter(oTable){try{const binding=oTable?.getBinding();this._filterBinding=binding;this._readPath=binding?.getPath?.();this.aF` &&
+             `ilters=Env.controlFilters(binding)}catch(e){Lib.logError(``UITableExt.readFilter failed${this._forTable()}``,e)}},_applyFilters(oTable,aFilters){if(!aFilters)return;const binding=oTable.getBinding();i` &&
+             `f(!binding)return;if(binding===this._filterBinding)return;if(!aFilters.length){this._filterBinding=binding;return}binding.filter(aFilters,"Control");this._filterBinding=binding;const columns=oTable.ge` &&
+             `tColumns();const byPath=columnIndex(columns,aFilters.length,col=>col.getFilterProperty?.());for(const oFilter of aFilters){let sProperty=oFilter.sPath;if(!sProperty&&oFilter.aFilters?.[0]){sProperty=o` &&
+             `Filter.aFilters[0].sPath}if(!sProperty)continue;const operator=oFilter.sOperator;let vValue=oFilter.oValue1;if(vValue===undefined)vValue=oFilter.oValue2;if(vValue===undefined&&oFilter.aFilters?.[0]){v` &&
+             `Value=oFilter.aFilters[0].oValue1}let displayFn;if(operator==="BT"){displayFn=v=>{const from=Lib.toText(v);const to=Lib.toText(oFilter.oValue2);return``${from}..${to}``}}else if(filterDisplayFns[opera` &&
+             `tor]){displayFn=filterDisplayFns[operator]}else if(opSymbols[operator]){const prefix=opSymbols[operator];displayFn=v=>``${prefix}${Lib.toText(v)}``}const display=displayFn?displayFn(vValue):"";for(con` &&
+             `st oCol of byPath?byPath.get(sProperty)||[]:columns){if(byPath||oCol.getFilterProperty?.()===sProperty){oCol.setFilterValue(display);oCol.setFiltered(displayFn?Boolean(display):true)}}}},readSort(oTab` &&
+             `le){try{const binding=oTable?.getBinding();this._sortBinding=binding;this.aSorters=binding?binding.aSorters:undefined}catch(e){Lib.logError(``UITableExt.readSort failed${this._forTable()}``,e)}},_appl` &&
+             `ySorters(oTable,aSorters){if(!aSorters)return;const binding=oTable.getBinding();if(!binding)return;if(binding===this._sortBinding)return;binding.sort(aSorters);this._sortBinding=binding;const columns=` &&
+             `oTable.getColumns();const byPath=columnIndex(columns,aSorters.length,col=>col.getSortProperty?.());for(const[index,sorter]of aSorters.entries()){for(const oCol of byPath?byPath.get(sorter.sPath)||[]:c` &&
+             `olumns){if(byPath||oCol.getSortProperty?.()===sorter.sPath){oCol.setSorted(true);oCol.setSortOrder(sorter.bDescending?"Descending":"Ascending");if(oCol.setSortIndex)oCol.setSortIndex(index)}}}},render` &&
+             `er:Lib.EMPTY_RENDERER});return Env.ownClass(UITableExt)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/UploadSetExt.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Lib,ViewSlots,Env,CcLib)=>{"use stri` &&
@@ -10613,64 +11125,66 @@ CLASS z2ui5_cl_ui5f_cc IMPLEMENTATION.
              `s._reader)this._reader.cancel()},_detach(){const uploadSet=this._target;this._target=null;if(!uploadSet||Lib.isDestroyed(uploadSet))return;if(this._onItemAdded){uploadSet.detachAfterItemAdded?.(this._` &&
              `onItemAdded)}if(this._onItemRemoved){uploadSet.detachAfterItemRemoved?.(this._onItemRemoved)}this._onItemAdded=null;this._onItemRemoved=null},_readFile(file){if(!this._reader){this._reader=CcLib.readF` &&
              `ilesInTurn(this,"UploadSetExt",(f,result)=>{this.setProperty("fileData",result,true);this.setProperty("fileName",f.name,true);this.setProperty("mediaType",f.type,true);this.setProperty("fileSize",Stri` &&
-             `ng(f.size),true);this.fireChange()})}this._reader.add([file])},onItemAdded(oEvent){const file=oEvent.getParameter("item")?.getFileObject?.();if(!file)return;const max=this._target?.getMaxFileSize?.()|` &&
-             `|0;if(!CcLib.withinFileSize([file],max).length)return;this._readFile(file)},onItemRemoved(oEvent){const name=oEvent.getParameter("item")?.getFileName?.()??"";this.setProperty("removedFileName",name,tr` &&
-             `ue);this.fireRemove()},_noInstantUpload(uploadSet){if(!uploadSet.getInstantUpload?.())return;if(uploadSet.getUploadUrl?.()||uploadSet.getUploader?.())return;uploadSet.setInstantUpload(false)},renderer` &&
-             `:Lib.EMPTY_RENDERER,setControl(){if(this.getProperty("checkInit"))return;const uploadSet=ViewSlots.byIdOfOwner(this,this.getProperty("uploadSetId"));if(!CcLib.claimOnce(this,uploadSet))return;try{this` &&
-             `._target=uploadSet;this._onItemAdded=this.onItemAdded.bind(this);uploadSet.attachAfterItemAdded(this._onItemAdded);this._noInstantUpload(uploadSet);if(uploadSet.attachAfterItemRemoved){this._onItemRem` &&
-             `oved=this.onItemRemoved.bind(this);uploadSet.attachAfterItemRemoved(this._onItemRemoved)}else{Lib.logError("UploadSetExt: afterItemRemoved needs UI5 >= 1.83, removals will not be reported")}}catch(e){` &&
-             `Lib.logError(``UploadSetExt.setControl: setup failed for uploadSetId '${this.getProperty("uploadSetId")}'``,e)}}});return Env.ownClass(UploadSetExt)});` && |\n| &&
+             `ng(f.size),true);this.fireChange()})}this._reader.add([file])},onItemAdded(oEvent){const item=oEvent.getParameter("item");if(item&&typeof item.getFileObject!=="function"){Lib.logError("UploadSetExt: t` &&
+             `his UI5 release's UploadSetItem has no getFileObject, the added file is not read");return}const file=item?.getFileObject();if(!file)return;const max=this._target?.getMaxFileSize?.()||0;if(!CcLib.withi` &&
+             `nFileSize([file],max).length)return;this._readFile(file)},onItemRemoved(oEvent){const name=oEvent.getParameter("item")?.getFileName?.()??"";this.setProperty("removedFileName",name,true);this.fireRemov` &&
+             `e()},_noInstantUpload(uploadSet){if(!uploadSet.getInstantUpload?.())return;if(uploadSet.getUploadUrl?.()||uploadSet.getUploader?.())return;uploadSet.setInstantUpload(false)},renderer:Lib.EMPTY_RENDERE` &&
+             `R,setControl(){if(this.getProperty("checkInit"))return;const uploadSet=ViewSlots.byIdOfOwner(this,this.getProperty("uploadSetId"));if(!CcLib.claimOnce(this,uploadSet))return;try{this._target=uploadSet` &&
+             `;this._onItemAdded=this.onItemAdded.bind(this);uploadSet.attachAfterItemAdded(this._onItemAdded);this._noInstantUpload(uploadSet);if(uploadSet.attachAfterItemRemoved){this._onItemRemoved=this.onItemRe` &&
+             `moved.bind(this);uploadSet.attachAfterItemRemoved(this._onItemRemoved)}else{Lib.logError("UploadSetExt: afterItemRemoved needs UI5 >= 1.83, removals will not be reported")}}catch(e){Lib.logError(``Upl` &&
+             `oadSetExt.setControl: setup failed for uploadSetId '${this.getProperty("uploadSetId")}'``,e)}}});return Env.ownClass(UploadSetExt)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/Websocket.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Lib","z2ui5/core/Context","z2ui5/core/Env","z2ui5/cc/lib"],(Control,Lib,Context,Env,CcLib)=>{"use strict";con` &&
              `st RECONNECT_BASE_MS=500;const RECONNECT_MAX_MS=3e4;const MAX_CONNECT_ATTEMPTS=5;const CONNECT_STABLE_MS=1e4;const MAX_QUEUE=100;const WS_URL=/^wss?:\/\//i;const HTTP_SCHEME=/^http/i;const Websocket=C` &&
              `ontrol.extend("z2ui5.cc.Websocket",{metadata:{properties:{path:{type:"string",defaultValue:""},value:{type:"string",defaultValue:""},checkActive:{type:"boolean",defaultValue:true},checkRepeat:{type:"b` &&
              `oolean",defaultValue:true}},events:{received:{allowPreventDefault:true,parameters:{}},error:{parameters:{code:{type:"string"},message:{type:"string"}}}}},init(){this._queue=[];this._dropped=0},onAfter` &&
-             `Rendering(){const url=this._resolveUrl();const rebound=this._url!==undefined&&url!==this._url;if(url!==this._url){this._disconnect();this._doneAfterFirst=false}this._url=url;if(rebound&&url)this._rese` &&
-             `tBudget();const active=this.getProperty("checkActive");if(!active&&url)this._resetBudget();if(active&&this._wasInactive){if(url)this._resetBudget();this._doneAfterFirst=false}this._wasInactive=!active` &&
-             `;if(this.getProperty("checkRepeat"))this._doneAfterFirst=false;if(active){this._connect()}else{this._disconnect()}},exit(){clearTimeout(this._drainId);this._cancelWait?.();this._cancelWait=null;clearT` &&
-             `imeout(this._reconnectId);this._disconnect()},_resolveUrl(){const path=this.getProperty("path");if(!path)return"";if(WS_URL.test(path))return path;const prefix=Context.of(this)?.state.endpointPrefix||` &&
-             `"";const base=HTTP_SCHEME.test(prefix)?prefix:window.location.origin+prefix;const origin=base.replace(HTTP_SCHEME,"ws");return path.charAt(0)==="/"?origin+path:origin+"/"+path},_budget(url){const stat` &&
-             `es=Context.of(this)?.state.websocketStates;if(!states){if(this._ownBudget?.url!==url){this._ownBudget={url,failedAttempts:0,nextAllowedAt:0}}return this._ownBudget}if(!states[url]){states[url]={failed` &&
-             `Attempts:0,nextAllowedAt:0}}return states[url]},_resetBudget(url=this._url){const budget=this._budget(url);budget.failedAttempts=0;budget.nextAllowedAt=0},_connect(due){if(this._ws||!this._url)return;` &&
-             `const budget=this._budget(this._url);if(budget.failedAttempts>=MAX_CONNECT_ATTEMPTS)return;if(this._doneAfterFirst)return;const wait=budget.nextAllowedAt-Date.now();if(!due&&wait>0){this._scheduleConn` &&
-             `ect(wait);return}const url=this._url;let ws;try{ws=new WebSocket(url)}catch(err){const message="Cannot open "+url+": "+(err.message||err);Lib.logError("Websocket: "+message,err);this._countFailure(url` &&
-             `);this._report({kind:"error",code:"CONSTRUCT",message});return}this._ws=ws;this._opened=false;this._openedAt=0;ws.onopen=()=>{if(this._ws===ws){this._opened=true;this._openedAt=Date.now()}};ws.onmessa` &&
-             `ge=event=>{if(Lib.isDestroyed(this)||this._ws!==ws)return;if(typeof event.data!=="string"){Lib.logError("Websocket: ignored a non-text message");return}this._resetBudget(url);if(!this.getProperty("che` &&
-             `ckRepeat")){this._doneAfterFirst=true;this._disconnect()}this._report({kind:"message",value:event.data})};ws.onerror=()=>{Lib.logError("Websocket: connection error on "+url)};ws.onclose=event=>{if(thi` &&
-             `s._ws!==ws)return;this._ws=null;if(Lib.isDestroyed(this))return;const cause=this._opened?"Connection to "+url+" was closed":"Connection to "+url+" could not be established";const message=event.reason?` &&
-             `cause+": "+event.reason:cause;Lib.logError("Websocket ("+event.code+"): "+message);if(this._opened&&Date.now()-this._openedAt>=CONNECT_STABLE_MS){this._resetBudget(url)}else{this._countFailure(url)}th` &&
-             `is._report({kind:"error",code:String(event.code),message});this._scheduleReconnect(url)}},_countFailure(url){const budget=this._budget(url);budget.failedAttempts+=1;budget.nextAllowedAt=Date.now()+Mat` &&
-             `h.min(RECONNECT_MAX_MS,RECONNECT_BASE_MS*2**budget.failedAttempts);if(budget.failedAttempts>=MAX_CONNECT_ATTEMPTS){Lib.logError("Websocket: "+MAX_CONNECT_ATTEMPTS+" failed connection attempts to "+url` &&
-             `+" - giving up until the app changes the path or switches checkActive off and on again")}},_scheduleReconnect(url){const budget=this._budget(url);if(budget.failedAttempts>=MAX_CONNECT_ATTEMPTS)return;` &&
-             `this._scheduleConnect(Math.max(budget.nextAllowedAt-Date.now(),RECONNECT_BASE_MS))},_scheduleConnect(delay){clearTimeout(this._reconnectId);this._reconnectId=setTimeout(()=>{if(Lib.isDestroyed(this))r` &&
-             `eturn;if(!this.getProperty("checkActive"))return;this._connect(true)},delay)},_disconnect(){const ws=this._ws;if(!ws)return;this._ws=null;ws.onopen=null;ws.onmessage=null;ws.onerror=null;ws.onclose=nu` &&
-             `ll;try{ws.close()}catch(err){Lib.logError("Websocket: close failed",err)}},_report(item){if(this._queue.length>=MAX_QUEUE){this._dropped+=1;Lib.logError("Websocket: queue full ("+MAX_QUEUE+"), dropped` &&
-             ` "+this._dropped+" item(s) so far");return}this._queue.push(item);this._drain()},_drain(){if(!this._queue.length)return;if(Context.of(this)?.state.isBusy){this._scheduleDrain();return}const item=this.`.
+             `Rendering(){const url=this._resolveUrl();const rebound=this._url!==undefined&&url!==this._url;if(url!==this._url){if(rebound)this._cancelPending();this._disconnect();this._doneAfterFirst=false}this._u` &&
+             `rl=url;if(rebound&&url)this._resetBudget();const active=this.getProperty("checkActive");if(!active&&url)this._resetBudget();if(active&&this._wasInactive){if(url)this._resetBudget();this._doneAfterFirs` &&
+             `t=false}this._wasInactive=!active;if(this.getProperty("checkRepeat"))this._doneAfterFirst=false;if(active){this._connect()}else{this._disconnect()}},exit(){this._cancelPending();this._disconnect()},_c` &&
+             `ancelPending(){this._queue.length=0;clearTimeout(this._drainId);this._cancelWait?.();this._cancelWait=null;clearTimeout(this._reconnectId)},_resolveUrl(){const path=this.getProperty("path");if(!path)r` &&
+             `eturn"";if(WS_URL.test(path))return path;const prefix=Context.of(this)?.state.endpointPrefix||"";const base=HTTP_SCHEME.test(prefix)?prefix:window.location.origin+prefix;const origin=base.replace(HTTP` &&
+             `_SCHEME,"ws");return path.charAt(0)==="/"?origin+path:origin+"/"+path},_budget(url){const states=Context.of(this)?.state.websocketStates;if(!states){if(this._ownBudget?.url!==url){this._ownBudget={url` &&
+             `,failedAttempts:0,nextAllowedAt:0}}return this._ownBudget}if(!states[url]){states[url]={failedAttempts:0,nextAllowedAt:0}}return states[url]},_resetBudget(url=this._url){const budget=this._budget(url)` &&
+             `;budget.failedAttempts=0;budget.nextAllowedAt=0},_connect(due){if(this._ws||!this._url)return;const budget=this._budget(this._url);if(budget.failedAttempts>=MAX_CONNECT_ATTEMPTS)return;if(this._doneAf` &&
+             `terFirst)return;const wait=budget.nextAllowedAt-Date.now();if(!due&&wait>0){this._scheduleConnect(wait);return}const url=this._url;let ws;try{ws=new WebSocket(url)}catch(err){const message="Cannot ope` &&
+             `n "+url+": "+(err.message||err);Lib.logError("Websocket: "+message,err);this._countFailure(url);this._report({kind:"error",code:"CONSTRUCT",message});return}this._ws=ws;this._opened=false;this._opened`.
     result = result &&
-             `_queue.shift();if(item.kind==="error"){this.fireError({code:item.code,message:item.message})}else{this.setProperty("value",item.value,true);this.fireReceived()}if(this._queue.length)this._scheduleDrai` &&
-             `n()},_scheduleDrain(){this._cancelWait?.();this._cancelWait=Lib.afterRoundtrip(this,()=>{this._cancelWait=null;clearTimeout(this._drainId);this._drainId=setTimeout(()=>{if(Lib.isDestroyed(this))return` &&
-             `;this._drain()},0)})},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpan}});return Env.ownClass(Websocket)});` && |\n| &&
+             `At=0;ws.onopen=()=>{if(this._ws===ws){this._opened=true;this._openedAt=Date.now()}};ws.onmessage=event=>{if(Lib.isDestroyed(this)||this._ws!==ws)return;if(typeof event.data!=="string"){Lib.logError("W` &&
+             `ebsocket: ignored a non-text message");return}this._resetBudget(url);if(!this.getProperty("checkRepeat")){this._doneAfterFirst=true;this._disconnect()}this._report({kind:"message",value:event.data})};` &&
+             `ws.onerror=()=>{Lib.logError("Websocket: connection error on "+url)};ws.onclose=event=>{if(this._ws!==ws)return;this._ws=null;if(Lib.isDestroyed(this))return;const cause=this._opened?"Connection to "+` &&
+             `url+" was closed":"Connection to "+url+" could not be established";const message=event.reason?cause+": "+event.reason:cause;Lib.logError("Websocket ("+event.code+"): "+message);if(this._opened&&Date.n` &&
+             `ow()-this._openedAt>=CONNECT_STABLE_MS){this._resetBudget(url)}else{this._countFailure(url)}this._report({kind:"error",code:String(event.code),message});this._scheduleReconnect(url)}},_countFailure(ur` &&
+             `l){const budget=this._budget(url);budget.failedAttempts+=1;budget.nextAllowedAt=Date.now()+Math.min(RECONNECT_MAX_MS,RECONNECT_BASE_MS*2**budget.failedAttempts);if(budget.failedAttempts>=MAX_CONNECT_A` &&
+             `TTEMPTS){Lib.logError("Websocket: "+MAX_CONNECT_ATTEMPTS+" failed connection attempts to "+url+" - giving up until the app changes the path or switches checkActive off and on again")}},_scheduleReconn` &&
+             `ect(url){const budget=this._budget(url);if(budget.failedAttempts>=MAX_CONNECT_ATTEMPTS)return;this._scheduleConnect(Math.max(budget.nextAllowedAt-Date.now(),RECONNECT_BASE_MS))},_scheduleConnect(delay` &&
+             `){clearTimeout(this._reconnectId);this._reconnectId=setTimeout(()=>{if(Lib.isDestroyed(this))return;if(!this.getProperty("checkActive"))return;this._connect(true)},delay)},_disconnect(){const ws=this.` &&
+             `_ws;if(!ws)return;this._ws=null;ws.onopen=null;ws.onmessage=null;ws.onerror=null;ws.onclose=null;try{ws.close()}catch(err){Lib.logError("Websocket: close failed",err)}},_report(item){if(this._queue.le` &&
+             `ngth>=MAX_QUEUE){this._dropped+=1;Lib.logError("Websocket: queue full ("+MAX_QUEUE+"), dropped "+this._dropped+" item(s) so far");return}this._queue.push(item);this._drain()},_drain(){if(!this._queue.` &&
+             `length)return;if(Context.of(this)?.state.isBusy){this._scheduleDrain();return}const item=this._queue.shift();if(item.kind==="error"){this.fireError({code:item.code,message:item.message})}else{this.set` &&
+             `Property("value",item.value,true);this.fireReceived()}if(this._queue.length)this._scheduleDrain()},_scheduleDrain(){this._cancelWait?.();this._cancelWait=Lib.afterRoundtrip(this,()=>{this._cancelWait=` &&
+             `null;clearTimeout(this._drainId);this._drainId=setTimeout(()=>{if(Lib.isDestroyed(this))return;this._drain()},0)})},renderer:{apiVersion:2,render:CcLib.renderInvisibleSpan}});return Env.ownClass(Webso` &&
+             `cket)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/cc/lib.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/Context"],(Lib,Context)=>{"use strict";function claimOnce(owner,target){if(!target||owner.getProperty("checkInit"))retur` &&
              `n false;owner.setProperty("checkInit",true,true);return true}function readFileAsDataURL(file,owner,onLoaded,errorContext,onFailed){const reader=new FileReader;reader.onload=()=>{if(Lib.isDestroyed(own` &&
              `er))return;onLoaded(reader.result)};reader.onerror=()=>{Lib.logError(``${errorContext}: FileReader failed``,reader.error);if(onFailed&&!Lib.isDestroyed(owner))onFailed()};reader.readAsDataURL(file)}fu` &&
              `nction readFilesInTurn(owner,errorContext,onFile){const queue=[];let reading=false;let cancelWait=null;let deliverId=null;const deliver=(file,result)=>{if(Lib.isDestroyed(owner)){reading=false;return}` &&
-             `if(Context.of(owner)?.state.isBusy){cancelWait=Lib.afterRoundtrip(owner,()=>{cancelWait=null;deliverId=setTimeout(()=>{deliverId=null;deliver(file,result)},0)});return}onFile(file,result);step()};cons` &&
-             `t step=()=>{cancelWait=Lib.afterRoundtrip(owner,()=>{cancelWait=null;readNext()})};const readNext=()=>{const file=queue.shift();if(!file||Lib.isDestroyed(owner)){reading=false;return}reading=true;read` &&
-             `FileAsDataURL(file,owner,result=>deliver(file,result),errorContext,readNext)};return{add(files){for(const file of files)queue.push(file);if(!reading)readNext()},cancel(){queue.length=0;reading=false;i` &&
-             `f(cancelWait){cancelWait();cancelWait=null}if(deliverId!==null){clearTimeout(deliverId);deliverId=null}}}}function applyTokenUpdate(control,oEvent){const toPlain=list=>Array.from(list||[]).map(item=>(` &&
-             `{KEY:item.getKey(),TEXT:item.getText()}));control.setProperty("addedTokens",toPlain(oEvent.getParameter("addedTokens")),true);control.setProperty("removedTokens",toPlain(oEvent.getParameter("removedTo` &&
-             `kens")),true)}function withinFileSize(files,maxMegabytes,onTooBig){const list=Array.from(files||[]);const limit=Number(maxMegabytes)*1024*1024;if(!(limit>0))return list;return list.filter(file=>{if(!(` &&
-             `Number(file?.size)>limit))return true;Lib.logError(``file '${file?.name??""}' is over the limit of ${maxMegabytes} MB - not read``);try{onTooBig?.(file)}catch(e){Lib.logError("withinFileSize: the size` &&
-             ` handler failed",e)}return false})}function fireWhenIdle(owner,fire){let cancel=()=>{};const attempt=()=>{cancel=()=>{};if(Lib.isDestroyed(owner))return;if(Context.of(owner)?.state.isBusy){cancel=Lib.` &&
-             `afterRoundtrip(owner,()=>{const id=setTimeout(attempt,0);cancel=()=>clearTimeout(id)});return}fire()};attempt();return()=>cancel()}function renderInvisibleSpan(oRm,oControl){oRm.openStart("span",oCont` &&
-             `rol);oRm.style("display","none");oRm.openEnd();oRm.close("span")}function hookCallback(owner,callbackName,method){const bound=owner[method].bind(owner);let ctx=Context.of(owner);if(ctx){Lib.registerCa` &&
-             `llback(ctx,callbackName,bound);return()=>Lib.unregisterCallback(ctx,callbackName,bound)}let delegate={onBeforeRendering:()=>{ctx=Context.of(owner);if(!ctx)return;owner.removeEventDelegate(delegate);de` &&
-             `legate=null;Lib.registerCallback(ctx,callbackName,bound)}};if(typeof owner.addEventDelegate==="function"){owner.addEventDelegate(delegate)}return()=>{if(delegate){owner.removeEventDelegate?.(delegate)` &&
-             `;delegate=null}if(ctx)Lib.unregisterCallback(ctx,callbackName,bound)}}return{claimOnce,readFileAsDataURL,readFilesInTurn,applyTokenUpdate,withinFileSize,fireWhenIdle,renderInvisibleSpan,hookCallback}}` &&
-             `);` && |\n| &&
+             `if(Context.of(owner)?.state.isBusy){cancelWait=Lib.afterRoundtrip(owner,()=>{cancelWait=null;deliverId=setTimeout(()=>{deliverId=null;deliver(file,result)},0)});return}try{onFile(file,result)}finally{` &&
+             `step()}};const step=()=>{cancelWait=Lib.afterRoundtrip(owner,()=>{cancelWait=null;readNext()})};const readNext=()=>{const file=queue.shift();if(!file||Lib.isDestroyed(owner)){reading=false;return}read` &&
+             `ing=true;readFileAsDataURL(file,owner,result=>deliver(file,result),errorContext,readNext)};return{add(files){for(const file of files)queue.push(file);if(!reading)readNext()},cancel(){queue.length=0;re` &&
+             `ading=false;if(cancelWait){cancelWait();cancelWait=null}if(deliverId!==null){clearTimeout(deliverId);deliverId=null}}}}function applyTokenUpdate(control,oEvent){const toPlain=list=>Array.from(list||[]` &&
+             `).map(item=>({KEY:item.getKey(),TEXT:item.getText()}));control.setProperty("addedTokens",toPlain(oEvent.getParameter("addedTokens")),true);control.setProperty("removedTokens",toPlain(oEvent.getParamet` &&
+             `er("removedTokens")),true)}function withinFileSize(files,maxMegabytes,onTooBig){const list=Array.from(files||[]);const limit=Number(maxMegabytes)*1024*1024;if(!(limit>0))return list;return list.filter` &&
+             `(file=>{if(!(Number(file?.size)>limit))return true;Lib.logError(``file '${file?.name??""}' is over the limit of ${maxMegabytes} MB - not read``);try{onTooBig?.(file)}catch(e){Lib.logError("withinFileS` &&
+             `ize: the size handler failed",e)}return false})}function fireWhenIdle(owner,fire){let cancel=()=>{};const attempt=()=>{cancel=()=>{};if(Lib.isDestroyed(owner))return;if(Context.of(owner)?.state.isBusy` &&
+             `){cancel=Lib.afterRoundtrip(owner,()=>{const id=setTimeout(attempt,0);cancel=()=>clearTimeout(id)});return}fire()};attempt();return()=>cancel()}function renderInvisibleSpan(oRm,oControl){oRm.openStart` &&
+             `("span",oControl);oRm.style("display","none");oRm.openEnd();oRm.close("span")}function hookCallback(owner,callbackName,method){const bound=owner[method].bind(owner);let ctx=Context.of(owner);if(ctx){L` &&
+             `ib.registerCallback(ctx,callbackName,bound);return()=>Lib.unregisterCallback(ctx,callbackName,bound)}let delegate={onBeforeRendering:()=>{ctx=Context.of(owner);if(!ctx)return;owner.removeEventDelegate` &&
+             `(delegate);delegate=null;Lib.registerCallback(ctx,callbackName,bound)}};if(typeof owner.addEventDelegate==="function"){owner.addEventDelegate(delegate)}return()=>{if(delegate){owner.removeEventDelegat` &&
+             `e?.(delegate);delegate=null}if(ctx)Lib.unregisterCallback(ctx,callbackName,bound)}}return{claimOnce,readFileAsDataURL,readFilesInTurn,applyTokenUpdate,withinFileSize,fireWhenIdle,renderInvisibleSpan,h` &&
+             `ookCallback}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `});` && |\n| &&
@@ -10696,34 +11210,34 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
     result = `(function () {` && |\n| &&
              `  var entries = {` && |\n| &&
              `      "z2ui5/Component.js": function(){sap.ui.define(["sap/ui/core/UIComponent","z2ui5/model/models","z2ui5/core/Server","z2ui5/core/Session","sap/ui/VersionInfo","z2ui5/devtools/DevTools","z2ui5/core` &&
-             `/Lib","z2ui5/core/Env","z2ui5/core/Context","z2ui5/core/Router","z2ui5/core/ScrollFocus","z2ui5/core/ViewSlots","z2ui5/core/actions/Shortcuts","sap/ui/util/Mobile"],(UIComponent,Models,Server,Session,` &&
-             `VersionInfo,DevTools,Lib,Env,Context,Router,ScrollFocus,ViewSlots,Shortcuts,Mobile)=>{"use strict";function resourceRootPrefix(endpoint,nodePath){if(!endpoint||!nodePath)return null;let url;try{url=ne` &&
-             `w URL(endpoint,window.location.href)}catch{return null}const path=url.pathname.replace(/\/+$/,"");const node=nodePath.replace(/\/+$/,"");if(!node.startsWith("/")||!path.endsWith(node))return null;cons` &&
-             `t prefix=path.slice(0,path.length-node.length);return(url.origin===window.location.origin?"":url.origin)+prefix}function rebaseResourceRoot(root,prefix){if(!root||!prefix||!root.startsWith("/"))return` &&
-             ` root;return prefix+root}const Component=UIComponent.extend("z2ui5.Component",{metadata:{manifest:"json",interfaces:["sap.ui.core.IAsyncContentCreation"]},init(){this.ctx=Context.create(this);const st` &&
-             `ate=this.ctx.state;const{ccResourceRoot,cccResourceRoot,endpoint,ownsHash,ownsPage,nodePath,...componentData}=this.getComponentData()||{};delete componentData.embedded;state.ccResourceRoot=ccResourceR` &&
-             `oot||null;state.cccResourceRoot=cccResourceRoot||null;Env.dropClassGlobals();this.ctx.restart=()=>this._restartApp();state.ownsPage=ownsPage===true||ownsHash===true;if(!state.ownsPage){Mobile.init({vi` &&
-             `ewport:false,hideBrowser:false,preventScroll:false,preventPhoneNumberDetection:false,useFullScreenHeight:false})}state.endpoint=typeof endpoint==="string"&&endpoint.trim()?endpoint.trim():null;state.n` &&
-             `odePath=typeof nodePath==="string"&&nodePath.trim()?nodePath.trim():null;const prefix=resourceRootPrefix(state.endpoint,state.nodePath);state.endpointPrefix=prefix;state.ccResourceRoot=rebaseResourceR` &&
-             `oot(state.ccResourceRoot,prefix);state.cccResourceRoot=rebaseResourceRoot(state.cccResourceRoot,prefix);const paths={};if(state.ccResourceRoot)paths.z2ui5_cci=state.ccResourceRoot;if(state.cccResource` &&
-             `Root)paths.z2ui5_ccc=state.cccResourceRoot;if(Object.keys(paths).length)sap.ui.loader.config({paths});UIComponent.prototype.init.call(this);state.oConfig.ComponentData=Object.keys(componentData).lengt` &&
-             `h?componentData:undefined;state.oDeviceModel=Models.createDeviceModel();this.setModel(state.oDeviceModel,"device");if(Env.hasMessagingModule()){sap.ui.require(["sap/ui/core/Messaging"],()=>{},()=>{})}` &&
-             `this._initLaunchpad();this._initVersionInfo();DevTools.install(this.ctx);this._installUnloadListener();this._installScrollListener();this._installRouterListener()},_installUnloadListener(){this._bound` &&
-             `Unload=this._onUnload.bind(this);this._unloadEvent="pagehide";window.addEventListener(this._unloadEvent,this._boundUnload)},_installScrollListener(){const ctx=this.ctx;this._boundScroll=event=>ScrollF` &&
-             `ocus.onScrollCapture(ctx,event);document.addEventListener("scroll",this._boundScroll,{capture:true,passive:true});ScrollFocus.watchFocus(ctx)},_installRouterListener(){const ctx=this.ctx;Router.init(c` &&
-             `tx,()=>Server.restoreFromRoute(ctx))},_initLaunchpad(){const Container=sap.ui.require("sap/ushell/Container");if(!Container)return;const launchpad={Container};this._launchpad=launchpad;this.ctx.state.` &&
-             `oLaunchpad=launchpad;const setIfAlive=(key,value)=>{if(Lib.isAlive(this)&&this._launchpad===launchpad){launchpad[key]=value}};this.getService("ShellUIService").then(s=>{setIfAlive("ShellUIService",s);` &&
-             `if(this._launchpad===launchpad&&"pendingTitle"in launchpad){Lib.setShellTitle(this.ctx,launchpad.pendingTitle,"Component: pending shell title")}if(this._launchpad===launchpad){sap.ui.require("z2ui5/cc` &&
-             `/Dirty")?.sync?.(this.ctx)}}).catch(e=>Lib.logError("Component: ShellUIService init failed",e));Container.getServiceAsync("CrossApplicationNavigation").then(s=>setIfAlive("CrossAppNavigator",s)).catch` &&
-             `(e=>Lib.logError("Component: CrossApplicationNavigation init failed",e));sap.ui.require(["sap/ushell/services/AppConfiguration"],ac=>setIfAlive("AppConfiguration",ac),e=>Lib.logError("Component: AppCo` &&
-             `nfiguration init failed",e))},async _initVersionInfo(){try{const info=await VersionInfo.load();if(Lib.isAlive(this)){this.ctx.state.oConfig.S_UI5={VERSION:info.version,BUILDTIMESTAMP:info.buildTimesta` &&
-             `mp,GAV:info.gav,THEME:Env.getTheme()}}}catch(e){Lib.logError("Component: VersionInfo load failed",e)}},_onUnload(event){if(event?.persisted)return;this.destroy()},exit(){const ctx=this.ctx;window.remo` &&
-             `veEventListener(this._unloadEvent,this._boundUnload);document.removeEventListener("scroll",this._boundScroll,{capture:true});ScrollFocus.unwatchFocus(ctx);Router.exit(ctx);DevTools.exit(ctx);this._end` &&
-             `App();if(ctx.state.oDeviceModel){ctx.state.oDeviceModel.destroy()}this._launchpad=null;Context.destroy(ctx);if(UIComponent.prototype.exit)UIComponent.prototype.exit.call(this)},_endApp(){const ctx=thi` &&
-             `s.ctx;Shortcuts.reset(ctx);Server.endSession(ctx);Server.reset(ctx);Session.reset(ctx);ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");Lib.cancelPendingTimers(ctx);sap.ui.require("z2ui` &&
-             `5/cc/Dirty")?.reset?.(ctx);for(const oClient of ctx.state.odataClients){try{oClient.destroy()}catch(e){Lib.logError("Component: destroying an OData client failed",e)}}ScrollFocus.reset(ctx)},_restartA` &&
-             `pp(){const ctx=this.ctx;if(!ctx?.alive)return;this._endApp();ctx.state.mainLeaving?.();ViewSlots.destroy(ctx,"MAIN");Context.resetApp(ctx);this.getRootControl()?.getController?.()?.startApp()}});retur` &&
-             `n Env.ownClass(Component)});` && |\n| &&
+             `/Lib","z2ui5/core/Env","z2ui5/core/Context","z2ui5/core/Router","z2ui5/core/ScrollFocus","z2ui5/core/ViewSlots","z2ui5/core/actions/Shortcuts","sap/ui/util/Mobile","z2ui5/core/ErrorView"],(UIComponent` &&
+             `,Models,Server,Session,VersionInfo,DevTools,Lib,Env,Context,Router,ScrollFocus,ViewSlots,Shortcuts,Mobile,ErrorView)=>{"use strict";function resourceRootPrefix(endpoint,nodePath){if(!endpoint||!nodePa` &&
+             `th)return null;let url;try{url=new URL(endpoint,window.location.href)}catch{return null}const path=url.pathname.replace(/\/+$/,"");const node=nodePath.replace(/\/+$/,"");if(!node.startsWith("/")||!pat` &&
+             `h.endsWith(node))return null;const prefix=path.slice(0,path.length-node.length);return(url.origin===window.location.origin?"":url.origin)+prefix}function rebaseResourceRoot(root,prefix){if(!root||!pre` &&
+             `fix||!root.startsWith("/"))return root;return prefix+root}const Component=UIComponent.extend("z2ui5.Component",{metadata:{manifest:"json",interfaces:["sap.ui.core.IAsyncContentCreation"]},init(){this.` &&
+             `ctx=Context.create(this);const state=this.ctx.state;const{ccResourceRoot,cccResourceRoot,endpoint,ownsHash,ownsPage,nodePath,...componentData}=this.getComponentData()||{};delete componentData.embedded` &&
+             `;state.ccResourceRoot=ccResourceRoot||null;state.cccResourceRoot=cccResourceRoot||null;Env.dropClassGlobals();this.ctx.restart=()=>this._restartApp();state.ownsPage=ownsPage===true||ownsHash===true;if` &&
+             `(!state.ownsPage){Mobile.init({viewport:false,hideBrowser:false,preventScroll:false,preventPhoneNumberDetection:false,useFullScreenHeight:false})}state.endpoint=typeof endpoint==="string"&&endpoint.tr` &&
+             `im()?endpoint.trim():null;state.nodePath=typeof nodePath==="string"&&nodePath.trim()?nodePath.trim():null;const prefix=resourceRootPrefix(state.endpoint,state.nodePath);state.endpointPrefix=prefix;sta` &&
+             `te.ccResourceRoot=rebaseResourceRoot(state.ccResourceRoot,prefix);state.cccResourceRoot=rebaseResourceRoot(state.cccResourceRoot,prefix);const paths={};if(state.ccResourceRoot)paths.z2ui5_cci=state.cc` &&
+             `ResourceRoot;if(state.cccResourceRoot)paths.z2ui5_ccc=state.cccResourceRoot;if(Object.keys(paths).length)sap.ui.loader.config({paths});UIComponent.prototype.init.call(this);state.oConfig.ComponentData` &&
+             `=Object.keys(componentData).length?componentData:undefined;state.oDeviceModel=Models.createDeviceModel();this.setModel(state.oDeviceModel,"device");if(Env.hasMessagingModule()){sap.ui.require(["sap/ui` &&
+             `/core/Messaging"],()=>{},()=>{})}this._initLaunchpad();this._initVersionInfo();DevTools.install(this.ctx);this._installUnloadListener();this._installScrollListener();this._installRouterListener()},_in` &&
+             `stallUnloadListener(){this._boundUnload=this._onUnload.bind(this);this._unloadEvent="pagehide";window.addEventListener(this._unloadEvent,this._boundUnload)},_installScrollListener(){const ctx=this.ctx` &&
+             `;this._boundScroll=event=>ScrollFocus.onScrollCapture(ctx,event);document.addEventListener("scroll",this._boundScroll,{capture:true,passive:true});ScrollFocus.watchFocus(ctx)},_installRouterListener()` &&
+             `{const ctx=this.ctx;Router.init(ctx,()=>Server.restoreFromRoute(ctx))},_initLaunchpad(){const Container=sap.ui.require("sap/ushell/Container");if(!Container)return;const launchpad={Container};this._la` &&
+             `unchpad=launchpad;this.ctx.state.oLaunchpad=launchpad;const setIfAlive=(key,value)=>{if(Lib.isAlive(this)&&this._launchpad===launchpad){launchpad[key]=value}};this.getService("ShellUIService").then(s=` &&
+             `>{setIfAlive("ShellUIService",s);if(this._launchpad===launchpad&&"pendingTitle"in launchpad){Lib.setShellTitle(this.ctx,launchpad.pendingTitle,"Component: pending shell title")}if(this._launchpad===la` &&
+             `unchpad){sap.ui.require("z2ui5/cc/Dirty")?.sync?.(this.ctx)}}).catch(e=>Lib.logError("Component: ShellUIService init failed",e));Container.getServiceAsync("CrossApplicationNavigation").then(s=>setIfAl` &&
+             `ive("CrossAppNavigator",s)).catch(e=>Lib.logError("Component: CrossApplicationNavigation init failed",e));sap.ui.require(["sap/ushell/services/AppConfiguration"],ac=>setIfAlive("AppConfiguration",ac),` &&
+             `e=>Lib.logError("Component: AppConfiguration init failed",e))},async _initVersionInfo(){try{const info=await VersionInfo.load();if(Lib.isAlive(this)){this.ctx.state.oConfig.S_UI5={VERSION:info.version` &&
+             `,BUILDTIMESTAMP:info.buildTimestamp,GAV:info.gav,THEME:Env.getTheme()}}}catch(e){Lib.logError("Component: VersionInfo load failed",e)}},_onUnload(event){if(event?.persisted)return;this.destroy()},exit` &&
+             `(){const ctx=this.ctx;window.removeEventListener(this._unloadEvent,this._boundUnload);document.removeEventListener("scroll",this._boundScroll,{capture:true});ScrollFocus.unwatchFocus(ctx);Router.exit(` &&
+             `ctx);DevTools.exit(ctx);ErrorView.closeErrorDialog(ctx);this._endApp();if(ctx.state.oDeviceModel){ctx.state.oDeviceModel.destroy()}this._launchpad=null;Context.destroy(ctx);if(UIComponent.prototype.ex` &&
+             `it)UIComponent.prototype.exit.call(this)},_endApp(){const ctx=this.ctx;Shortcuts.reset(ctx);Server.endSession(ctx);Server.reset(ctx);if(ctx.state.isBusy){Lib.hideBusy(ctx);ctx.state.isBusy=false}Sessi` &&
+             `on.reset(ctx);ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");Lib.cancelPendingTimers(ctx);sap.ui.require("z2ui5/cc/Dirty")?.reset?.(ctx);for(const oClient of ctx.state.odataClients){t` &&
+             `ry{oClient.destroy()}catch(e){Lib.logError("Component: destroying an OData client failed",e)}}ScrollFocus.reset(ctx)},_restartApp(){const ctx=this.ctx;if(!ctx?.alive)return;this._endApp();ctx.state.ma` &&
+             `inLeaving?.();ViewSlots.destroy(ctx,"MAIN");Context.resetApp(ctx);this.getRootControl()?.getController?.()?.startApp()}});return Env.ownClass(Component)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/controller/App.controller.js": function(){sap.ui.define(["sap/ui/core/mvc/Controller","sap/m/App","sap/m/NavContainer","z2ui5/controller/View1.controller","z2ui5/core/Server","z2ui5/core/` &&
@@ -10769,32 +11283,36 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `(sSlot).toUpperCase(),sId):ViewSlots.resolveById(this.ctx,sId)},slotValue(sSlot,sId,sMethod){try{const control=this._slotControl(sSlot,sId);if(!control){Lib.logError(``slotValue: no control '${sId}' i` &&
              `n slot '${sSlot||"(any)"}'``);return""}if(!GETTER_NAME.test(sMethod)){Lib.logError(``slotValue: '${sMethod}' is no getter (get..., is..., has...) - not called on control '${sId}'``);return""}if(typeof` &&
              ` control[sMethod]!=="function"){Lib.logError(``slotValue: '${sMethod}' is not a method of control '${sId}'``);return""}const value=control[sMethod]();return value===undefined||value===null?"":value}ca` &&
-             `tch(e){Lib.logError(``slotValue: '${sMethod}' on '${sId}' failed``,e);return""}},eB(...args){if(!Array.isArray(args[0])){let got;try{got=JSON.stringify(args[0])}catch{got=``an object that is no JSON (` &&
-             `${Object.prototype.toString.call(args[0])})``}Lib.logError(``eB: the first argument must be the event array, got ${got}``);return}if(this.ctx.state.terminated)return;const{useMainModel,queueLast,noBus` &&
-             `y,timer,app}=Lib.eventOptions(args[0]);if(this.ctx.state.isBusy){if(queueLast){this.ctx.state.oQueuedEvent={controller:this,view:ViewSlots.getView(this.ctx,ViewSlots.keyOfController(this)),args:Lib.no` &&
-             `rmalizeEventArgs(args)}}else if(this._firedWhileBuilding()){this.ctx.state.aRenderEvents.push({controller:this,token:this.ctx.state.oResponse.TOKEN,args:Lib.normalizeEventArgs(args)});return}else if(t` &&
-             `his.ctx.state.tickInFlight&&!timer){if(!this.ctx.state.oTickQueuedEvent){this.ctx.state.oTickQueuedEvent={controller:this,args:Lib.normalizeEventArgs(args)}}}if(!noBusy)showBusy(this.ctx,0);return}con` &&
-             `st foreign=ViewSlots.foreignApp(this.ctx,ViewSlots.keyOfController(this),app);if(foreign){Lib.logError(``eB: the event '${args[0][0]}' belongs to ${foreign}, which is not the app answering (${this.ctx` &&
-             `.state.oResponse.APP}) - not sent. It is the screen of an app that called the one answering now; its events work again once that app has returned``);return}this.ctx.state.renderEventChain=0;Lib.cancel` &&
-             `PendingTimers(this.ctx);this.ctx.state.isBusy=true;if(!noBusy)showBusy(this.ctx);this.ctx.state.tickInFlight=timer;const oBody={};this.ctx.state.oBody=oBody;const oModel=this._pickModelForRoundtrip(us` &&
-             `eMainModel);Lib.runCallbacks(this.ctx.state.onBeforeRoundtrip);const changedPaths=oModel?._z2ui5ChangedPaths;if(oModel&&changedPaths?.size>0){const data=oModel.getData();if(data){oBody.MODEL=Lib.build` &&
-             `DeltaFromPaths(changedPaths,data)}oModel._z2ui5SentValues=new Map(Array.from(changedPaths,path=>[path,oModel.getProperty(path)]))}this.ctx.state.oSentModel=oModel;oBody.ID=this.ctx.state.oResponse?.ID` &&
-             `;if(timer)oBody.TIMER=true;oBody.ARGUMENTS=Lib.normalizeEventArgs(args);Server.roundtrip(this.ctx,oBody);Lib.runCallbacks(this.ctx.state.onAfterRoundtrip)},_firedWhileBuilding(){const oResponse=this.c` &&
-             `tx.state.oResponse;if(!oResponse?._processing)return false;const key=ViewSlots.keyOfController(this);if(!ViewSlots.getView(this.ctx,key))return true;return ViewSlots.getViewToken(this.ctx,key)===oResp` &&
-             `onse.TOKEN},_pickModelForRoundtrip(useMainModel){const slotKey=useMainModel?"MAIN":ViewSlots.keyOfController(this);if(!slotKey)return undefined;const oView=ViewSlots.getView(this.ctx,slotKey);if(!oVie` &&
-             `w)return undefined;if(Lib.isRootModelSlot(slotKey)){return Slots.resolveTrackedModel(oView)}return oView.getModel()}});return Env.ownClass(View1Controller)});` && |\n| &&
+             `tch(e){Lib.logError(``slotValue: '${sMethod}' on '${sId}' failed``,e);return""}},_debounceInput(args,delay){const state=this.ctx.state;const key=ViewSlots.keyOfController(this);const view=ViewSlots.ge` &&
+             `tView(this.ctx,key);const id=key+":"+args[0][0];const events=state.debouncedEvents??=new Map;clearTimeout(events.get(id));const saved=Lib.normalizeEventArgs(args);saved[0]=[args[0][0],{...args[0][1],d` &&
+             `ebounceMs:0,queueLast:true}];const handle=setTimeout(()=>{if(events.get(id)!==handle)return;events.delete(id);if(Lib.isControllerAlive(this)&&ViewSlots.getView(this.ctx,key)===view)this.eB(...saved)},` &&
+             `delay);events.set(id,handle)},eB(...args){if(!Array.isArray(args[0])){let got;try{got=JSON.stringify(args[0])}catch{got=``an object that is no JSON (${Object.prototype.toString.call(args[0])})``}Lib.l` &&
+             `ogError(``eB: the first argument must be the event array, got ${got}``);return}if(this.ctx.state.terminated)return;const delay=args[0][1]?.debounceMs;if(Number.isInteger(delay)&&delay>0){this._debounc` &&
+             `eInput(args,delay);return}const{useMainModel,queueLast,noBusy,timer,app}=Lib.eventOptions(args[0]);if(this.ctx.state.isBusy){if(queueLast){this.ctx.state.oQueuedEvent={controller:this,view:ViewSlots.g` &&
+             `etView(this.ctx,ViewSlots.keyOfController(this)),args:Lib.normalizeEventArgs(args)}}else if(this._firedWhileBuilding()){this.ctx.state.aRenderEvents.push({controller:this,token:this.ctx.state.oRespons` &&
+             `e.TOKEN,args:Lib.normalizeEventArgs(args)});return}else if(this.ctx.state.tickInFlight&&!timer){if(!this.ctx.state.oTickQueuedEvent){this.ctx.state.oTickQueuedEvent={controller:this,args:Lib.normalize` &&
+             `EventArgs(args)}}}if(!noBusy)showBusy(this.ctx,0);return}const foreign=ViewSlots.foreignApp(this.ctx,ViewSlots.keyOfController(this),app);if(foreign){Lib.logError(``eB: the event '${args[0][0]}' belon` &&
+             `gs to ${foreign}, which is not the app answering (${this.ctx.state.oResponse.APP}) - not sent. It is the screen of an app that called the one answering now; its events work again once that app has ret` &&
+             `urned``);return}this.ctx.state.renderEventChain=0;Lib.cancelPendingTimers(this.ctx);this.ctx.state.isBusy=true;if(!noBusy)showBusy(this.ctx);this.ctx.state.tickInFlight=timer;const oBody={};this.ctx.s` &&
+             `tate.oBody=oBody;const oModel=this._pickModelForRoundtrip(useMainModel);Lib.runCallbacks(this.ctx.state.onBeforeRoundtrip);const changedPaths=oModel?._z2ui5ChangedPaths;if(oModel&&changedPaths?.size>0` &&
+             `){const data=oModel.getData();if(data){oBody.MODEL=Lib.buildDeltaFromPaths(changedPaths,data)}const sent=new Map;for(const path of changedPaths)sent.set(path,oModel.getProperty(path));oModel._z2ui5Sen` &&
+             `tValues=sent}this.ctx.state.oSentModel=oModel;oBody.ID=this.ctx.state.oResponse?.ID;if(timer)oBody.TIMER=true;oBody.ARGUMENTS=Lib.normalizeEventArgs(args);Server.roundtrip(this.ctx,oBody);Lib.runCallb` &&
+             `acks(this.ctx.state.onAfterRoundtrip)},_firedWhileBuilding(){const oResponse=this.ctx.state.oResponse;if(!oResponse?._processing)return false;const key=ViewSlots.keyOfController(this);if(!ViewSlots.ge` &&
+             `tView(this.ctx,key)){const leaving=this.ctx.state.slotLeaving?.[key];return!(leaving&&Lib.isAlive(leaving)&&leaving.getDomRef?.())}return ViewSlots.getViewToken(this.ctx,key)===oResponse.TOKEN},_pickM` &&
+             `odelForRoundtrip(useMainModel){const slotKey=useMainModel?"MAIN":ViewSlots.keyOfController(this);if(!slotKey)return undefined;const oView=ViewSlots.getView(this.ctx,slotKey);if(!oView)return undefined` &&
+             `;if(Lib.isRootModelSlot(slotKey)){return Slots.resolveTrackedModel(oView)}return oView.getModel()}});return Env.ownClass(View1Controller)});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/AppState.js": function(){sap.ui.define([],()=>{"use strict";function createState(){return{endpoint:null,url:null,oConfig:{},ccResourceRoot:null,cccResourceRoot:null,endpointPrefix:nu` &&
              `ll,nodePath:null,ownsPage:false,oApp:null,oOwnerComponent:null,oDeviceModel:null,oView:null,oViewNest:null,oViewNest2:null,oViewPopup:null,oViewPopover:null,oController:null,oControllerNest:null,oCont` &&
-             `rollerNest2:null,oControllerPopup:null,oControllerPopover:null,slotXml:{},slotApp:{},slotToken:{},oLaunchpad:null,mainArrival:"",mainInstance:"",mainTransition:null,mainLeaving:null,oBody:null,oRespon` &&
-             `se:null,renderedApp:null,responseData:null,contextId:null,isBusy:false,terminated:false,oQueuedEvent:null,tickInFlight:false,oTickQueuedEvent:null,aRenderEvents:[],renderEventChain:0,oSentModel:null,l` &&
-             `astRequestBytes:null,lastRoundtripMs:null,lastMainDisplayOptions:null,navRouting:false,navMode:null,currentApp:null,currentDraftId:null,navFromHash:false,navDirection:"",hashEvent:null,appHash:"",pend` &&
-             `ingAppHash:null,hashPushCount:0,timers:Object.create(null),timerRepeat:null,shortcuts:Object.create(null),lastScrolled:{},odataClients:new Set,viewSizeLimits:Object.create(null),treeStates:Object.crea` &&
-             `te(null),tableStates:Object.create(null),websocketStates:Object.create(null),lastError:null,errorDetailsHidden:false,onBeforeRoundtrip:[],onAfterRoundtrip:[],onAfterRendering:[],onRoundtripEnd:[],onBe` &&
-             `foreEventFrontend:[],onErrorDetails:[]}}const COMPONENT_FIELDS=new Set(["endpoint","url","oConfig","ccResourceRoot","cccResourceRoot","endpointPrefix","nodePath","ownsPage","oApp","oOwnerComponent","o` &&
-             `DeviceModel","oLaunchpad","onBeforeRoundtrip","onAfterRoundtrip","onAfterRendering","onBeforeEventFrontend","onErrorDetails","errorDetailsHidden"]);function resetApp(state){const fresh=createState();f` &&
-             `or(const key of Object.keys(fresh)){if(!COMPONENT_FIELDS.has(key))state[key]=fresh[key]}}return{createState,resetApp,COMPONENT_FIELDS}});` && |\n| &&
+             `rollerNest2:null,oControllerPopup:null,oControllerPopover:null,slotXml:{},slotApp:{},slotToken:{},slotLeaving:{},oLaunchpad:null,mainArrival:"",mainInstance:"",mainTransition:null,mainLeaving:null,oBo` &&
+             `dy:null,oResponse:null,renderedApp:null,responseData:null,contextId:null,isBusy:false,terminated:false,debouncedEvents:new Map,oQueuedEvent:null,tickInFlight:false,oTickQueuedEvent:null,aRenderEvents:` &&
+             `[],renderEventChain:0,oSentModel:null,lastRequestBytes:null,lastRoundtripMs:null,lastMainDisplayOptions:null,navRouting:false,navMode:null,currentApp:null,currentDraftId:null,navFromHash:false,navDire` &&
+             `ction:"",hashEvent:null,appHash:"",pendingAppHash:null,hashPushCount:0,timers:Object.create(null),timerRepeat:null,shortcuts:Object.create(null),lastScrolled:{},odataClients:new Set,viewSizeLimits:Obj` &&
+             `ect.create(null),treeStates:Object.create(null),tableStates:Object.create(null),websocketStates:Object.create(null),lastError:null,errorDetailsHidden:false,onBeforeRoundtrip:[],onAfterRoundtrip:[],onA` &&
+             `fterRendering:[],onRoundtripEnd:[],onBeforeEventFrontend:[],onErrorDetails:[]}}const COMPONENT_FIELDS=new Set(["endpoint","url","oConfig","ccResourceRoot","cccResourceRoot","endpointPrefix","nodePath"` &&
+             `,"ownsPage","oApp","oOwnerComponent","oDeviceModel","oLaunchpad","onBeforeRoundtrip","onAfterRoundtrip","onAfterRendering","onBeforeEventFrontend","onErrorDetails","errorDetailsHidden"]);function rese` &&
+             `tApp(state){const fresh=createState();for(const key of Object.keys(fresh)){if(!COMPONENT_FIELDS.has(key))state[key]=fresh[key]}}return{createState,resetApp,COMPONENT_FIELDS}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/Context.js": function(){sap.ui.define(["z2ui5/core/AppState"],AppState=>{"use strict";const byComponent=new WeakMap;const byView=new WeakMap;function create(component){const ctx={com` &&
@@ -10810,30 +11328,31 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/CustomControls.js": function(){sap.ui.define([],()=>{"use strict";const BUNDLE_PARAM="z2ui5-bundle";const BUNDLE_CC="cc";const VERSION_PARAM="z2ui5-version";const BUNDLE_CCI="cci";co` &&
-             `nst NAME_PARAM="z2ui5-name";const EMBED_MODULE="z2ui5/embed";const BUNDLE_MODULE="z2ui5/cc/bundle";const NAMES_CONTROLS=/z2ui5(?:[./]cc|_cc[ci])\b/;const CCI_XMLNS=/\bxmlns(?::([\w.-]+))?\s*=\s*["']z2` &&
-             `ui5_cci\.cc["']/g;const CCI_ELEMENT=/<(?:([\w.-]+):)?([A-Z]\w*)[\s/>]/g;const CCI_MODULE=/z2ui5_cci\/cc\/(\w+)/g;const CCI_CLASS=/z2ui5_cci\.cc\.([A-Z]\w*)/g;let loaded=false;let loading=null;const co` &&
-             `mmunityLoads=new Map;let communityOff=false;function namesControls(xml){return NAMES_CONTROLS.test(String(xml??""))}function communityControls(xml){const text=String(xml??"");const names=new Set;const` &&
-             ` prefixes=new Set;for(const[,prefix]of text.matchAll(CCI_XMLNS)){prefixes.add(prefix??"")}if(prefixes.size){for(const[,prefix,name]of text.matchAll(CCI_ELEMENT)){if(prefixes.has(prefix??""))names.add(` &&
-             `name)}}for(const[,name]of text.matchAll(CCI_MODULE))names.add(name);for(const[,name]of text.matchAll(CCI_CLASS))names.add(name);return[...names].sort()}function frontendBundle(){try{const embed=sap.ui` &&
-             `.require(EMBED_MODULE);const version=embed?.ccBundle;if(typeof version!=="string"||!version)return null;const url=embed.bundleUrl;return{version,url:typeof url==="string"&&url?url:null}}catch{return n` &&
-             `ull}}function bundleUrl(ctx,frontend){const base=frontend.url||ctx?.state?.url;if(!base)return null;try{const url=new URL(base,window.location.href);url.hash="";url.searchParams.set(BUNDLE_PARAM,BUNDL` &&
-             `E_CC);url.searchParams.set(VERSION_PARAM,frontend.version);return url.href}catch{return null}}function communityUrl(ctx,frontend,names){const base=frontend.url||ctx?.state?.url;if(!base)return null;tr` &&
-             `y{const url=new URL(base,window.location.href);url.hash="";url.searchParams.set(BUNDLE_PARAM,BUNDLE_CCI);url.searchParams.set(NAME_PARAM,names.join(","));url.searchParams.delete(VERSION_PARAM);return ` &&
-             `url.href}catch{return null}}function bundleArrived(){try{return Boolean(sap.ui.require(BUNDLE_MODULE))}catch{return false}}const LOAD_TIMEOUT=6e4;function loadScript(url,arrived){return new Promise((r` &&
-             `esolve,reject)=>{const script=document.createElement("script");let timer=null;const settle=(ok,reason)=>{if(timer===null)return;clearTimeout(timer);timer=null;if(ok){resolve();return}script.remove();r` &&
-             `eject(new Error(``the custom controls this view uses could not be loaded${reason}: ${url}``))};timer=setTimeout(()=>settle(false,`` (no answer within ${LOAD_TIMEOUT/1e3} seconds)``),LOAD_TIMEOUT);scri` &&
-             `pt.src=url;script.async=true;script.onerror=()=>settle(false,"");script.onload=()=>setTimeout(()=>settle(arrived(),""),0);document.head.appendChild(script)})}function ensureOwn(ctx,xml){if(loaded||!na` &&
-             `mesControls(xml))return Promise.resolve();const frontend=frontendBundle();if(!frontend)return Promise.resolve();if(bundleArrived()){loaded=true;return Promise.resolve()}if(!loading){const url=bundleUr` &&
-             `l(ctx,frontend);const load=url?loadScript(url,bundleArrived):Promise.reject(new Error("the custom controls this view uses could not be loaded: no endpoint to load them from"));loading=load.then(()=>{l` &&
-             `oaded=true;loading=null},e=>{loading=null;throw e})}return loading}function ensureCommunity(ctx,xml){if(communityOff)return Promise.resolve();const names=communityControls(xml);if(!names.length)return` &&
-             ` Promise.resolve();const frontend=frontendBundle();if(!frontend)return Promise.resolve();const missing=names.filter(name=>!communityLoads.has(name));if(missing.length){const url=communityUrl(ctx,front` &&
-             `end,missing);const load=url?loadScript(url,()=>true).catch(()=>{communityOff=true;for(const name of missing)communityLoads.delete(name)}):Promise.resolve();for(const name of missing)communityLoads.set` &&
-             `(name,load)}return Promise.all(names.map(name=>communityLoads.get(name))).then(()=>undefined)}function ensure(ctx,xml){return Promise.all([ensureOwn(ctx,xml),ensureCommunity(ctx,xml)]).then(()=>undefi` &&
-             `ned)}return{ensure,namesControls,communityControls}});` && |\n| &&
+             `nst NAME_PARAM="z2ui5-name";const EMBED_MODULE="z2ui5/embed";const BUNDLE_MODULE="z2ui5/cc/bundle";const NAMES_CONTROLS=/z2ui5(?:[./]cc|_cc[ci])\b/;const OWN_NAMESPACE=EMBED_MODULE.split("/")[0];const` &&
+             ` NAMES_OWN_CONTROLS=new RegExp(``\\b${OWN_NAMESPACE}[./]cc\\b``);const CCI_XMLNS=/\bxmlns(?::([\w.-]+))?\s*=\s*["']z2ui5_cci\.cc["']/g;const CCI_ELEMENT=/<(?:([\w.-]+):)?([A-Z]\w*)[\s/>]/g;const CCI_M` &&
+             `ODULE=/z2ui5_cci\/cc\/(\w+)/g;const CCI_CLASS=/z2ui5_cci\.cc\.([A-Z]\w*)/g;const CCI_ANY=/z2ui5_cci/;let loaded=false;let loading=null;const communityLoads=new Map;let communityOff=false;function name` &&
+             `sControls(xml){const text=String(xml??"");return NAMES_CONTROLS.test(text)||NAMES_OWN_CONTROLS.test(text)}function communityControls(xml){const text=String(xml??"");if(!CCI_ANY.test(text))return[];con` &&
+             `st names=new Set;const prefixes=new Set;for(const[,prefix]of text.matchAll(CCI_XMLNS)){prefixes.add(prefix??"")}if(prefixes.size){for(const[,prefix,name]of text.matchAll(CCI_ELEMENT)){if(prefixes.has(` &&
+             `prefix??""))names.add(name)}}for(const[,name]of text.matchAll(CCI_MODULE))names.add(name);for(const[,name]of text.matchAll(CCI_CLASS))names.add(name);return[...names].sort()}function frontendBundle(){` &&
+             `try{const embed=sap.ui.require(EMBED_MODULE);const version=embed?.ccBundle;if(typeof version!=="string"||!version)return null;const url=embed.bundleUrl;return{version,url:typeof url==="string"&&url?ur` &&
+             `l:null}}catch{return null}}function bundleUrl(ctx,frontend){const base=frontend.url||ctx?.state?.url;if(!base)return null;try{const url=new URL(base,window.location.href);url.hash="";url.searchParams.` &&
+             `set(BUNDLE_PARAM,BUNDLE_CC);url.searchParams.set(VERSION_PARAM,frontend.version);return url.href}catch{return null}}function communityUrl(ctx,frontend,names){const base=frontend.url||ctx?.state?.url;i` &&
+             `f(!base)return null;try{const url=new URL(base,window.location.href);url.hash="";url.searchParams.set(BUNDLE_PARAM,BUNDLE_CCI);url.searchParams.set(NAME_PARAM,names.join(","));url.searchParams.delete(` &&
+             `VERSION_PARAM);return url.href}catch{return null}}function bundleArrived(){try{return Boolean(sap.ui.require(BUNDLE_MODULE))}catch{return false}}const LOAD_TIMEOUT=6e4;function loadScript(url,arrived)` &&
+             `{return new Promise((resolve,reject)=>{const script=document.createElement("script");let timer=null;const settle=(ok,reason)=>{if(timer===null)return;clearTimeout(timer);timer=null;if(ok){resolve();re` &&
+             `turn}script.remove();reject(new Error(``the custom controls this view uses could not be loaded${reason}: ${url}``))};timer=setTimeout(()=>settle(false,`` (no answer within ${LOAD_TIMEOUT/1e3} seconds)` &&
+             ```),LOAD_TIMEOUT);script.src=url;script.async=true;script.onerror=()=>settle(false,"");script.onload=()=>setTimeout(()=>settle(arrived(),""),0);document.head.appendChild(script)})}function ensureOwn(c` &&
+             `tx,xml){if(loaded||!namesControls(xml))return Promise.resolve();const frontend=frontendBundle();if(!frontend)return Promise.resolve();if(bundleArrived()){loaded=true;return Promise.resolve()}if(!loadi` &&
+             `ng){const url=bundleUrl(ctx,frontend);const load=url?loadScript(url,bundleArrived):Promise.reject(new Error("the custom controls this view uses could not be loaded: no endpoint to load them from"));lo` &&
+             `ading=load.then(()=>{loaded=true;loading=null},e=>{loading=null;throw e})}return loading}function ensureCommunity(ctx,xml){if(communityOff)return Promise.resolve();const names=communityControls(xml);i` &&
+             `f(!names.length)return Promise.resolve();const frontend=frontendBundle();if(!frontend)return Promise.resolve();const missing=names.filter(name=>!communityLoads.has(name));if(missing.length){const url=` &&
+             `communityUrl(ctx,frontend,missing);const load=url?loadScript(url,()=>true).catch(()=>{communityOff=true;for(const name of missing)communityLoads.delete(name)}):Promise.resolve();for(const name of miss` &&
+             `ing)communityLoads.set(name,load)}return Promise.all(names.map(name=>communityLoads.get(name))).then(()=>undefined)}function ensure(ctx,xml){return Promise.all([ensureOwn(ctx,xml),ensureCommunity(ctx,` &&
+             `xml)]).then(()=>undefined)}return{ensure,namesControls,communityControls}});` && |\n|.
+    result = result &&
              `` && |\n| &&
              `},` && |\n| &&
-             `      "z2ui5/core/Embed.js": function(){sap.ui.define(["sap/ui/core/Component","sap/ui/core/ComponentContainer"],(Component,ComponentContainer)=>{"use strict";const AREA="z2ui5EmbedArea";const STYLE=`.
-    result = result &&
+             `      "z2ui5/core/Embed.js": function(){sap.ui.define(["sap/ui/core/Component","sap/ui/core/ComponentContainer"],(Component,ComponentContainer)=>{"use strict";const AREA="z2ui5EmbedArea";const STYLE=` &&
              ```.${AREA} .sapMShell.sapMShellAppWidthLimited .sapMShellCentralBox ``+"{ left: 0; margin-left: 0; width: 100%; }";const STYLE_ID="z2ui5-embed-style";function installStyle(){if(document.getElementById` &&
              `(STYLE_ID))return;const marker=document.createElement("meta");marker.id=STYLE_ID;document.head.appendChild(marker);try{const sheet=new CSSStyleSheet;sheet.replaceSync(STYLE);document.adoptedStyleSheet` &&
              `s=[...document.adoptedStyleSheets,sheet]}catch(e){const style=document.createElement("style");style.textContent=STYLE;document.head.appendChild(style)}}function startupParameters(params,app){const res` &&
@@ -10864,26 +11383,27 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `amespaces.get(prefix??"");if(!namespace||name==="FragmentDefinition")continue;result.add(``${namespace.replace(/\./g,"/")}/${name}``)}return[...result]}function preloadFragmentModules(xml){if(!fragmen` &&
              `tLoadsSync())return Promise.resolve();const modules=fragmentControlModules(xml);if(!modules.length)return Promise.resolve();return new Promise(resolve=>{sap.ui.require(modules,()=>resolve(),e=>{Lib.lo` &&
              `gError("Env: preloading the fragment's controls failed",e);resolve()})})}const LIBRARY_NAME=/^[A-Za-z_]\w*(?:\.\w+)+$/;const namespaceLoads=new Map;const libraryLoads=new Map;let distributionLibraries` &&
-             `=null;function viewNamespaces(xml){const result=new Set;for(const[,,namespace]of String(xml??"").matchAll(XMLNS)){if(LIBRARY_NAME.test(namespace)&&!namespace.startsWith("z2ui5")){result.add(namespace)` &&
-             `}}return[...result]}function loadDistributionLibraries(){if(!distributionLibraries){distributionLibraries=Promise.resolve().then(()=>VersionInfo?.load?.()).then(info=>Array.isArray(info?.libraries)?in` &&
-             `fo.libraries.map(lib=>lib?.name).filter(Boolean):null).catch(()=>null)}return distributionLibraries}function loadedLibraryNames(){try{const Library=sap.ui.require("sap/ui/core/Lib");if(Library?.all)re` &&
-             `turn new Set(Object.keys(Library.all()));if(sap.ui.getCore){const loaded=sap.ui.getCore().getLoadedLibraries?.();if(loaded)return new Set(Object.keys(loaded))}}catch(e){Lib.logError("Env: reading the ` &&
-             `loaded libraries failed",e)}return new Set}function isUnder(name,library){return name===library||name.startsWith(``${library}.``)}function libraryOf(namespace,libraries){if(!libraries)return namespace` &&
-             `;let best=null;for(const library of libraries){if(isUnder(namespace,library)&&(!best||library.length>best.length)){best=library}}return best}function loadLibrary(name){let load=libraryLoads.get(name);` &&
-             `if(load)return load;load=new Promise(resolve=>{try{const Library=sap.ui.require("sap/ui/core/Lib");if(Library?.load){Library.load({name}).then(()=>resolve(true),()=>resolve(false));return}const core=s` &&
-             `ap.ui.getCore?.();if(core?.loadLibraries){core.loadLibraries([name],{async:true}).then(()=>resolve(true),()=>resolve(false));return}}catch(e){Lib.logError(``Env: loading the library ${name} failed``,e` &&
-             `)}resolve(false)});libraryLoads.set(name,load);return load}async function loadViewLibraries(xml){const loads=viewNamespaces(xml).map(namespace=>{let load=namespaceLoads.get(namespace);if(!load){load=l` &&
-             `oadNamespaceLibrary(namespace);namespaceLoads.set(namespace,load)}return load});await Promise.all(loads)}async function loadNamespaceLibrary(namespace){const library=libraryOf(namespace,await loadDist` &&
-             `ributionLibraries());if(!library)return;if([...loadedLibraryNames()].some(lib=>isUnder(library,lib))){return}await loadLibrary(library)}const ownClasses=[];let hostPage=false;const hostNamespaces=new ` &&
-             `WeakSet;function collectHostNamespaces(object,depth){if(!object||typeof object!=="object"||depth>3)return;hostNamespaces.add(object);for(const key of Object.keys(object)){collectHostNamespaces(object[` &&
-             `key],depth+1)}}collectHostNamespaces(window.z2ui5,0);function removeGlobal(name,value){if(!name||value===undefined)return;const keys=String(name).split(".");const leaf=keys.pop();const chain=[window];` &&
-             `for(const key of keys){const next=chain[chain.length-1][key];if(!next||typeof next!=="object")return;chain.push(next)}const holder=chain[chain.length-1];if(holder[leaf]!==value)return;delete holder[le` &&
-             `af];for(let i=keys.length-1;i>=0;i--){const namespace=chain[i+1];if(hostNamespaces.has(namespace)||Object.keys(namespace).length){return}delete chain[i][keys[i]]}}function removeClassGlobals(Class){tr` &&
-             `y{const metadata=Class.getMetadata();removeGlobal(metadata.getName(),Class);if(typeof metadata.getRendererName==="function"){removeGlobal(metadata.getRendererName(),metadata.getRenderer())}}catch(e){L` &&
-             `ib.logError("Env: removing a class's global export failed",e)}}function ownClass(Class){ownClasses.push(Class);if(hostPage)removeClassGlobals(Class);return Class}function dropClassGlobals(){hostPage=t` &&
-             `rue;for(const Class of ownClasses)removeClassGlobals(Class)}function controlFilters(binding){if(!binding)return undefined;if(typeof binding.getFilters==="function"){return binding.getFilters("Control"` &&
-             `)}return binding.aFilters}return{getElementById,getMessaging,controlFilters,getThemingModule,getTheme,getLocale,hasMessagingModule,fragmentLoadsSync,fragmentControlModules,preloadFragmentModules,viewN` &&
-             `amespaces,loadViewLibraries,ownClass,dropClassGlobals}});` && |\n| &&
+             `=null;const ORIGINAL_NAMES=/^z2ui5/;function isOwnNamespace(namespace){return ORIGINAL_NAMES.test(namespace)||namespace===Lib.NAMESPACE||namespace.startsWith(``${Lib.NAMESPACE}.``)}function viewNamesp` &&
+             `aces(xml){const result=new Set;for(const[,,namespace]of String(xml??"").matchAll(XMLNS)){if(LIBRARY_NAME.test(namespace)&&!isOwnNamespace(namespace)){result.add(namespace)}}return[...result]}function ` &&
+             `loadDistributionLibraries(){if(!distributionLibraries){distributionLibraries=Promise.resolve().then(()=>VersionInfo?.load?.()).then(info=>Array.isArray(info?.libraries)?info.libraries.map(lib=>lib?.na` &&
+             `me).filter(Boolean):null).catch(()=>null)}return distributionLibraries}function loadedLibraryNames(){try{const Library=sap.ui.require("sap/ui/core/Lib");if(Library?.all)return new Set(Object.keys(Libr` &&
+             `ary.all()));if(sap.ui.getCore){const loaded=sap.ui.getCore().getLoadedLibraries?.();if(loaded)return new Set(Object.keys(loaded))}}catch(e){Lib.logError("Env: reading the loaded libraries failed",e)}r` &&
+             `eturn new Set}function isUnder(name,library){return name===library||name.startsWith(``${library}.``)}function libraryOf(namespace,libraries){if(!libraries)return namespace;let best=null;for(const libr` &&
+             `ary of libraries){if(isUnder(namespace,library)&&(!best||library.length>best.length)){best=library}}return best}function loadLibrary(name){let load=libraryLoads.get(name);if(load)return load;load=new ` &&
+             `Promise(resolve=>{try{const Library=sap.ui.require("sap/ui/core/Lib");if(Library?.load){Library.load({name}).then(()=>resolve(true),()=>resolve(false));return}const core=sap.ui.getCore?.();if(core?.lo` &&
+             `adLibraries){core.loadLibraries([name],{async:true}).then(()=>resolve(true),()=>resolve(false));return}}catch(e){Lib.logError(``Env: loading the library ${name} failed``,e)}resolve(false)});libraryLoa` &&
+             `ds.set(name,load);return load}async function loadViewLibraries(xml){const loads=viewNamespaces(xml).map(namespace=>{let load=namespaceLoads.get(namespace);if(!load){load=loadNamespaceLibrary(namespace` &&
+             `);namespaceLoads.set(namespace,load)}return load});await Promise.all(loads)}async function loadNamespaceLibrary(namespace){const library=libraryOf(namespace,await loadDistributionLibraries());if(!libr` &&
+             `ary)return;if([...loadedLibraryNames()].some(lib=>isUnder(library,lib))){return}await loadLibrary(library)}const ownClasses=[];let hostPage=false;const hostNamespaces=new WeakSet;function collectHostN` &&
+             `amespaces(object,depth){if(!object||typeof object!=="object"||depth>3)return;hostNamespaces.add(object);for(const key of Object.keys(object)){collectHostNamespaces(object[key],depth+1)}}collectHostNam` &&
+             `espaces(window[Lib.NAMESPACE],0);function removeGlobal(name,value){if(!name||value===undefined)return;const keys=String(name).split(".");const leaf=keys.pop();const chain=[window];for(const key of key` &&
+             `s){const next=chain[chain.length-1][key];if(!next||typeof next!=="object")return;chain.push(next)}const holder=chain[chain.length-1];if(holder[leaf]!==value)return;delete holder[leaf];for(let i=keys.l` &&
+             `ength-1;i>=0;i--){const namespace=chain[i+1];if(hostNamespaces.has(namespace)||Object.keys(namespace).length){return}delete chain[i][keys[i]]}}function removeClassGlobals(Class){try{const metadata=Cla` &&
+             `ss.getMetadata();removeGlobal(metadata.getName(),Class);if(typeof metadata.getRendererName==="function"){removeGlobal(metadata.getRendererName(),metadata.getRenderer())}}catch(e){Lib.logError("Env: re` &&
+             `moving a class's global export failed",e)}}function ownClass(Class){ownClasses.push(Class);if(hostPage)removeClassGlobals(Class);return Class}function dropClassGlobals(){hostPage=true;for(const Class ` &&
+             `of ownClasses)removeClassGlobals(Class)}function controlFilters(binding){if(!binding)return undefined;if(typeof binding.getFilters==="function"){return binding.getFilters("Control")}return binding.aFi` &&
+             `lters}return{getElementById,getMessaging,controlFilters,getThemingModule,getTheme,getLocale,hasMessagingModule,fragmentLoadsSync,fragmentControlModules,preloadFragmentModules,viewNamespaces,loadViewLi` &&
+             `braries,ownClass,dropClassGlobals}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/ErrorView.js": function(){sap.ui.define([],()=>{"use strict";const ERROR_MAX_LENGTH=5e4;const PREVIEW_MAX_LENGTH=500;const PREVIEW_SCAN_MAX=16e3;const DEFAULT_TITLE="Application Erro` &&
@@ -10900,14 +11420,14 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `ction copyToClipboard(text){const value=String(text==null?"":text);let copied;const textarea=document.createElement("textarea");textarea.value=value;textarea.style.cssText="position:fixed;top:-9999px;` &&
              `left:-9999px;opacity:0;";textarea.setAttribute("readonly","");document.body.appendChild(textarea);try{textarea.focus();textarea.select();textarea.setSelectionRange(0,value.length);copied=document.exec` &&
              `Command("copy")}catch{copied=false}textarea.remove();if(!copied&&navigator.clipboard?.writeText){navigator.clipboard.writeText(value).catch(()=>{})}}const DIALOG_STYLES=``\n.${DIALOG_CLASS}.sapMDialog` &&
-             `,\n.${DIALOG_CLASS} .sapMDialogTitleGroup,\n.${DIALOG_CLASS} .sapMIBar,\n.${DIALOG_CLASS} .sapMDialogFooter,\n.${DIALOG_CLASS} .sapMDialogScrollCont,\n.${DIALOG_CLASS} .sapMBtnInner {\n  border-radius` &&
+             `,\n.${DIALOG_CLASS} .sapMDialogTitleGroup,\n.${DIALOG_CLASS} .sapMIBar,\n.${DIALOG_CLASS} .sapMDialogFooter,\n.${DIALOG_CLASS} .sapMDialogScrollCont,\n.${DIALOG_CLASS} .sapMBtnInner {\n  border-radius`.
+    result = result &&
              `: 0 !important;\n}\n.${MESSAGE_CLASS} {\n  display: block;\n  margin: 0 0 0.5rem 0;\n  padding: 0.5rem 0.75rem;\n  border-left: 0.1875rem solid var(--sapNegativeColor, #bb0000);\n  background: var(--s` &&
              `apErrorBackground, #ffebeb);\n  color: var(--sapTextColor, #32363a);\n  line-height: 1.4;\n  overflow-wrap: anywhere;\n}\n.${MESSAGE_CLASS}:last-of-type {\n  margin-bottom: 0;\n}\n.${ICON_CLASS} {\n  ` &&
              `display: block;\n  margin: 0.5rem 0 1rem 0;\n  text-align: center;\n  color: var(--sapNegativeColor, #bb0000);\n}\n.${HINT_CLASS} {\n  display: block;\n  margin-top: 0.75rem;\n  color: var(--sapConten` &&
              `t_LabelColor, #6a6d70);\n  font-size: 0.8125rem;\n}\n``;function ensureDialogStyles(){try{if(document.getElementById(STYLE_ID))return;const head=document.head||document.documentElement;if(!head)return` &&
              `;const style=document.createElement("style");style.id=STYLE_ID;style.textContent=DIALOG_STYLES;head.appendChild(style)}catch{}}function withClass(control,className){if(control&&typeof control.addStyle` &&
-             `Class==="function"){control.addStyleClass(className)}return control}function createContainer(){document.getElementById("z2ui5ServerErrorContainer")?.remove();const container=document.createElement("di`.
-    result = result &&
+             `Class==="function"){control.addStyleClass(className)}return control}function createContainer(){document.getElementById("z2ui5ServerErrorContainer")?.remove();const container=document.createElement("di` &&
              `v");container.id="z2ui5ServerErrorContainer";container.style.cssText=``\n      position: fixed;\n      top: 50%;\n      left: 50%;\n      transform: translate(-50%, -50%);\n      width: 90%;\n      he` &&
              `ight: 90%;\n      background: white;\n      border: 1px solid #bb0000;\n      border-radius: 0;\n      box-shadow: 0 0.5rem 1rem rgba(0,0,0,0.25);\n      z-index: 9999;\n      display: flex;\n      fl` &&
              `ex-direction: column;\n      font-family: "72", "72full", Arial, Helvetica, sans-serif;\n    ``;document.body.appendChild(container);return container}function detailsHidden(ctx){return ctx?.state?.err` &&
@@ -10973,89 +11493,94 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `_FIELDS.some(field=>state[field]===oController)}function setComponentBusy(ctx,busy,delay){const root=ctx?.component?.getRootControl?.()||ctx?.state?.oApp||null;if(!root||isDestroyed(root))return;try{i` &&
              `f(busy){root.setBusyIndicatorDelay(typeof delay==="number"?delay:1e3)}root.setBusy(busy===true)}catch(e){logError("setComponentBusy: setting the busy state failed",e)}}function showBusy(ctx,delay){if(` &&
              `ctx?.state?.ownsPage===false)setComponentBusy(ctx,true,delay);else BusyIndicator.show(delay)}function hideBusy(ctx){if(ctx?.state?.ownsPage===false)setComponentBusy(ctx,false);else BusyIndicator.hide(` &&
-             `)}function dropQueuedEvents(state){if(!state)return;state.oQueuedEvent=null;state.oTickQueuedEvent=null;state.aRenderEvents=[]}function isDestroyed(obj){if(!obj)return false;if(typeof obj.isDestroyed=` &&
-             `=="function")return obj.isDestroyed();return Boolean(obj.bIsDestroyed)}function isAlive(obj){return Boolean(obj)&&!isDestroyed(obj)}function registerCallback(ctx,name,fn){const state=ctx?.state;if(!st` &&
-             `ate)return;if(!state[name])state[name]=[];state[name].push(fn)}function unregisterCallback(ctx,name,fn){const state=ctx?.state;if(!state?.[name])return;state[name]=state[name].filter(f=>f!==fn)}functi` &&
-             `on cancelPendingTimers(ctx){const timers=ctx?.state?.timers;if(!timers)return;for(const key in timers){cancelTimer(timers[key]);delete timers[key]}}function resolveStorageType(Storage,type,context,ver` &&
-             `b){const typeKey=String(type||"").toLowerCase();const known=Storage.Type[typeKey];const storageType=known||Storage.Type.session;if(type&&!known){logError(``${context}: unknown type '${type}', ${verb} ` &&
-             `the session store``)}return storageType}function setShellTitle(ctx,title,label){const launchpad=ctx?.state?.oLaunchpad;if(!launchpad)return false;if(ctx.state.ownsPage===false){logError(``${label}: th` &&
-             `e shell title is the page's - '${title}' is not set. The component does not own the page (embedded, ownsPage); its host titles the shell``);return false}const shell=launchpad.ShellUIService;if(!shell?` &&
-             `.setTitle){launchpad.pendingTitle=title;return true}delete launchpad.pendingTitle;try{const result=shell.setTitle(title);if(result?.catch){result.catch(e=>logError(``${label}: ShellUIService.setTitle `.
+             `)}function dropQueuedEvents(state){if(!state)return;if(state.debouncedEvents){for(const timer of state.debouncedEvents.values())clearTimeout(timer);state.debouncedEvents.clear()}state.oQueuedEvent=nul` &&
+             `l;state.oTickQueuedEvent=null;state.aRenderEvents=[]}function isDestroyed(obj){if(!obj)return false;if(typeof obj.isDestroyed==="function")return obj.isDestroyed();return Boolean(obj.bIsDestroyed)}fun`.
     result = result &&
-             `failed``,e))}}catch(e){logError(``${label}: ShellUIService.setTitle failed``,e)}return true}function cancelTimer(handle){if(typeof handle==="function")handle();else clearTimeout(handle)}function after` &&
-             `Roundtrip(owner,fn){const ctx=Context.of(owner);if(!ctx?.state.isBusy){fn();return()=>{}}const once=()=>{unregisterCallback(ctx,"onRoundtripEnd",once);if(isDestroyed(owner))return;fn()};registerCallba` &&
-             `ck(ctx,"onRoundtripEnd",once);return()=>unregisterCallback(ctx,"onRoundtripEnd",once)}function dispatchWhenIdle(oController,args){const fire=()=>{if(!isControllerAlive(oController))return;if(oControll` &&
-             `er.ctx?.state?.isBusy){afterRoundtrip(oController,()=>setTimeout(fire,0));return}oController.eB(...args)};fire()}function runCallbacks(callbacks,...args){if(!callbacks)return;for(const fn of callbacks` &&
-             `){if(!fn)continue;try{fn(...args)}catch(e){logError("runCallbacks: callback failed",e)}}}const pendingDelegates=new WeakMap;function onNextRendering(control,fn,key){let byKey;if(key){byKey=pendingDele` &&
-             `gates.get(control);if(!byKey){byKey=new Map;pendingDelegates.set(control,byKey)}const prev=byKey.get(key);if(prev)control.removeEventDelegate(prev)}const delegate={onAfterRendering:()=>{control.remove` &&
-             `EventDelegate(delegate);if(byKey)byKey.delete(key);fn()}};if(byKey)byKey.set(key,delegate);control.addEventDelegate(delegate)}function whenRendered(control,owner,fn,key){if(control.getDomRef()){if(!is` &&
-             `Destroyed(owner))fn();return}onNextRendering(control,()=>{if(!isDestroyed(owner))fn()},key)}const XML_TEMPLATING=/sap\.ui\.core\.template\/1|\{\s*template>/;function usesXmlTemplating(xml){return XML_` &&
-             `TEMPLATING.test(String(xml??""))}function getTextPath(control,separator){const texts=[];let node=control;for(let i=0;node&&i<100;i++){if(typeof node.getText!=="function")break;const text=node.getText(` &&
-             `);if(text)texts.push(text);node=typeof node.getParent==="function"?node.getParent():null}return texts.reverse().join(separator||" > ")}function copyToClipboard(textToCopy){if(navigator.clipboard?.writ` &&
-             `eText){return navigator.clipboard.writeText(textToCopy).then(()=>true,err=>{logError("Clipboard: writeText failed, falling back",err);return copyToClipboardFallback(textToCopy)})}return Promise.resolv` &&
-             `e(copyToClipboardFallback(textToCopy))}function copyToClipboardFallback(textToCopy){const textarea=document.createElement("textarea");textarea.value=textToCopy;textarea.setAttribute("readonly","");tex` &&
-             `tarea.style.position="fixed";textarea.style.top="-1000px";textarea.style.opacity="0";document.body.appendChild(textarea);textarea.select();try{if(document.execCommand("copy"))return true;logError("Cli` &&
-             `pboard: execCommand('copy') returned false");return false}catch(err){logError("Clipboard: execCommand('copy') threw",err);return false}finally{document.body.removeChild(textarea)}}const SAFE_PROTOCOLS` &&
-             `=["http:","https:"];function toText(val){return val==null?"":String(val)}function modelPathOf(raw){if(typeof raw!=="string")return null;const path=raw.trim().replace(/^\$?\{(.*)\}$/,"$1").trim().repla` &&
-             `ce(/^http>/,"");return path.startsWith("/")?path:null}function bindingPathOf(raw){if(typeof raw!=="string")return null;const m=/^\$\{\s*(?:http>)?(\/[^{}]*?)\s*\}$/.exec(raw.trim());return m?m[1]:null` &&
-             `}function toCaretIndex(val){if(val==null||String(val).trim()==="")return null;const n=Number(val);return Number.isFinite(n)?Math.max(Math.trunc(n),0):null}function isTextInput(el){return Boolean(el)&&` &&
-             `(el.tagName==="INPUT"||el.tagName==="TEXTAREA")}function readCaret(el){if(!isTextInput(el))return null;try{const start=el.selectionStart;const end=el.selectionEnd;if(start==null||end==null)return null` &&
-             `;return{start,end}}catch{return null}}function deriveSystemType(system){if(!system)return"desktop";if(system.phone)return"phone";if(system.tablet)return"tablet";if(system.combi)return"combi";return"de` &&
-             `sktop"}function parseUrl(url){if(!url)return null;try{return new URL(url,window.location.origin)}catch(e){logError(``Security: Invalid URL format: ${url}``,e);return null}}function hasSafeProtocol(par` &&
-             `sed){if(SAFE_PROTOCOLS.includes(parsed.protocol))return true;logError(``Security: Blocked redirect with invalid protocol: ${parsed.protocol}``);return false}function isValidRedirectURL(url){const pars` &&
-             `ed=parseUrl(url);if(!parsed)return false;if(parsed.origin!==window.location.origin){logError(``Security: Blocked redirect to different origin: ${url}``);return false}return hasSafeProtocol(parsed)}fun` &&
-             `ction isSafeRedirectProtocol(url){const parsed=parseUrl(url);return parsed!==null&&hasSafeProtocol(parsed)}function isSafeDownloadURL(url){const parsed=parseUrl(url);return parsed!==null&&(parsed.prot` &&
-             `ocol==="data:"||parsed.protocol==="blob:"||SAFE_PROTOCOLS.includes(parsed.protocol))}function isValidContextId(id){return typeof id==="string"&&id!==""&&id!=="undefined"}function withSapClient(url,pag` &&
-             `eHref,shellClient){if(typeof url!=="string"||!url)return url;try{const page=new URL(pageHref);const parsed=new URL(url,page.href);if(parsed.origin!==page.origin)return url;if(parsed.searchParams.has("` &&
-             `sap-client"))return url;const client=page.searchParams.get("sap-client")||shellClient;if(typeof client!=="string"||!/^[0-9]{3}$/.test(client))return url;const hashAt=url.indexOf("#");const base=hashAt` &&
-             `<0?url:url.slice(0,hashAt);const hash=hashAt<0?"":url.slice(hashAt);let separator="&";if(!base.includes("?"))separator="?";else if(base.endsWith("?")||base.endsWith("&"))separator="";return``${base}${` &&
-             `separator}sap-client=${client}${hash}``}catch{return url}}function parseDeltaSteps(segs){const steps=[];let i=0;while(i<segs.length){const row=segs[i];if(row===""||Number.isNaN(Number(row)))return nul` &&
-             `l;const field=segs[i+1];if(field===undefined||field===""||!Number.isNaN(Number(field))){return null}i+=2;if(i>=segs.length||Number.isNaN(Number(segs[i]))){steps.push({row,field,leaf:true});return step` &&
-             `s}steps.push({row,field,leaf:false})}return null}function buildDeltaFromPaths(paths,modelData){const delta={};const nests=new WeakSet;for(const path of paths){const parts=path.slice(1).split("/");cons` &&
-             `t attr=parts[0];let depth=1;while(parts[depth]==="*")depth+=1;const steps=parseDeltaSteps(parts.slice(depth));if(!steps){delta[attr]=modelData[attr];continue}const keys=parts.slice(0,depth);let holder` &&
-             `=delta;let model=modelData;let whole=false;for(const key of keys.slice(0,-1)){if(!(key in holder)){holder[key]={};nests.add(holder[key])}else if(!nests.has(holder[key])){whole=true;break}holder=holder` &&
-             `[key];model=model?.[key]}if(whole)continue;const tableKey=keys[keys.length-1];if(tableKey in holder&&!holder[tableKey]?.__delta)continue;if(!holder[tableKey]?.__delta)holder[tableKey]={__delta:{}};let` &&
-             ` node=holder[tableKey];model=model?.[tableKey];for(const{row,field,leaf}of steps){const rows=node.__delta;if(!rows[row])rows[row]={};const rowDelta=rows[row];model=model?.[Number(row)]?.[field];if(lea` &&
-             `f){rowDelta[field]=model;break}if(field in rowDelta&&!rowDelta[field]?.__delta)break;if(!rowDelta[field]?.__delta)rowDelta[field]={__delta:{}};node=rowDelta[field]}}return delta}const MSG_DETAIL_TAGS=` &&
-             `new Set(["UL","OL","LI","STRONG","EM","P"]);const MSG_DROP_TAGS=new Set(["SCRIPT","STYLE","TEMPLATE"]);let _msgParser=null;let _sanitizeEl=null;function escapeMessageText(text){_sanitizeEl.textContent` &&
-             `=text;return _sanitizeEl.innerHTML}function sanitizeMessageNodes(node){let out="";for(const child of node.childNodes){if(child.nodeType===3){out+=escapeMessageText(child.nodeValue)}else if(child.nodeT` &&
-             `ype===1){const tag=child.tagName.toUpperCase();if(MSG_DROP_TAGS.has(tag)){continue}if(tag==="BR"){out+="<br>"}else if(MSG_DETAIL_TAGS.has(tag)){const name=tag.toLowerCase();out+=``<${name}>${sanitizeM` &&
-             `essageNodes(child)}</${name}>``}else{out+=sanitizeMessageNodes(child)}}}return out}function sanitizeMessageDetails(html){if(!_msgParser){_msgParser=new DOMParser;_sanitizeEl=document.createElement("di` &&
-             `v")}const doc=_msgParser.parseFromString(html,"text/html");return sanitizeMessageNodes(doc.body)}const ROOT_MODEL_SLOTS=["MAIN","NEST","NEST2"];function isRootModelSlot(slotKey){return ROOT_MODEL_SLOT` &&
-             `S.includes(slotKey)}function effectiveSizeLimit(viewSizeLimits,slotKey){if(!isRootModelSlot(slotKey))return viewSizeLimits[slotKey];let max;for(const key of ROOT_MODEL_SLOTS){const limit=viewSizeLimit` &&
-             `s[key];if(limit!==undefined&&(max===undefined||limit>max)){max=limit}}return max}const EMPTY_RENDERER={apiVersion:2,render(){}};const MAX_ARG_DEPTH=4;function isA(value,type){return value!==null&&type` &&
-             `of value==="object"&&typeof value.isA==="function"&&value.isA(type)}function isManagedObject(value){return isA(value,"sap.ui.base.ManagedObject")}const pad=(n,w=2)=>String(n).padStart(w,"0");function ` &&
-             `projectValue(value){if(Object.prototype.toString.call(value)==="[object Date]"&&!isNaN(value)){return``${pad(value.getFullYear(),4)}-${pad(value.getMonth()+1)}-${pad(value.getDate())}``+``T${pad(value` &&
-             `.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}``}return value}function projectControl(control){const result={ID:control.getId()};const properties=control.getMetadata().getAllPrope` &&
-             `rties();for(const name in properties){try{const value=control.getProperty(name);if(value!==undefined)result[name]=projectValue(value)}catch{}}return result}function isContext(value){return isA(value,"` &&
-             `sap.ui.model.Context")}function isPlainObject(value){if(value===null||typeof value!=="object")return false;const proto=Object.getPrototypeOf(value);return proto===null||Object.getPrototypeOf(proto)===` &&
-             `null}function projectContext(context,level,ancestors){const result={};try{result.PATH=context.getPath()}catch{}try{const data=context.getObject();if(data!==undefined){result.OBJECT=normalizeEventArg(d` &&
-             `ata,level+1,ancestors)}}catch{}return result}function projectContainer(value,level,ancestors){if(ancestors.has(value))return null;ancestors.add(value);try{let copy=null;const keys=Array.isArray(value)` &&
-             `?value.map((_,i)=>i):Object.keys(value);for(const key of keys){const entry=value[key];const next=normalizeEventArg(entry,level+1,ancestors);if(next!==entry&&copy===null){copy=Array.isArray(value)?valu` &&
-             `e.slice():{...value}}if(copy!==null)copy[key]=next}return copy??value}finally{ancestors.delete(value)}}function isEvent(value){return isA(value,"sap.ui.base.Event")}function projectEvent(event,level,a` &&
-             `ncestors){const result={};try{result.ID=event.getId()}catch{}try{const source=event.getSource();if(source&&typeof source.getId==="function"){result.SOURCE=source.getId()}}catch{}try{const parameters=e` &&
-             `vent.getParameters();if(parameters!==undefined&&parameters!==null){result.PARAMETERS=normalizeEventArg(parameters,level+1,ancestors)}}catch{}return result}function projectBeyondDepth(value){if(isManag` &&
-             `edObject(value))return projectControl(value);const projected=projectValue(value);if(projected===null||typeof projected!=="object")return projected;try{JSON.stringify(projected);return projected}catch{` &&
-             `return null}}function normalizeEventArg(value,depth,ancestors){const level=depth||0;if(level>MAX_ARG_DEPTH)return projectBeyondDepth(value);if(isEvent(value))return projectEvent(value,level,ancestors)` &&
-             `;if(isManagedObject(value))return projectControl(value);if(isContext(value))return projectContext(value,level,ancestors);if(Array.isArray(value)||isPlainObject(value)){return projectContainer(value,le` &&
-             `vel,ancestors)}return projectValue(value)}const NO_EVENT_OPTIONS=Object.freeze({useMainModel:false,queueLast:false,noBusy:false,timer:false,app:undefined});function eventOptions(aEvent){const opt=aEve` &&
-             `nt?.[1];if(opt!==null&&typeof opt==="object"&&!Array.isArray(opt)){return{useMainModel:Boolean(opt.useMainModel),queueLast:Boolean(opt.queueLast),noBusy:Boolean(opt.noBusy),timer:Boolean(opt.timer),ap` &&
-             `p:typeof opt.app==="string"&&opt.app?opt.app:undefined}}if(Array.isArray(aEvent)&&aEvent.slice(3).some(Boolean)){logError(``eB: the event '${aEvent[0]}' carries positional flags, which are not read an` &&
-             `y more - write them as an object in slot [1], ['${aEvent[0]}', { queueLast: true }]``)}return NO_EVENT_OPTIONS}function normalizeEventArgs(args){return args.map(arg=>normalizeEventArg(arg,0,new Set))}` &&
-             `function byteLength(text){if(typeof TextEncoder==="function"){return(new TextEncoder).encode(text).length}if(typeof Blob==="function")return new Blob([text]).size;return text.length}function lazyByteL` &&
-             `ength(text){let pending=text;let bytes;return()=>{if(pending!==undefined){bytes=byteLength(pending);pending=undefined}return bytes}}return{errors,logError,isDestroyed,setComponentBusy,isControllerAliv` &&
-             `e,requireODataModel,afterRoundtrip,dispatchWhenIdle,isAlive,isTextInput,readCaret,registerCallback,unregisterCallback,cancelPendingTimers,cancelTimer,setShellTitle,resolveStorageType,runCallbacks,when` &&
-             `Rendered,onNextRendering,usesXmlTemplating,getTextPath,copyToClipboard,showBusy,hideBusy,dropQueuedEvents,toText,modelPathOf,bindingPathOf,toCaretIndex,deriveSystemType,isValidRedirectURL,isSafeRedire` &&
-             `ctProtocol,isSafeDownloadURL,isValidContextId,withSapClient,buildDeltaFromPaths,sanitizeMessageDetails,isRootModelSlot,effectiveSizeLimit,EMPTY_RENDERER,normalizeEventArgs,eventOptions,byteLength,lazy` &&
-             `ByteLength}});` && |\n| &&
+             `ction isAlive(obj){return Boolean(obj)&&!isDestroyed(obj)}function registerCallback(ctx,name,fn){const state=ctx?.state;if(!state)return;if(!state[name])state[name]=[];state[name].push(fn)}function un` &&
+             `registerCallback(ctx,name,fn){const state=ctx?.state;if(!state?.[name])return;state[name]=state[name].filter(f=>f!==fn)}function cancelPendingTimers(ctx){const timers=ctx?.state?.timers;if(!timers)ret` &&
+             `urn;for(const key in timers){cancelTimer(timers[key]);delete timers[key]}}function resolveStorageType(Storage,type,context,verb){const typeKey=String(type||"").toLowerCase();const known=Storage.Type[t` &&
+             `ypeKey];const storageType=known||Storage.Type.session;if(type&&!known){logError(``${context}: unknown type '${type}', ${verb} the session store``)}return storageType}function setShellTitle(ctx,title,l` &&
+             `abel){const launchpad=ctx?.state?.oLaunchpad;if(!launchpad)return false;if(ctx.state.ownsPage===false){logError(``${label}: the shell title is the page's - '${title}' is not set. The component does no` &&
+             `t own the page (embedded, ownsPage); its host titles the shell``);return false}const shell=launchpad.ShellUIService;if(!shell?.setTitle){launchpad.pendingTitle=title;return true}delete launchpad.pendi` &&
+             `ngTitle;try{const result=shell.setTitle(title);if(result?.catch){result.catch(e=>logError(``${label}: ShellUIService.setTitle failed``,e))}}catch(e){logError(``${label}: ShellUIService.setTitle failed` &&
+             ```,e)}return true}function cancelTimer(handle){if(typeof handle==="function")handle();else clearTimeout(handle)}function afterRoundtrip(owner,fn){const ctx=Context.of(owner);if(!ctx?.state.isBusy){fn(` &&
+             `);return()=>{}}const once=()=>{unregisterCallback(ctx,"onRoundtripEnd",once);if(isDestroyed(owner))return;fn()};registerCallback(ctx,"onRoundtripEnd",once);return()=>unregisterCallback(ctx,"onRoundtri` &&
+             `pEnd",once)}function dispatchWhenIdle(oController,args){const fire=()=>{if(!isControllerAlive(oController))return;if(oController.ctx?.state?.isBusy){afterRoundtrip(oController,()=>setTimeout(fire,0));` &&
+             `return}oController.eB(...args)};fire()}function runCallbacks(callbacks,...args){if(!callbacks)return;for(const fn of callbacks){if(!fn)continue;try{fn(...args)}catch(e){logError("runCallbacks: callbac` &&
+             `k failed",e)}}}const pendingDelegates=new WeakMap;function onNextRendering(control,fn,key){let byKey;if(key){byKey=pendingDelegates.get(control);if(!byKey){byKey=new Map;pendingDelegates.set(control,b` &&
+             `yKey)}const prev=byKey.get(key);if(prev)control.removeEventDelegate(prev)}const delegate={onAfterRendering:()=>{control.removeEventDelegate(delegate);if(byKey)byKey.delete(key);fn()}};if(byKey)byKey.s` &&
+             `et(key,delegate);control.addEventDelegate(delegate)}function whenRendered(control,owner,fn,key){if(control.getDomRef()){if(!isDestroyed(owner))fn();return}onNextRendering(control,()=>{if(!isDestroyed(` &&
+             `owner))fn()},key)}const XML_TEMPLATING=/sap\.ui\.core\.template\/1|\{\s*template>/;function usesXmlTemplating(xml){return XML_TEMPLATING.test(String(xml??""))}const NAMESPACE="z2ui5";const APP_NAMES=/` &&
+             `(["'])z2ui5([./])(cc|model)(?=[./"'])/g;function mapAppNamespace(xml){if(xml===undefined||xml===null)return xml;return String(xml).replace(APP_NAMES,(m,quote,separator,area)=>``${quote}${NAMESPACE}${s` &&
+             `eparator}${area}``)}function getTextPath(control,separator){const texts=[];let node=control;for(let i=0;node&&i<100;i++){if(typeof node.getText!=="function")break;const text=node.getText();if(text)tex` &&
+             `ts.push(text);node=typeof node.getParent==="function"?node.getParent():null}return texts.reverse().join(separator||" > ")}function copyToClipboard(textToCopy){if(navigator.clipboard?.writeText){return` &&
+             ` navigator.clipboard.writeText(textToCopy).then(()=>true,err=>{logError("Clipboard: writeText failed, falling back",err);return copyToClipboardFallback(textToCopy)})}return Promise.resolve(copyToClipb` &&
+             `oardFallback(textToCopy))}function copyToClipboardFallback(textToCopy){const textarea=document.createElement("textarea");textarea.value=textToCopy;textarea.setAttribute("readonly","");textarea.style.p` &&
+             `osition="fixed";textarea.style.top="-1000px";textarea.style.opacity="0";document.body.appendChild(textarea);textarea.select();try{if(document.execCommand("copy"))return true;logError("Clipboard: execC` &&
+             `ommand('copy') returned false");return false}catch(err){logError("Clipboard: execCommand('copy') threw",err);return false}finally{document.body.removeChild(textarea)}}const SAFE_PROTOCOLS=["http:","ht` &&
+             `tps:"];function toText(val){return val==null?"":String(val)}function modelPathOf(raw){if(typeof raw!=="string")return null;const path=raw.trim().replace(/^\$?\{(.*)\}$/,"$1").trim().replace(/^http>/,"` &&
+             `");return path.startsWith("/")?path:null}function bindingPathOf(raw){if(typeof raw!=="string")return null;const m=/^\$\{\s*(?:http>)?(\/[^{}]*?)\s*\}$/.exec(raw.trim());return m?m[1]:null}function toC` &&
+             `aretIndex(val){if(val==null||String(val).trim()==="")return null;const n=Number(val);return Number.isFinite(n)?Math.max(Math.trunc(n),0):null}function isTextInput(el){return Boolean(el)&&(el.tagName==` &&
+             `="INPUT"||el.tagName==="TEXTAREA")}function readCaret(el){if(!isTextInput(el))return null;try{const start=el.selectionStart;const end=el.selectionEnd;if(start==null||end==null)return null;return{start` &&
+             `,end}}catch{return null}}function deriveSystemType(system){if(!system)return"desktop";if(system.phone)return"phone";if(system.tablet)return"tablet";if(system.combi)return"combi";return"desktop"}functi` &&
+             `on parseUrl(url){if(!url)return null;try{return new URL(url,window.location.origin)}catch(e){logError(``Security: Invalid URL format: ${url}``,e);return null}}function hasSafeProtocol(parsed){if(SAFE_` &&
+             `PROTOCOLS.includes(parsed.protocol))return true;logError(``Security: Blocked redirect with invalid protocol: ${parsed.protocol}``);return false}function isValidRedirectURL(url){const parsed=parseUrl(u` &&
+             `rl);if(!parsed)return false;if(parsed.origin!==window.location.origin){logError(``Security: Blocked redirect to different origin: ${url}``);return false}return hasSafeProtocol(parsed)}function isSafeR` &&
+             `edirectProtocol(url){const parsed=parseUrl(url);return parsed!==null&&hasSafeProtocol(parsed)}function isSafeDownloadURL(url){const parsed=parseUrl(url);return parsed!==null&&(parsed.protocol==="data:` &&
+             `"||parsed.protocol==="blob:"||SAFE_PROTOCOLS.includes(parsed.protocol))}function isValidContextId(id){return typeof id==="string"&&id!==""&&id!=="undefined"}function withSapClient(url,pageHref,shellCl` &&
+             `ient){if(typeof url!=="string"||!url)return url;try{const page=new URL(pageHref);const parsed=new URL(url,page.href);if(parsed.origin!==page.origin)return url;if(parsed.searchParams.has("sap-client"))` &&
+             `return url;const client=page.searchParams.get("sap-client")||shellClient;if(typeof client!=="string"||!/^[0-9]{3}$/.test(client))return url;const hashAt=url.indexOf("#");const base=hashAt<0?url:url.sl` &&
+             `ice(0,hashAt);const hash=hashAt<0?"":url.slice(hashAt);let separator="&";if(!base.includes("?"))separator="?";else if(base.endsWith("?")||base.endsWith("&"))separator="";return``${base}${separator}sap` &&
+             `-client=${client}${hash}``}catch{return url}}function parseDeltaSteps(segs){const steps=[];let i=0;while(i<segs.length){const row=segs[i];if(row===""||Number.isNaN(Number(row)))return null;const field` &&
+             `=segs[i+1];if(field===undefined||field===""||!Number.isNaN(Number(field))){return null}i+=2;if(i>=segs.length||Number.isNaN(Number(segs[i]))){steps.push({row,field,leaf:true});return steps}steps.push(` &&
+             `{row,field,leaf:false})}return null}function buildDeltaFromPaths(paths,modelData){const delta={};const nests=new WeakSet;let complete;for(const path of paths){if(complete){const end=path.indexOf("/",1` &&
+             `);if(end>0&&complete.has(path.slice(1,end)))continue}const parts=path.slice(1).split("/");const attr=parts[0];if(parts.length===3&&parts[1]!==""&&!Number.isNaN(Number(parts[1]))&&Number.isNaN(Number(p` &&
+             `arts[2]))){if(attr in delta&&!delta[attr]?.__delta)continue;if(!delta[attr]?.__delta)delta[attr]={__delta:{}};const rows=delta[attr].__delta;const row=parts[1];const field=parts[2];if(!rows[row])rows[` &&
+             `row]={};rows[row][field]=modelData[attr]?.[Number(row)]?.[field];continue}let depth=1;while(parts[depth]==="*")depth+=1;const steps=parseDeltaSteps(parts.slice(depth));if(!steps){delta[attr]=modelData` &&
+             `[attr];if(delta[attr]&&typeof delta[attr]==="object"){if(!complete)complete=new Set;complete.add(attr)}continue}const keys=parts.slice(0,depth);let holder=delta;let model=modelData;let whole=false;for` &&
+             `(const key of keys.slice(0,-1)){if(!(key in holder)){holder[key]={};nests.add(holder[key])}else if(!nests.has(holder[key])){whole=true;break}holder=holder[key];model=model?.[key]}if(whole)continue;con` &&
+             `st tableKey=keys[keys.length-1];if(tableKey in holder&&!holder[tableKey]?.__delta)continue;if(!holder[tableKey]?.__delta)holder[tableKey]={__delta:{}};let node=holder[tableKey];model=model?.[tableKey]` &&
+             `;for(const{row,field,leaf}of steps){const rows=node.__delta;if(!rows[row])rows[row]={};const rowDelta=rows[row];model=model?.[Number(row)]?.[field];if(leaf){rowDelta[field]=model;break}if(field in row` &&
+             `Delta&&!rowDelta[field]?.__delta)break;if(!rowDelta[field]?.__delta)rowDelta[field]={__delta:{}};node=rowDelta[field]}}return delta}const MSG_DETAIL_TAGS=new Set(["UL","OL","LI","STRONG","EM","P"]);co` &&
+             `nst MSG_DROP_TAGS=new Set(["SCRIPT","STYLE","TEMPLATE"]);let _msgParser=null;let _sanitizeEl=null;function escapeMessageText(text){_sanitizeEl.textContent=text;return _sanitizeEl.innerHTML}function sa` &&
+             `nitizeMessageNodes(node){let out="";for(const child of node.childNodes){if(child.nodeType===3){out+=escapeMessageText(child.nodeValue)}else if(child.nodeType===1){const tag=child.tagName.toUpperCase()` &&
+             `;if(MSG_DROP_TAGS.has(tag)){continue}if(tag==="BR"){out+="<br>"}else if(MSG_DETAIL_TAGS.has(tag)){const name=tag.toLowerCase();out+=``<${name}>${sanitizeMessageNodes(child)}</${name}>``}else{out+=sani` &&
+             `tizeMessageNodes(child)}}}return out}function sanitizeMessageDetails(html){if(!_msgParser){_msgParser=new DOMParser;_sanitizeEl=document.createElement("div")}const doc=_msgParser.parseFromString(html,` &&
+             `"text/html");return sanitizeMessageNodes(doc.body)}const ROOT_MODEL_SLOTS=["MAIN","NEST","NEST2"];function isRootModelSlot(slotKey){return ROOT_MODEL_SLOTS.includes(slotKey)}function effectiveSizeLimi` &&
+             `t(viewSizeLimits,slotKey){if(!isRootModelSlot(slotKey))return viewSizeLimits[slotKey];let max;for(const key of ROOT_MODEL_SLOTS){const limit=viewSizeLimits[key];if(limit!==undefined&&(max===undefined|` &&
+             `|limit>max)){max=limit}}return max}const EMPTY_RENDERER={apiVersion:2,render(){}};const MAX_ARG_DEPTH=4;function isA(value,type){return value!==null&&typeof value==="object"&&typeof value.isA==="funct` &&
+             `ion"&&value.isA(type)}function isManagedObject(value){return isA(value,"sap.ui.base.ManagedObject")}const pad=(n,w=2)=>String(n).padStart(w,"0");function projectValue(value){if(Object.prototype.toStri` &&
+             `ng.call(value)==="[object Date]"&&!isNaN(value)){return``${pad(value.getFullYear(),4)}-${pad(value.getMonth()+1)}-${pad(value.getDate())}``+``T${pad(value.getHours())}:${pad(value.getMinutes())}:${pad` &&
+             `(value.getSeconds())}``}return value}function projectControl(control){const result={ID:control.getId()};const properties=control.getMetadata().getAllProperties();for(const name in properties){try{cons` &&
+             `t value=control.getProperty(name);if(value!==undefined)result[name]=projectValue(value)}catch{}}return result}function isContext(value){return isA(value,"sap.ui.model.Context")}function isPlainObject(` &&
+             `value){if(value===null||typeof value!=="object")return false;const proto=Object.getPrototypeOf(value);return proto===null||Object.getPrototypeOf(proto)===null}function projectContext(context,level,anc` &&
+             `estors){const result={};try{result.PATH=context.getPath()}catch{}try{const data=context.getObject();if(data!==undefined){result.OBJECT=normalizeEventArg(data,level+1,ancestors)}}catch{}return result}f` &&
+             `unction projectContainer(value,level,ancestors){if(ancestors.has(value))return null;ancestors.add(value);try{let copy=null;const keys=Array.isArray(value)?null:Object.keys(value);const length=keys?key` &&
+             `s.length:value.length;for(let i=0;i<length;i++){if(!keys&&!(i in value))continue;const key=keys?keys[i]:i;const entry=value[key];const next=normalizeEventArg(entry,level+1,ancestors);if(next!==entry&&` &&
+             `copy===null){copy=Array.isArray(value)?value.slice():{...value}}if(copy!==null)copy[key]=next}return copy??value}finally{ancestors.delete(value)}}function isEvent(value){return isA(value,"sap.ui.base.` &&
+             `Event")}function projectEvent(event,level,ancestors){const result={};try{result.ID=event.getId()}catch{}try{const source=event.getSource();if(source&&typeof source.getId==="function"){result.SOURCE=so` &&
+             `urce.getId()}}catch{}try{const parameters=event.getParameters();if(parameters!==undefined&&parameters!==null){result.PARAMETERS=normalizeEventArg(parameters,level+1,ancestors)}}catch{}return result}fu` &&
+             `nction projectBeyondDepth(value){if(isManagedObject(value))return projectControl(value);const projected=projectValue(value);if(projected===null||typeof projected!=="object")return projected;try{JSON.s` &&
+             `tringify(projected);return projected}catch{return null}}function normalizeEventArg(value,depth,ancestors){if(value===null||typeof value!=="object")return value;const level=depth||0;if(level>MAX_ARG_DE` &&
+             `PTH)return projectBeyondDepth(value);if(isEvent(value))return projectEvent(value,level,ancestors);if(isManagedObject(value))return projectControl(value);if(isContext(value))return projectContext(value` &&
+             `,level,ancestors);if(Array.isArray(value)||isPlainObject(value)){return projectContainer(value,level,ancestors)}return projectValue(value)}const NO_EVENT_OPTIONS=Object.freeze({useMainModel:false,queu` &&
+             `eLast:false,noBusy:false,timer:false,app:undefined});function eventOptions(aEvent){const opt=aEvent?.[1];if(opt!==null&&typeof opt==="object"&&!Array.isArray(opt)){return{useMainModel:Boolean(opt.useM` &&
+             `ainModel),queueLast:Boolean(opt.queueLast),noBusy:Boolean(opt.noBusy),timer:Boolean(opt.timer),app:typeof opt.app==="string"&&opt.app?opt.app:undefined}}if(Array.isArray(aEvent)&&aEvent.slice(3).some(` &&
+             `Boolean)){logError(``eB: the event '${aEvent[0]}' carries positional flags, which are not read any more - write them as an object in slot [1], ['${aEvent[0]}', { queueLast: true }]``)}return NO_EVENT_` &&
+             `OPTIONS}function normalizeEventArgs(args){return args.map(arg=>normalizeEventArg(arg,0,new Set))}function byteLength(text){if(typeof TextEncoder==="function"){return(new TextEncoder).encode(text).leng` &&
+             `th}if(typeof Blob==="function")return new Blob([text]).size;return text.length}function lazyByteLength(text){let pending=text;let bytes;return()=>{if(pending!==undefined){bytes=byteLength(pending);pen` &&
+             `ding=undefined}return bytes}}return{errors,logError,isDestroyed,setComponentBusy,isControllerAlive,requireODataModel,afterRoundtrip,dispatchWhenIdle,isAlive,isTextInput,readCaret,registerCallback,unre` &&
+             `gisterCallback,cancelPendingTimers,cancelTimer,setShellTitle,resolveStorageType,runCallbacks,whenRendered,onNextRendering,usesXmlTemplating,NAMESPACE,mapAppNamespace,getTextPath,copyToClipboard,showBu` &&
+             `sy,hideBusy,dropQueuedEvents,toText,modelPathOf,bindingPathOf,toCaretIndex,deriveSystemType,isValidRedirectURL,isSafeRedirectProtocol,isSafeDownloadURL,isValidContextId,withSapClient,buildDeltaFromPat` &&
+             `hs,sanitizeMessageDetails,isRootModelSlot,effectiveSizeLimit,EMPTY_RENDERER,normalizeEventArgs,eventOptions,byteLength,lazyByteLength}});` && |\n|.
+    result = result &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/RootSlot.js": function(){sap.ui.define(["sap/ui/core/Control","z2ui5/core/Env"],(Control,Env)=>{"use strict";const RootSlot=Control.extend("z2ui5.core.RootSlot",{metadata:{aggregatio` &&
              `ns:{root:{type:"sap.ui.core.Control",multiple:false}},defaultAggregation:"root"},renderer:{apiVersion:2,render(rm,oSlot){rm.openStart("div",oSlot);rm.style("width","100%");rm.style("height","100%");rm` &&
              `.openEnd();const oRoot=oSlot.getAggregation("root");if(oRoot)rm.renderControl(oRoot);rm.close("div")}}});return Env.ownClass(RootSlot)});` && |\n| &&
              `` && |\n| &&
-             `},` && |\n|.
-    result = result &&
+             `},` && |\n| &&
              `      "z2ui5/core/Router.js": function(){sap.ui.define(["sap/ui/core/routing/HashChanger","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(HashChanger,Lib,ViewSlots)=>{"use strict";const APP_ROUTE_PREFIX="/a` &&
              `pp/";const SHELL_SEPARATOR="&/";function hashChanger(){return HashChanger.getInstance()}function splitHash(sHash){const raw=String(sHash||"").replace(/^#/,"");if(!raw||raw.startsWith("/"))return{shell` &&
              `:"",app:raw};const i=raw.indexOf(SHELL_SEPARATOR);if(i<0)return{shell:"",app:raw};let app=raw.slice(i+SHELL_SEPARATOR.length).replace(/^\/+/,"");if(app)app=``/${app}``;return{shell:raw.slice(0,i),app}` &&
@@ -11063,41 +11588,39 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `turn"";return app&&!app.startsWith("/")?``/${app}``:app}function getRawHash(){return String(window.location.hash||"").replace(/^#/,"")}function patternFor(sClass,sDraftId){const base=``${APP_ROUTE_PRE` &&
              `FIX}${sClass}``;return sDraftId?``${base}/${sDraftId}``:base}function segmentsOf(sHash){const app=appHashOf(sHash).replace(/^\/+/,"");const marker="app/";if(!app.startsWith(marker))return null;return ` &&
              `app.slice(marker.length).split(/[&?]/)[0].split("/")}function parse(sHash){const parts=segmentsOf(sHash);if(!parts)return null;if(parts[0]===""){if(parts.length<3||!parts[1]||!parts[2])return null;ret` &&
-             `urn{app:``/${parts[1]}/${parts[2]}``,draft:parts.length>3?parts[3]:""}}if(!parts[0])return null;return{app:parts[0],draft:parts.length>1?parts[1]:""}}const APP_STATE_PARAM="z2ui5-xapp-state=";function` &&
-             ` appStateOf(sHash){const app=appHashOf(sHash).replace(/^\/+/,"");const query=app.includes("?")?app.slice(app.indexOf("?")+1):app;for(const part of query.split("&")){if(part.toLowerCase().startsWith(AP` &&
-             `P_STATE_PARAM)){return part.slice(APP_STATE_PARAM.length)}}return""}function startRoute(sHash){const route=parse(sHash);if(route){return route.draft?{APP:route.app,DRAFT:route.draft}:{APP:route.app}}c` &&
-             `onst appState=appStateOf(sHash);return appState?{APP_STATE:appState}:null}function navTo(sRoute,bReplace){const sHash=String(sRoute||"").replace(/^\/+/,"");if(bReplace){hashChanger().replaceHash(sHash` &&
-             `)}else{hashChanger().setHash(sHash)}}function trailWrite(ctx,sHash,bReplace){const r=ctx.router;const h=appHashNormalized(sHash);if(bReplace&&r.trailPos>=0){r.trail[r.trailPos]=h;return}r.trail=r.trai` &&
-             `l.slice(0,r.trailPos+1);r.trail.push(h);r.trailPos=r.trail.length-1}function write(ctx,sHash,bReplace){trailWrite(ctx,sHash,bReplace);navTo(sHash,bReplace)}function trailMove(ctx,sHash){const r=ctx.ro` &&
-             `uter;const h=appHashNormalized(sHash);const pos=r.trailPos;const none={direction:"",steps:0};if(r.trail[pos]===h)return none;const prev=pos>0&&r.trail[pos-1]===h;const next=r.trail[pos+1]===h;if(prev)` &&
-             `{r.trailPos=pos-1;return next?none:{direction:"back",steps:1}}if(next){r.trailPos=pos+1;return{direction:"forward",steps:1}}const before=pos>0?r.trail.lastIndexOf(h,pos-1):-1;if(before>=0){r.trailPos=` &&
-             `before;return{direction:"back",steps:pos-before}}const after=r.trail.indexOf(h,pos+1);if(after>=0){r.trailPos=after;return{direction:"forward",steps:after-pos}}trailWrite(ctx,h,false);return none}func` &&
-             `tion writeHash(ctx,sHash,bPush){if(bPush&&appHashNormalized(sHash)===getHash())return;if(bPush)ctx.state.hashPushCount+=1;write(ctx,sHash,!bPush)}function navBack(ctx,sFallback){if(!ctx?.state?.ownsPa` &&
-             `ge){Lib.logError("Router: hash_back needs the page - the component does not own it (embedded, ownsPage); the history is its host's");return}if(ctx.state.terminated)return;if(!sFallback||ctx.state.hash` &&
-             `PushCount>0){window.history.back();return}write(ctx,sFallback,true)}function onHashChanged(ctx,sNewHash){const state=ctx.state;const{direction,steps}=trailMove(ctx,sNewHash);if(direction==="back"){sta` &&
-             `te.hashPushCount=Math.max(0,state.hashPushCount-steps)}else if(direction==="forward"){state.hashPushCount+=steps}if(!state.navRouting){dispatchAppHashChange(ctx,sNewHash);return}const route=parse(sNew` &&
-             `Hash);if(!route)return;if(route.draft){if(route.draft===state.currentDraftId)return}else if(route.app.toUpperCase()===String(state.currentApp).toUpperCase()){return}if(state.terminated)return;state.na` &&
-             `vFromHash=true;state.navDirection=direction;if(ctx.router.navigate)ctx.router.navigate()}function applyHashEvent(ctx,mOptions){if(!mOptions.setHashEvent)return;const state=ctx.state;const sEvent=Strin` &&
-             `g(mOptions.setHashEvent).trim()||null;const bChanged=state.hashEvent!==sEvent;state.hashEvent=sEvent;if(!bChanged||state.pendingAppHash!=null)return;state.appHash=appHashNormalized(getRawHash())}funct` &&
-             `ion dispatchAppHashChange(ctx,sNewHash){const state=ctx.state;if(!state.hashEvent)return;if(state.terminated)return;const appHash=appHashNormalized(sNewHash);if(appHash===state.appHash){state.pendingA` &&
-             `ppHash=null;return}const controller=state.oController;if(!Lib.isControllerAlive(controller))return;if(state.isBusy||ViewSlots.foreignApp(ctx,"MAIN")){state.pendingAppHash=sNewHash;return}state.pending` &&
-             `AppHash=null;state.appHash=appHash;controller.eB([state.hashEvent])}function dispatchPendingAppHash(ctx){const state=ctx.state;if(state.pendingAppHash==null)return;state.pendingAppHash=null;dispatchAp` &&
-             `pHashChange(ctx,getRawHash())}function repointCallerEntry(ctx,mOptions,draftForRoute){const state=ctx.state;const prevApp=mOptions.navAppCallPrevApp;const prevDraft=mOptions.navAppCallPrevId;if(!draft` &&
-             `ForRoute||!prevApp||!prevDraft)return;const prevRoute=patternFor(prevApp,prevDraft);if(getHash()===prevRoute)return;state.currentDraftId=prevDraft;write(ctx,prevRoute,true)}function applyMode(ctx,mOpt` &&
-             `ions){if(!mOptions.setNavRouting)return;const mode=String(mOptions.setNavRouting).toUpperCase();const on=mode==="KEEP"||mode==="FRESH";ctx.state.navRouting=on;ctx.state.navMode=on?mode:null}function u` &&
-             `pdateAppRoute(ctx,mOptions,ID,app){const state=ctx.state;const prevApp=state.currentApp;const draftForRoute=state.navMode==="FRESH"?null:ID;state.currentApp=app;state.currentDraftId=draftForRoute;if(s` &&
-             `tate.navFromHash){state.navFromHash=false;state.navDirection="";return}const route=patternFor(app,draftForRoute);if(mOptions.checkNavAppCall){repointCallerEntry(ctx,mOptions,draftForRoute);state.curre` &&
-             `ntApp=app;state.currentDraftId=draftForRoute;writeHash(ctx,route,true)}else if(getHash()!==route){if(returnsToCaller(ctx,prevApp,app)){state.hashPushCount=Math.max(0,state.hashPushCount-1)}write(ctx,r` &&
-             `oute,true)}}function returnsToCaller(ctx,prevApp,app){const r=ctx.router;if(ctx.state.hashPushCount<=0||r.trailPos<=0)return false;const upper=s=>String(s).toUpperCase();if(upper(prevApp)===upper(app)` &&
-             `)return false;const behind=parse(r.trail[r.trailPos-1]);return Boolean(behind)&&upper(behind.app)===upper(app)}function sync(ctx,mOptions){if(!ctx.state.ownsPage)return;const ID=mOptions.id;try{applyM` &&
-             `ode(ctx,mOptions);applyHashEvent(ctx,mOptions);const state=ctx.state;const sAsked=mOptions.setPushState||mOptions.setHashReplace;const bPush=Boolean(mOptions.setPushState);const bOwner=!state.navRouti` &&
-             `ng&&Boolean(state.hashEvent);if(sAsked&&!bOwner){Lib.logError(``Router: hash_set / hash_replace need the app to own the hash - '${sAsked}' is not written. Register a listener first (cs_event-hash_atta` &&
-             `ch_changed); ${state.navRouting?"under hash_routing the hash is the router's":"none is registered"}``)}if(state.navRouting){const app=state.oResponse?.APP;if(app)updateAppRoute(ctx,mOptions,ID,app);re` &&
-             `turn}if(sAsked&&bOwner){state.appHash=appHashNormalized(sAsked);writeHash(ctx,sAsked,bPush);return}if(state.hashEvent)return;const newHash=mOptions.setAppStateActive?``/z2ui5-xapp-state=${ID||""}``:""` &&
-             `;write(ctx,newHash,true)}catch(e){Lib.logError("Router.sync: history update failed",e)}}function init(ctx,fnNavigate){ctx.router.navigate=fnNavigate;ctx.router.startRoute=ctx.state.ownsPage?()=>startR` &&
-             `oute(window.location.hash):null;if(!ctx.state.ownsPage)return;const listener=oEvent=>onHashChanged(ctx,oEvent.getParameter("newHash"));ctx.router.hashListener=listener;hashChanger().attachEvent("hashC` &&
-             `hanged",listener);hashChanger().init()}function exit(ctx){const listener=ctx.router.hashListener;if(listener){hashChanger().detachEvent("hashChanged",listener);ctx.router.hashListener=null}ctx.router.` &&
-             `navigate=null;ctx.router.startRoute=null}return{init,exit,splitHash,patternFor,parse,startRoute,navTo,navBack,onHashChanged,dispatchPendingAppHash,sync}});` && |\n| &&
+             `urn{app:``/${parts[1]}/${parts[2]}``,draft:parts.length>3?parts[3]:""}}if(!parts[0])return null;return{app:parts[0],draft:parts.length>1?parts[1]:""}}function startRoute(sHash){const route=parse(sHash` &&
+             `);if(!route)return null;return route.draft?{APP:route.app,DRAFT:route.draft}:{APP:route.app}}function navTo(sRoute,bReplace){const sHash=String(sRoute||"").replace(/^\/+/,"");if(bReplace){hashChanger(` &&
+             `).replaceHash(sHash)}else{hashChanger().setHash(sHash)}}function trailWrite(ctx,sHash,bReplace){const r=ctx.router;const h=appHashNormalized(sHash);if(bReplace&&r.trailPos>=0){r.trail[r.trailPos]=h;re` &&
+             `turn}r.trail=r.trail.slice(0,r.trailPos+1);r.trail.push(h);r.trailPos=r.trail.length-1}function write(ctx,sHash,bReplace){trailWrite(ctx,sHash,bReplace);navTo(sHash,bReplace)}function trailMove(ctx,sH` &&
+             `ash){const r=ctx.router;const h=appHashNormalized(sHash);const pos=r.trailPos;const none={direction:"",steps:0};if(r.trail[pos]===h)return none;const prev=pos>0&&r.trail[pos-1]===h;const next=r.trail[` &&
+             `pos+1]===h;if(prev){r.trailPos=pos-1;return next?none:{direction:"back",steps:1}}if(next){r.trailPos=pos+1;return{direction:"forward",steps:1}}const before=pos>0?r.trail.lastIndexOf(h,pos-1):-1;if(bef` &&
+             `ore>=0){r.trailPos=before;return{direction:"back",steps:pos-before}}const after=r.trail.indexOf(h,pos+1);if(after>=0){r.trailPos=after;return{direction:"forward",steps:after-pos}}trailWrite(ctx,h,fals` &&
+             `e);return none}function writeHash(ctx,sHash,bPush){if(bPush&&appHashNormalized(sHash)===getHash())return;if(bPush)ctx.state.hashPushCount+=1;write(ctx,sHash,!bPush)}function navBack(ctx,sFallback){if(` &&
+             `!ctx?.state?.ownsPage){Lib.logError("Router: hash_back needs the page - the component does not own it (embedded, ownsPage); the history is its host's");return}if(ctx.state.terminated)return;if(!sFallb` &&
+             `ack||ctx.state.hashPushCount>0){window.history.back();return}write(ctx,sFallback,true)}function onHashChanged(ctx,sNewHash){const state=ctx.state;const{direction,steps}=trailMove(ctx,sNewHash);if(dire` &&
+             `ction==="back"){state.hashPushCount=Math.max(0,state.hashPushCount-steps)}else if(direction==="forward"){state.hashPushCount+=steps}if(!state.navRouting){dispatchAppHashChange(ctx,sNewHash);return}con` &&
+             `st route=parse(sNewHash);if(!route)return;if(route.draft){if(route.draft===state.currentDraftId)return}else if(route.app.toUpperCase()===String(state.currentApp).toUpperCase()){return}if(state.termina` &&
+             `ted)return;state.navFromHash=true;state.navDirection=direction;if(ctx.router.navigate)ctx.router.navigate()}function applyHashEvent(ctx,mOptions){if(!mOptions.setHashEvent)return;const state=ctx.state` &&
+             `;const sEvent=String(mOptions.setHashEvent).trim()||null;const bChanged=state.hashEvent!==sEvent;state.hashEvent=sEvent;if(!bChanged||state.pendingAppHash!=null)return;state.appHash=appHashNormalized(` &&
+             `getRawHash())}function dispatchAppHashChange(ctx,sNewHash){const state=ctx.state;if(!state.hashEvent)return;if(state.terminated)return;const appHash=appHashNormalized(sNewHash);if(appHash===state.appH` &&
+             `ash){state.pendingAppHash=null;return}const controller=state.oController;if(!Lib.isControllerAlive(controller))return;if(state.isBusy||ViewSlots.foreignApp(ctx,"MAIN")){state.pendingAppHash=sNewHash;r` &&
+             `eturn}state.pendingAppHash=null;state.appHash=appHash;controller.eB([state.hashEvent])}function dispatchPendingAppHash(ctx){const state=ctx.state;if(state.pendingAppHash==null)return;state.pendingAppH` &&
+             `ash=null;dispatchAppHashChange(ctx,getRawHash())}function repointCallerEntry(ctx,mOptions,draftForRoute){const state=ctx.state;const prevApp=mOptions.navAppCallPrevApp;const prevDraft=mOptions.navAppC` &&
+             `allPrevId;if(!draftForRoute||!prevApp||!prevDraft)return;const prevRoute=patternFor(prevApp,prevDraft);if(getHash()===prevRoute)return;state.currentDraftId=prevDraft;write(ctx,prevRoute,true)}function` &&
+             ` applyMode(ctx,mOptions){if(!mOptions.setNavRouting)return;const mode=String(mOptions.setNavRouting).toUpperCase();const on=mode==="KEEP"||mode==="FRESH";ctx.state.navRouting=on;ctx.state.navMode=on?m` &&
+             `ode:null}function updateAppRoute(ctx,mOptions,ID,app){const state=ctx.state;const prevApp=state.currentApp;const draftForRoute=state.navMode==="FRESH"?null:ID;state.currentApp=app;state.currentDraftId` &&
+             `=draftForRoute;if(state.navFromHash){state.navFromHash=false;state.navDirection="";return}const route=patternFor(app,draftForRoute);if(mOptions.checkNavAppCall){repointCallerEntry(ctx,mOptions,draftFo` &&
+             `rRoute);state.currentApp=app;state.currentDraftId=draftForRoute;writeHash(ctx,route,true)}else if(getHash()!==route){if(returnsToCaller(ctx,prevApp,app)){state.hashPushCount=Math.max(0,state.hashPushC` &&
+             `ount-1)}write(ctx,route,true)}}function returnsToCaller(ctx,prevApp,app){const r=ctx.router;if(ctx.state.hashPushCount<=0||r.trailPos<=0)return false;const upper=s=>String(s).toUpperCase();if(upper(pr` &&
+             `evApp)===upper(app))return false;const behind=parse(r.trail[r.trailPos-1]);return Boolean(behind)&&upper(behind.app)===upper(app)}function sync(ctx,mOptions){if(!ctx.state.ownsPage)return;const ID=mOp` &&
+             `tions.id;try{applyMode(ctx,mOptions);applyHashEvent(ctx,mOptions);const state=ctx.state;const sAsked=mOptions.setPushState||mOptions.setHashReplace;const bPush=Boolean(mOptions.setPushState);const bOw` &&
+             `ner=!state.navRouting&&Boolean(state.hashEvent);if(sAsked&&!bOwner){Lib.logError(``Router: hash_set / hash_replace need the app to own the hash - '${sAsked}' is not written. Register a listener first ` &&
+             `(cs_event-hash_attach_changed); ${state.navRouting?"under hash_routing the hash is the router's":"none is registered"}``)}if(state.navRouting){const app=state.oResponse?.APP;if(app)updateAppRoute(ctx,` &&
+             `mOptions,ID,app);return}if(sAsked&&bOwner){state.appHash=appHashNormalized(sAsked);writeHash(ctx,sAsked,bPush);return}if(state.hashEvent)return;write(ctx,"",true)}catch(e){Lib.logError("Router.sync: h` &&
+             `istory update failed",e)}}function init(ctx,fnNavigate){ctx.router.navigate=fnNavigate;ctx.router.startRoute=ctx.state.ownsPage?()=>startRoute(window.location.hash):null;if(!ctx.state.ownsPage)return;` &&
+             `const listener=oEvent=>onHashChanged(ctx,oEvent.getParameter("newHash"));ctx.router.hashListener=listener;hashChanger().attachEvent("hashChanged",listener);hashChanger().init()}function exit(ctx){cons` &&
+             `t listener=ctx.router.hashListener;if(listener){hashChanger().detachEvent("hashChanged",listener);ctx.router.hashListener=null}ctx.router.navigate=null;ctx.router.startRoute=null}return{init,exit,spli` &&
+             `tHash,patternFor,parse,startRoute,navTo,navBack,onHashChanged,dispatchPendingAppHash,sync}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/ScrollFocus.js": function(){sap.ui.define(["sap/ui/core/Element","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","z2ui5/core/Context"],(Element,Lib,Env,ViewSlots,Context)=>{` &&
@@ -11119,7 +11642,8 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `scrollCache.slotKey]={control:_scrollCache.ui5El,dom:target}}}function getScrollInfo(ctx){const _scrollCache=ctx.scroll;if(_scrollCache.target&&!_scrollCache.target.isConnected){clearScrollCache(ctx)}` &&
              `const store=ctx.state.lastScrolled;const out={};for(const slot of ViewSlots.slots){const entry=store[slot.key];if(!entry)continue;if(!entry.dom.isConnected||!Lib.isAlive(entry.control)){delete store[s` &&
              `lot.key];continue}const id=stripSlotPrefix(ctx,entry.control.getId(),slot);out[slot.key]={ID:id,X:entry.dom.scrollLeft||0,Y:entry.dom.scrollTop||0}}return Object.keys(out).length?out:undefined}functio` &&
-             `n reset(ctx){clearScrollCache(ctx)}return{getFocusInfo,getScrollInfo,onScrollCapture,closestUi5Element,focusTextInput,isInComponent,mayMoveFocus,watchFocus,unwatchFocus,reset}});` && |\n| &&
+             `n reset(ctx){clearScrollCache(ctx)}return{getFocusInfo,getScrollInfo,onScrollCapture,closestUi5Element,focusTextInput,isInComponent,mayMoveFocus,watchFocus,unwatchFocus,reset}});` && |\n|.
+    result = result &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/Server.js": function(){sap.ui.define(["sap/ui/VersionInfo","z2ui5/core/Lib","z2ui5/core/Session","z2ui5/core/ScrollFocus","z2ui5/core/ViewSlots","z2ui5/core/ErrorView"],(VersionInfo,` &&
@@ -11128,57 +11652,73 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `ve()},RESET_BUILD_WAIT_MS)});const settled=Promise.resolve(chain).catch(()=>{}).then(()=>clearTimeout(timer));return Promise.race([settled,giveUp])}const MAY_HAVE_RUN="The backend may still have proce` &&
              `ssed the action. Restart the app and "+"check its result before you do it again.";const SESSION_EXPIRED="Session expired - restart the app. The state of the previous step is "+"no longer on the server` &&
              `: it expired, was cleaned up, or belongs to "+"another logon. What was entered in the last step is lost.";const showBusy=(ctx,delay)=>Lib.showBusy(ctx,delay);const hideBusy=ctx=>Lib.hideBusy(ctx);retu` &&
-             `rn{PROTOCOL:3,endSession(ctx){if(!Lib.isValidContextId(ctx.state.contextId))return;fetch(ctx.state.url,{method:"HEAD",keepalive:true,headers:{"sap-terminate":"session","sap-contextid":ctx.state.contex`.
-    result = result &&
+             `rn{PROTOCOL:3,endSession(ctx){if(!Lib.isValidContextId(ctx.state.contextId))return;fetch(ctx.state.url,{method:"HEAD",keepalive:true,headers:{"sap-terminate":"session","sap-contextid":ctx.state.contex` &&
              `tId,"sap-contextid-accept":"header"}}).catch(()=>{});ctx.state.contextId=null},reset(ctx){ctx.server.requestSeq+=1;this._abortInflight(ctx);ctx.server.viewBuild=keepBuildChain(ctx.server.viewBuild);Li` &&
              `b.dropQueuedEvents(ctx.state);ctx.state.timerRepeat=null;ErrorView.reset(ctx)},restoreFromRoute(ctx){if(ctx.state.terminated)return;ctx.state.isBusy=true;ctx.state.tickInFlight=false;showBusy(ctx,0);L` &&
              `ib.cancelPendingTimers(ctx);ctx.state.timerRepeat=null;Lib.dropQueuedEvents(ctx.state);this.roundtrip(ctx,{});ctx.server.restoreSeq=ctx.server.requestSeq},roundtrip(ctx,oBody={}){const state=ctx.state` &&
              `;state.oBody=oBody;const eventName=oBody.ARGUMENTS?.[0]?.[0];const oConfig=state.oConfig;const config={...Session.config(ctx,oConfig,oBody.ID),S_FOCUS:ScrollFocus.getFocusInfo(ctx),S_SCROLL:ScrollFocu` &&
              `s.getScrollInfo(ctx)};oBody.S_FRONT={ID:oBody.ID,EVENT:eventName,HASH:state.ownsPage?window.location.hash:""};const sFront=oBody.S_FRONT;if(oBody.TIMER)sFront.TIMER=true;delete oBody.TIMER;if(!oBody.I` &&
              `D){const route=ctx.router?.startRoute?.();if(route?.DRAFT&&route.DRAFT===ctx.router?.failedDraft){delete route.DRAFT}if(route)sFront.ROUTE=route}if(Object.values(config).some(v=>v!==undefined)){sFront` &&
-             `.CONFIG=config}if(state.lastRoundtripMs){sFront.MS_CLIENT_PREV=state.lastRoundtripMs}Object.assign(sFront,Session.location(ctx,oBody.ID));if(oBody.ARGUMENTS)oBody.ARGUMENTS.shift();sFront.T_EVENT_ARG=` &&
-             `oBody.ARGUMENTS;delete oBody.ID;delete oBody.ARGUMENTS;if(!sFront.T_EVENT_ARG?.length)delete sFront.T_EVENT_ARG;if(sFront.SEARCH==="")delete sFront.SEARCH;if(!sFront.HASH)delete sFront.HASH;if(!oBody.` &&
-             `MODEL)delete oBody.MODEL;this.readHttp(ctx,oBody,Session.takePending(ctx))},_openRequest(ctx,ms){const controller=new AbortController;const request={signal:controller.signal,timedOut:false,abort:()=>c` &&
-             `ontroller.abort()};const timer=setTimeout(()=>{request.timedOut=true;controller.abort()},ms);request.close=()=>{clearTimeout(timer);ctx.server.inflight.delete(request)};ctx.server.inflight.add(request` &&
-             `);return request},_abortInflight(ctx){for(const request of[...ctx.server.inflight]){request.close();request.abort()}},async readHttp(ctx,oBody,sessionCarried){const navMarks={fromHash:ctx.state.navFro` &&
-             `mHash,direction:ctx.state.navDirection};const oRetry={onRetry:()=>{if(oRetry.used)return;oRetry.used=true;if(ctx.state.lastError?.onRetry===oRetry.onRetry){ctx.state.lastError.onRetry=null}ctx.state.t` &&
-             `erminated=false;ctx.state.navFromHash=navMarks.fromHash;ctx.state.navDirection=navMarks.direction;ctx.state.isBusy=true;showBusy(ctx,0);if(oRetry.timerRepeat){ctx.state.timerRepeat=oRetry.timerRepeat;` &&
-             `oRetry.timerRepeat=null}this.readHttp(ctx,oBody,sessionCarried)},timerRepeat:null,used:false};const reportTimeout=()=>this.responseError(ctx,``No backend response within ${REQUEST_TIMEOUT_MS/1e3} seco` &&
-             `nds - request aborted. ${MAY_HAVE_RUN}``);const seq=++ctx.server.requestSeq;const isStale=()=>seq!==ctx.server.requestSeq;this._abortInflight(ctx);let sentAt;let body;try{body=JSON.stringify({value:oB` &&
-             `ody})}catch(e){this.responseError(ctx,``The request could not be serialized - an event argument is no plain data (${e.message})``);return}const request=this._openRequest(ctx,REQUEST_TIMEOUT_MS);const{` &&
-             `signal}=request;try{let response;try{ctx.state.lastRequestBytes=Lib.lazyByteLength(body);sentAt=Date.now();response=await this._post(ctx,body,signal);if(this._csrfTokenRequired(response)&&await this._` &&
-             `fetchCsrfToken(ctx,signal)&&!isStale()){response=await this._post(ctx,body,signal)}}catch(e){if(isStale())return;if(request.timedOut){reportTimeout()}else{const hint=e.name==="TypeError"?" - the backe` &&
-             `nd could not be reached. Common causes: an expired "+"logon session redirecting to another origin (SSO), a CORS rule, "+"or the backend being offline.":"";oRetry.summary="No connection to the server. ` &&
-             `Check the network and retry.";oRetry.icon="sap-icon://disconnected";this.responseError(ctx,``Network error: ${e.message}${hint}``,undefined,oRetry)}return}if(isStale())return;const contextId=response.` &&
-             `headers.get("sap-contextid");if(Lib.isValidContextId(contextId)){ctx.state.contextId=contextId}if(!response.ok){let text;try{text=await response.text()}catch{if(isStale())return;if(request.timedOut){r` &&
-             `eportTimeout();return}text=``HTTP ${response.status}: could not read error body``}if(isStale())return;const status=response.status;const fallback=``HTTP ${status}``;const draftFailed=status>=400&&stat` &&
-             `us<500||status===500;if(draftFailed&&!oBody.S_FRONT?.ID&&oBody.S_FRONT?.ROUTE?.DRAFT&&ctx.router){ctx.router.failedDraft=oBody.S_FRONT.ROUTE.DRAFT}if(status===410){this.responseError(ctx,SESSION_EXPIR` &&
-             `ED);return}this.responseError(ctx,status===504?``${text||fallback} - ${MAY_HAVE_RUN}``:text||fallback,undefined,status===502||status===503?oRetry:undefined);return}let responseData;try{responseData=aw` &&
-             `ait response.json()}catch(e){if(isStale())return;if(request.timedOut){reportTimeout();return}const type=response.headers.get("content-type")||"";if(type.toLowerCase().includes("text/html")){this.respo` &&
-             `nseError(ctx,"The server answered with an HTML page instead of the app's data - "+"usually a logon page after the session expired, or the page of a "+"proxy in between. Restart the app, logging on aga` &&
-             `in if asked.");return}this.responseError(ctx,``Invalid JSON response: ${e.message}``);return}if(isStale())return;if(!responseData?.S_FRONT){this.responseError(ctx,"Invalid response: missing S_FRONT - ` &&
-             `the URL probably does not reach "+"the abap2UI5 handler. Check that the ICF service (or route) of this "+"page calls z2ui5_cl_ui5_http_handler.");return}if(responseData.S_FRONT.PROTOCOL!==undefined&&r` &&
-             `esponseData.S_FRONT.PROTOCOL!==this.PROTOCOL){this.responseError(ctx,"Protocol mismatch: this frontend speaks "+this.PROTOCOL+", the backend answered "+responseData.S_FRONT.PROTOCOL+". Update whicheve` &&
-             `r of the two is older - they ship together.");return}ctx.state.errorDetailsHidden=responseData.S_FRONT.HIDE_ERROR_DETAILS===true;ctx.state.responseData=responseData;Session.confirmSent(ctx,sessionCarr` &&
-             `ied);ctx.state.lastRoundtripMs=Date.now()-sentAt;this._clearSentPaths(ctx.state.oSentModel);ctx.state.oSentModel=null;this.responseSuccess(ctx,{ID:responseData.S_FRONT.ID,VIEWS:responseData.S_FRONT.VI` &&
-             `EWS,NAV:responseData.S_FRONT.NAV,ACTIONS:responseData.S_FRONT.ACTIONS,OVIEWMODEL:responseData.MODEL??{},MODELPRESENT:responseData.MODEL!==undefined,APP:responseData.S_FRONT.APP,TOKEN:Object.freeze({se` &&
-             `q})},seq)}catch(e){if(!isStale())this.responseError(ctx,e)}finally{request.close()}},_post(ctx,body,signal){const headers={"Content-Type":"application/json","sap-contextid-accept":"header"};if(Lib.isV` &&
-             `alidContextId(ctx.state.contextId)){headers["sap-contextid"]=ctx.state.contextId}if(ctx.server.csrfToken){headers["X-CSRF-Token"]=ctx.server.csrfToken}return fetch(ctx.state.url,{method:"POST",headers` &&
-             `,body,signal})},_csrfTokenRequired(response){const value=response.headers.get("x-csrf-token")||"";return response.status===403&&value.trim().toLowerCase()==="required"},async _fetchCsrfToken(ctx,signa` &&
-             `l){ctx.server.csrfToken="";try{const response=await fetch(ctx.state.url,{method:"HEAD",headers:{"X-CSRF-Token":"Fetch"},signal});const token=(response.headers.get("x-csrf-token")||"").trim();const low` &&
-             `er=token.toLowerCase();if(response.ok&&token&&lower!=="required"&&lower!=="fetch"){ctx.server.csrfToken=token}}catch(e){if(e?.name!=="AbortError"){Lib.logError("_fetchCsrfToken: token fetch failed",e)` &&
-             `}}return ctx.server.csrfToken!==""},_clearSentPaths(oModel){const pending=oModel?._z2ui5ChangedPaths;if(!pending)return;const sentValues=oModel._z2ui5SentValues;oModel._z2ui5SentValues=null;if(!sentVa` &&
-             `lues)return;for(const path of Array.from(pending)){if(sentValues.has(path)&&sentValues.get(path)===oModel.getProperty(path)){pending.delete(path)}}},async responseSuccess(ctx,response,reqSeq){const oC` &&
-             `ontroller=ViewSlots.getController(ctx,"MAIN");try{ctx.state.oResponse=response;response._pendingActions=response.ACTIONS||null;await oController._processAfterRendering(reqSeq)}catch(e){hideBusy(ctx);c` &&
-             `tx.state.isBusy=false;Lib.logError("responseSuccess: unexpected error",e);this.showRenderError(ctx,e)}},showRenderError(ctx,e,title){const msg=e?.message||"";if(msg.includes("openui5")&&msg.includes("` &&
-             `script load error")){this._checkSDKcompatibility(ctx,e)}else{this.responseError(ctx,e,title)}},async _checkSDKcompatibility(ctx,err){let gav;try{const info=await VersionInfo.load();gav=info.gav}catch(` &&
-             `e){Lib.logError("_checkSDKcompatibility: VersionInfo.load failed",e);this.responseError(ctx,err);return}if(!gav?.includes("com.sap.ui5")){const moduleMatch=/['"]([\w./-]+)['"]/.exec(err?.message||"");` &&
-             `const missingModule=err?._modules||moduleMatch?.[1]||"the requested module";this.responseError(ctx,``openui5 SDK is loaded, module: ${missingModule} is not available in openui5``);return}this.response` &&
-             `Error(ctx,err)},responseError(ctx,response,title,oOptions){hideBusy(ctx);ctx.state.isBusy=false;ctx.state.terminated=true;Lib.dropQueuedEvents(ctx.state);if(ctx.state.timerRepeat){if(typeof oOptions?.` &&
-             `onRetry==="function"){oOptions.timerRepeat=ctx.state.timerRepeat}ctx.state.timerRepeat=null;Lib.cancelPendingTimers(ctx)}ErrorView.show(ctx,response,title,oOptions)}}});` && |\n| &&
+             `.CONFIG=config}if(state.lastRoundtripMs){sFront.MS_CLIENT_PREV=state.lastRoundtripMs}if(state.ownsPage){Object.assign(sFront,Session.location(ctx,oBody.ID))}if(oBody.ARGUMENTS)oBody.ARGUMENTS.shift();` &&
+             `sFront.T_EVENT_ARG=oBody.ARGUMENTS;delete oBody.ID;delete oBody.ARGUMENTS;if(!sFront.T_EVENT_ARG?.length)delete sFront.T_EVENT_ARG;if(sFront.SEARCH==="")delete sFront.SEARCH;if(!sFront.HASH)delete sFr` &&
+             `ont.HASH;if(!oBody.MODEL)delete oBody.MODEL;this.readHttp(ctx,oBody,Session.takePending(ctx))},_openRequest(ctx,ms){const controller=new AbortController;const request={signal:controller.signal,timedOu` &&
+             `t:false,abort:()=>controller.abort()};const timer=setTimeout(()=>{request.timedOut=true;controller.abort()},ms);request.close=()=>{clearTimeout(timer);ctx.server.inflight.delete(request)};ctx.server.i` &&
+             `nflight.add(request);return request},_abortInflight(ctx){for(const request of[...ctx.server.inflight]){request.close();request.abort()}},_patchModel(ctx,id,app){const model=ctx.state.oSentModel;if(!id` &&
+             `||!app||model?._z2ui5ModelBase!==id)return;if(ctx.state.oResponse?.ID!==id||ctx.state.oResponse.APP!==app)return;if(ViewSlots.getViewApp(ctx,"MAIN")!==app||ViewSlots.getView(ctx,"POPUP")||ViewSlots.ge` &&
+             `tView(ctx,"POPOVER"))return;if(ViewSlots.trackedModel(ViewSlots.getView(ctx,"MAIN"))===model)return model},_responseModel(ctx,request,response,plan){const patch=response.MODEL_PATCH;if(patch===undefin` &&
+             `ed)return response.MODEL;const id=request.id;const front=response.S_FRONT;const model=this._patchModel(ctx,id,front.APP);if(!model||!request.patch||patch?.BASE_ID!==id||!front.ID||front.VIEWS||front.N` &&
+             `AV||response.MODEL!==undefined||!patch.SET||typeof patch.SET!=="object"||Array.isArray(patch.SET)){throw new Error("Invalid MODEL_PATCH or stale model base. Restart the app to reload its model.")}cons` &&
+             `t next={...model.getData(),...patch.SET};if(plan&&!model._z2ui5ChangedPaths?.size&&!front.ACTIONS&&typeof model.getBindings==="function"){plan.tables=[];plan.roots=Object.keys(patch.SET)}if(patch.CELL` &&
+             `S!==undefined){if(request.patch!=="cells"||!patch.CELLS||typeof patch.CELLS!=="object"||Array.isArray(patch.CELLS))throw new Error("Invalid MODEL_PATCH.CELLS");for(const[name,delta]of Object.entries(p` &&
+             `atch.CELLS)){if(Object.prototype.hasOwnProperty.call(patch.SET,name))throw new Error("Conflicting MODEL_PATCH roots");next[name]=this._patchTable(next[name],delta,plan?.tables,name)}}return next},_pat` &&
+             `chTable(rows,delta,tables,name){if(!Array.isArray(rows)||rows.length!==delta?.LENGTH||!Array.isArray(delta.SET)||!delta.SET.length)throw new Error("Invalid MODEL_PATCH table");const next=tables?rows:r` &&
+             `ows.slice();const edits=new Map;for(const cell of delta.SET){if(!Array.isArray(cell)||cell.length!==3)throw new Error("Invalid MODEL_PATCH tuple");const[index,column,value]=cell;const row=rows[index];` &&
+             `if(!Number.isInteger(index)||index<0||index>=rows.length||!row||typeof row!=="object"||Array.isArray(row)||typeof column!=="string"||!Object.prototype.hasOwnProperty.call(row,column)||value!==null&&ty` &&
+             `peof value==="object")throw new Error("Invalid MODEL_PATCH cell");if(!edits.has(index))edits.set(index,{...row});edits.get(index)[column]=value}if(tables)tables.push({name,edits,cells:delta.SET});else` &&
+             ` for(const[index,row]of edits)next[index]=row;return next},async readHttp(ctx,oBody,sessionCarried){const navMarks={fromHash:ctx.state.navFromHash,direction:ctx.state.navDirection};const oRetry={onRet` &&
+             `ry:()=>{if(oRetry.used)return;if(!ctx.alive)return;oRetry.used=true;if(ctx.state.lastError?.onRetry===oRetry.onRetry){ctx.state.lastError.onRetry=null}ctx.state.terminated=false;ctx.state.navFromHash=` &&
+             `navMarks.fromHash;ctx.state.navDirection=navMarks.direction;ctx.state.isBusy=true;showBusy(ctx,0);if(oRetry.timerRepeat){ctx.state.timerRepeat=oRetry.timerRepeat;oRetry.timerRepeat=null}this.readHttp(` &&
+             `ctx,oBody,sessionCarried)},timerRepeat:null,used:false};const reportTimeout=()=>this.responseError(ctx,``No backend response within ${REQUEST_TIMEOUT_MS/1e3} seconds - request aborted. ${MAY_HAVE_RUN}` &&
+             ```);const seq=++ctx.server.requestSeq;const isStale=()=>seq!==ctx.server.requestSeq;this._abortInflight(ctx);let sentAt;const id=oBody.S_FRONT?.ID;const previous=ctx.state.oResponse;const patch=previo` &&
+             `us?._patchSupport&&this._patchModel(ctx,id,previous.APP)?"cells":undefined;let body;try{body=JSON.stringify({value:oBody})}catch(e){this.responseError(ctx,``The request could not be serialized - an ev` &&
+             `ent argument is no plain data (${e.message})``);return}const request=this._openRequest(ctx,REQUEST_TIMEOUT_MS);const{signal}=request;try{let response;try{ctx.state.lastRequestBytes=Lib.lazyByteLength(` &&
+             `body);sentAt=Date.now();response=await this._post(ctx,body,signal,patch);if(this._csrfTokenRequired(response)&&await this._fetchCsrfToken(ctx,signal)&&!isStale()){response=await this._post(ctx,body,si` &&
+             `gnal,patch)}}catch(e){if(isStale())return;if(request.timedOut){reportTimeout()}else{const hint=e.name==="TypeError"?" - the backend could not be reached. Common causes: an expired "+"logon session red` &&
+             `irecting to another origin (SSO), a CORS rule, "+"or the backend being offline.":"";oRetry.summary="No connection to the server. Check the network and retry.";oRetry.icon="sap-icon://disconnected";thi` &&
+             `s.responseError(ctx,``Network error: ${e.message}${hint}``,undefined,oRetry)}return}if(isStale())return;const contextId=response.headers.get("sap-contextid");if(Lib.isValidContextId(contextId)){ctx.st` &&
+             `ate.contextId=contextId}if(!response.ok){let text;try{text=await response.text()}catch{if(isStale())return;if(request.timedOut){reportTimeout();return}text=``HTTP ${response.status}: could not read er` &&
+             `ror body``}if(isStale())return;const status=response.status;const fallback=``HTTP ${status}``;const draftFailed=status>=400&&status<500||status===500;if(draftFailed&&!oBody.S_FRONT?.ID&&oBody.S_FRONT?` &&
+             `.ROUTE?.DRAFT&&ctx.router){ctx.router.failedDraft=oBody.S_FRONT.ROUTE.DRAFT}if(status===410){this.responseError(ctx,SESSION_EXPIRED);return}this.responseError(ctx,status===504?``${text||fallback} - ${` &&
+             `MAY_HAVE_RUN}``:text||fallback,undefined,status===502||status===503?oRetry:undefined);return}let responseData;try{responseData=await response.json()}catch(e){if(isStale())return;if(request.timedOut){r` &&
+             `eportTimeout();return}const type=response.headers.get("content-type")||"";if(type.toLowerCase().includes("text/html")){this.responseError(ctx,"The server answered with an HTML page instead of the app'` &&
+             `s data - "+"usually a logon page after the session expired, or the page of a "+"proxy in between. Restart the app, logging on again if asked.");return}this.responseError(ctx,``Invalid JSON response: $` &&
+             `{e.message}``);return}if(isStale())return;if(!responseData?.S_FRONT){this.responseError(ctx,"Invalid response: missing S_FRONT - the URL probably does not reach "+"the abap2UI5 handler. Check that the` &&
+             ` ICF service (or route) of this "+"page calls z2ui5_cl_ui5_http_handler.");return}if(responseData.S_FRONT.PROTOCOL!==undefined&&responseData.S_FRONT.PROTOCOL!==this.PROTOCOL){this.responseError(ctx,"P` &&
+             `rotocol mismatch: this frontend speaks "+this.PROTOCOL+", the backend answered "+responseData.S_FRONT.PROTOCOL+". Update whichever of the two is older - they ship together.");return}ctx.state.errorDet` &&
+             `ailsHidden=responseData.S_FRONT.HIDE_ERROR_DETAILS===true;let modelData;const plan={};try{modelData=this._responseModel(ctx,{id,patch},responseData,plan)}catch(error){this.responseError(ctx,error.mess` &&
+             `age);return}ctx.state.responseData=responseData;Session.confirmSent(ctx,sessionCarried);ctx.state.lastRoundtripMs=Date.now()-sentAt;if(modelData===undefined&&patch&&!oBody.MODEL&&!responseData.S_FRONT` &&
+             `.VIEWS&&!responseData.S_FRONT.NAV){const base=this._patchModel(ctx,oBody.S_FRONT.ID,responseData.S_FRONT.APP);if(base)base._z2ui5ModelBase=responseData.S_FRONT.ID}this._clearSentPaths(ctx.state.oSentM` &&
+             `odel);ctx.state.oSentModel=null;this.responseSuccess(ctx,{ID:responseData.S_FRONT.ID,VIEWS:responseData.S_FRONT.VIEWS,NAV:responseData.S_FRONT.NAV,ACTIONS:responseData.S_FRONT.ACTIONS,OVIEWMODEL:model` &&
+             `Data??{},_patchSupport:response.headers.get("x-abap2ui5-patch")==="cells",_patchPlan:plan.tables?plan:undefined,MODELPRESENT:modelData!==undefined,APP:responseData.S_FRONT.APP,TOKEN:Object.freeze({seq` &&
+             `})},seq)}catch(e){if(!isStale())this.responseError(ctx,e)}finally{request.close()}},_post(ctx,body,signal,patch){const headers={"Content-Type":"application/json","sap-contextid-accept":"header"};if(pa` &&
+             `tch)headers["X-Abap2UI5-Patch"]=patch;if(Lib.isValidContextId(ctx.state.contextId)){headers["sap-contextid"]=ctx.state.contextId}if(ctx.server.csrfToken){headers["X-CSRF-Token"]=ctx.server.csrfToken}r` &&
+             `eturn fetch(ctx.state.url,{method:"POST",headers,body,signal})},_csrfTokenRequired(response){const value=response.headers.get("x-csrf-token")||"";return response.status===403&&value.trim().toLowerCase` &&
+             `()==="required"},async _fetchCsrfToken(ctx,signal){ctx.server.csrfToken="";try{const response=await fetch(ctx.state.url,{method:"HEAD",headers:{"X-CSRF-Token":"Fetch"},signal});const token=(response.h` &&
+             `eaders.get("x-csrf-token")||"").trim();const lower=token.toLowerCase();if(response.ok&&token&&lower!=="required"&&lower!=="fetch"){ctx.server.csrfToken=token}}catch(e){if(e?.name!=="AbortError"){Lib.l` &&
+             `ogError("_fetchCsrfToken: token fetch failed",e)}}return ctx.server.csrfToken!==""},_clearSentPaths(oModel){const pending=oModel?._z2ui5ChangedPaths;if(!pending)return;const sentValues=oModel._z2ui5Se` &&
+             `ntValues;oModel._z2ui5SentValues=null;if(!sentValues)return;if(sentValues.size<pending.size){for(const[path,value]of sentValues){if(pending.has(path)&&value===oModel.getProperty(path)){pending.delete(` &&
+             `path)}}return}for(const path of Array.from(pending)){if(sentValues.has(path)&&sentValues.get(path)===oModel.getProperty(path)){pending.delete(path)}}},async responseSuccess(ctx,response,reqSeq){const ` &&
+             `oController=ViewSlots.getController(ctx,"MAIN");try{ctx.state.oResponse=response;response._pendingActions=response.ACTIONS||null;await oController._processAfterRendering(reqSeq)}catch(e){hideBusy(ctx)` &&
+             `;ctx.state.isBusy=false;Lib.logError("responseSuccess: unexpected error",e);this.showRenderError(ctx,e)}},showRenderError(ctx,e,title){const msg=e?.message||"";if(msg.includes("openui5")&&msg.includes` &&
+             `("script load error")){this._checkSDKcompatibility(ctx,e)}else{this.responseError(ctx,e,title)}},async _checkSDKcompatibility(ctx,err){let gav;try{const info=await VersionInfo.load();gav=info.gav}catc` &&
+             `h(e){Lib.logError("_checkSDKcompatibility: VersionInfo.load failed",e);this.responseError(ctx,err);return}if(!gav?.includes("com.sap.ui5")){const moduleMatch=/['"]([\w./-]+)['"]/.exec(err?.message||""` &&
+             `);const missingModule=err?._modules||moduleMatch?.[1]||"the requested module";this.responseError(ctx,``openui5 SDK is loaded, module: ${missingModule} is not available in openui5``);return}this.respon` &&
+             `seError(ctx,err)},responseError(ctx,response,title,oOptions){hideBusy(ctx);ctx.state.isBusy=false;ctx.state.terminated=true;Lib.dropQueuedEvents(ctx.state);if(ctx.state.timerRepeat){if(typeof oOptions` &&
+             `?.onRetry==="function"){oOptions.timerRepeat=ctx.state.timerRepeat}ctx.state.timerRepeat=null;Lib.cancelPendingTimers(ctx)}ErrorView.show(ctx,response,title,oOptions)}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
-             `      "z2ui5/core/Session.js": function(){sap.ui.define(["sap/ui/Device","z2ui5/core/Lib"],(Device,Lib)=>{"use strict";let deviceStatic;function getDeviceStatic(){if(!deviceStatic){deviceStatic={SYSTE` &&
+             `      "z2ui5/core/Session.js": function(){sap.ui.define(["sap/ui/Device","z2ui5/core/Lib"],(Device,Lib)=>{"use strict";let deviceStatic;function getDeviceStatic(){if(!deviceStatic){deviceStatic={SYSTE`.
+    result = result &&
              `M:Lib.deriveSystemType(Device.system),BROWSER:{NAME:Device.browser.name||"",VERSION:String(Device.browser.version||"")},OS:{NAME:Device.os.name||"",VERSION:String(Device.os.version||"")},SUPPORT:{TOUC` &&
              `H:Device.support.touch||false,POINTER:Device.support.pointer||false,RETINA:Device.support.retina||false}}}return deviceStatic}function getDeviceLive(){return{ORIENTATION:Device.orientation.portrait?"p` &&
              `ortrait":"landscape",RESIZE:{WIDTH:Device.resize.width||window.innerWidth,HEIGHT:Device.resize.height||window.innerHeight}}}function config(ctx,oConfig,draftId){const latches=ctx.session;const live=ge` &&
@@ -11197,28 +11737,28 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `,controllerProp:"oControllerPopover",fragmentId:"popoverId"}];function ownId(ctx,localId){const owner=ctx?.component;return owner?.createId?owner.createId(localId):localId}function fragmentIdOf(ctx,sl` &&
              `ot){return slot.fragmentId?ownId(ctx,slot.fragmentId):undefined}const slotsByKey=new Map(slots.map(s=>[s.key,s]));function byKey(key){return slotsByKey.get(key)}function getView(ctx,key){const slot=by` &&
              `Key(key);return slot?ctx?.state[slot.prop]:undefined}function setView(ctx,key,view,xml){const slot=byKey(key);if(!slot)return;ctx.state[slot.prop]=view;Context.registerView(ctx,view);slotXmlStore(ctx)` &&
-             `[key]=xml;slotAppStore(ctx)[key]=ctx.state.oResponse?.APP;ctx.state.slotToken[key]=ctx.state.oResponse?.TOKEN;attachSharedModels(ctx,view)}function getViewXml(ctx,key){return slotXmlStore(ctx)[key]}fu` &&
-             `nction slotXmlStore(ctx){return ctx.state.slotXml}function getViewApp(ctx,key){return slotAppStore(ctx)[key]}function slotAppStore(ctx){return ctx.state.slotApp}function foreignApp(ctx,key,app=getView` &&
-             `App(ctx,key)){const answering=ctx?.state?.oResponse?.APP;if(!app||!answering||app===answering)return undefined;const owners=Object.values(slotAppStore(ctx)||{});return owners.includes(answering)?app:u` &&
-             `ndefined}function getViewToken(ctx,key){return ctx.state.slotToken[key]}function attachSharedModels(ctx,view){if(!view)return;if(ctx.state.oDeviceModel){view.setModel(ctx.state.oDeviceModel,"device")}` &&
-             `const messaging=Env.getMessaging?.();if(messaging){view.setModel(messaging.getMessageModel(),"message");messaging.registerObject(view,true)}}function getController(ctx,key){const slot=byKey(key);retur` &&
-             `n slot?ctx?.state[slot.controllerProp]:undefined}function keyOfController(controller){const state=controller?.ctx?.state;if(!state)return undefined;const slot=slots.find(s=>state[s.controllerProp]===c`.
-    result = result &&
-             `ontroller);return slot?slot.key:undefined}function byId(ctx,key,id){const slot=byKey(key);if(!slot)return undefined;const view=ctx?.state[slot.prop];if(!view)return undefined;if(slot.fragmentId)return` &&
-             ` Fragment.byId(fragmentIdOf(ctx,slot),id);return view.byId(id)}function resolveById(ctx,id){if(!id)return null;for(const slot of slots){const found=byId(ctx,slot.key,id);if(found)return found}return E` &&
-             `nv.getElementById(id)}function trackedModel(owner){const isOurs=m=>m?._z2ui5Tracked?m:undefined;if(!owner?.getModel)return undefined;return isOurs(owner.getModel())??isOurs(owner.getModel("http"))}fun` &&
-             `ction responseModel(ctx,oController){const app=ctx?.state?.oResponse?.APP;let oView;if(app){for(const slot of slots){if(getViewApp(ctx,slot.key)!==app)continue;const candidate=getView(ctx,slot.key);if` &&
-             `(candidate){oView=candidate;break}}}if(!oView)oView=oController?.getView?.();if(!oView)return undefined;return trackedModel(oView)??oView.getModel?.()}function containingSlotKey(ctx,element){const sta` &&
-             `te=ctx?.state;if(!state)return undefined;let current=element;while(current){for(const slot of slots){if(state[slot.prop]===current)return slot.key}current=current.getParent?.()}return undefined}functi` &&
-             `on byIdOfOwner(owner,id){const ctx=Context.of(owner);if(!ctx)return undefined;return byId(ctx,containingSlotKey(ctx,owner)??"MAIN",id)}function destroy(ctx,key){const slot=byKey(key);if(!slot||!ctx?.s` &&
-             `tate)return;for(const dep of slot.dependentSlots??[])destroy(ctx,dep);delete slotXmlStore(ctx)[key];delete slotAppStore(ctx)[key];delete ctx.state.slotToken[key];const view=ctx.state[slot.prop];if(!vi` &&
-             `ew)return;for(const inner of slot.containedSlots??[]){if(isInside(ctx.state[byKey(inner).prop],view))destroy(ctx,inner)}if(slot.fragmentId){try{if(view.close)view.close()}catch(e){Lib.logError(``ViewS` &&
-             `lots.destroy: view.close() failed for ${key}``,e)}}try{Env.getMessaging?.()?.unregisterObject(view)}catch(e){Lib.logError(``ViewSlots.destroy: unregisterObject failed for ${key}``,e)}try{view.destroy(` &&
-             `)}catch(e){Lib.logError(``ViewSlots.destroy: view.destroy() failed for ${key}``,e)}ctx.state[slot.prop]=null}function isInside(control,container){let node=control?.getParent?.();for(let depth=0;node&&` &&
-             `depth<200;depth++){if(node===container)return true;node=node.getParent?.()}return false}function detach(ctx,key){const slot=byKey(key);if(!slot||!ctx?.state)return undefined;for(const dep of slot.depe` &&
-             `ndentSlots??[])detach(ctx,dep);delete slotXmlStore(ctx)[key];delete slotAppStore(ctx)[key];delete ctx.state.slotToken[key];const view=ctx.state[slot.prop];if(!view)return undefined;try{Env.getMessagin` &&
-             `g?.()?.unregisterObject(view)}catch(e){Lib.logError(``ViewSlots.detach: unregisterObject failed for ${key}``,e)}ctx.state[slot.prop]=null;return view}return{slots,getView,getViewXml,getViewApp,foreign` &&
-             `App,getViewToken,setView,getController,keyOfController,byId,byIdOfOwner,ownId,fragmentIdOf,resolveById,containingSlotKey,trackedModel,responseModel,destroy,detach}});` && |\n| &&
+             `[key]=xml;slotAppStore(ctx)[key]=ctx.state.oResponse?.APP;ctx.state.slotToken[key]=ctx.state.oResponse?.TOKEN;delete ctx.state.slotLeaving[key];attachSharedModels(ctx,view)}function getViewXml(ctx,key` &&
+             `){return slotXmlStore(ctx)[key]}function slotXmlStore(ctx){return ctx.state.slotXml}function getViewApp(ctx,key){return slotAppStore(ctx)[key]}function slotAppStore(ctx){return ctx.state.slotApp}funct` &&
+             `ion foreignApp(ctx,key,app=getViewApp(ctx,key)){const answering=ctx?.state?.oResponse?.APP;if(!app||!answering||app===answering)return undefined;const owners=Object.values(slotAppStore(ctx)||{});retur` &&
+             `n owners.includes(answering)?app:undefined}function getViewToken(ctx,key){return ctx.state.slotToken[key]}function attachSharedModels(ctx,view){if(!view)return;if(ctx.state.oDeviceModel){view.setModel` &&
+             `(ctx.state.oDeviceModel,"device")}const messaging=Env.getMessaging?.();if(messaging){view.setModel(messaging.getMessageModel(),"message");messaging.registerObject(view,true)}}function getController(ct` &&
+             `x,key){const slot=byKey(key);return slot?ctx?.state[slot.controllerProp]:undefined}function keyOfController(controller){const state=controller?.ctx?.state;if(!state)return undefined;const slot=slots.f` &&
+             `ind(s=>state[s.controllerProp]===controller);return slot?slot.key:undefined}function byId(ctx,key,id){const slot=byKey(key);if(!slot)return undefined;const view=ctx?.state[slot.prop];if(!view)return u` &&
+             `ndefined;if(slot.fragmentId)return Fragment.byId(fragmentIdOf(ctx,slot),id);return view.byId(id)}function resolveById(ctx,id){if(!id)return null;for(const slot of slots){const found=byId(ctx,slot.key,` &&
+             `id);if(found)return found}return Env.getElementById(id)}function trackedModel(owner){const isOurs=m=>m?._z2ui5Tracked?m:undefined;if(!owner?.getModel)return undefined;return isOurs(owner.getModel())??` &&
+             `isOurs(owner.getModel("http"))}function responseModel(ctx,oController){const app=ctx?.state?.oResponse?.APP;let oView;if(app){for(const slot of slots){if(getViewApp(ctx,slot.key)!==app)continue;const ` &&
+             `candidate=getView(ctx,slot.key);if(candidate){oView=candidate;break}}}if(!oView)oView=oController?.getView?.();if(!oView)return undefined;return trackedModel(oView)??oView.getModel?.()}function contai` &&
+             `ningSlotKey(ctx,element){const state=ctx?.state;if(!state)return undefined;let current=element;while(current){for(const slot of slots){if(state[slot.prop]===current)return slot.key}current=current.get` &&
+             `Parent?.()}return undefined}function byIdOfOwner(owner,id){const ctx=Context.of(owner);if(!ctx)return undefined;return byId(ctx,containingSlotKey(ctx,owner)??"MAIN",id)}function destroy(ctx,key){const` &&
+             ` slot=byKey(key);if(!slot||!ctx?.state)return;for(const dep of slot.dependentSlots??[])destroy(ctx,dep);delete slotXmlStore(ctx)[key];delete slotAppStore(ctx)[key];delete ctx.state.slotToken[key];dele` &&
+             `te ctx.state.slotLeaving[key];const view=ctx.state[slot.prop];if(!view)return;for(const inner of slot.containedSlots??[]){if(isInside(ctx.state[byKey(inner).prop],view))destroy(ctx,inner)}if(slot.frag` &&
+             `mentId){try{if(view.close)view.close()}catch(e){Lib.logError(``ViewSlots.destroy: view.close() failed for ${key}``,e)}}try{Env.getMessaging?.()?.unregisterObject(view)}catch(e){Lib.logError(``ViewSlot` &&
+             `s.destroy: unregisterObject failed for ${key}``,e)}try{view.destroy()}catch(e){Lib.logError(``ViewSlots.destroy: view.destroy() failed for ${key}``,e)}ctx.state[slot.prop]=null}function isInside(contr` &&
+             `ol,container){let node=control?.getParent?.();for(let depth=0;node&&depth<200;depth++){if(node===container)return true;node=node.getParent?.()}return false}function detach(ctx,key){const slot=byKey(ke` &&
+             `y);if(!slot||!ctx?.state)return undefined;for(const dep of slot.dependentSlots??[])detach(ctx,dep);delete slotXmlStore(ctx)[key];delete slotAppStore(ctx)[key];delete ctx.state.slotToken[key];const vie` &&
+             `w=ctx.state[slot.prop];if(!view)return undefined;ctx.state.slotLeaving[key]=view;try{Env.getMessaging?.()?.unregisterObject(view)}catch(e){Lib.logError(``ViewSlots.detach: unregisterObject failed for ` &&
+             `${key}``,e)}ctx.state[slot.prop]=null;return view}return{slots,getView,getViewXml,getViewApp,foreignApp,getViewToken,setView,getController,keyOfController,byId,byIdOfOwner,ownId,fragmentIdOf,resolveBy` &&
+             `Id,containingSlotKey,trackedModel,responseModel,destroy,detach}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/BindingCall.js": function(){sap.ui.define(["sap/ui/model/Filter","sap/ui/model/FilterOperator","sap/ui/model/Sorter","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/actio` &&
@@ -11239,42 +11779,44 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `      "z2ui5/core/actions/Browser.js": function(){sap.ui.define(["sap/m/MessageBox","sap/m/library","sap/ui/util/Storage","z2ui5/core/Router","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(MessageBox,mobil` &&
              `eLibrary,Storage,Router,Lib,ViewSlots)=>{"use strict";const _URLHelper=mobileLibrary.URLHelper;function evClipboardCopy(oController,args){const value=args[1];let text=value;if(value===null||value===un` &&
              `defined)text="";else if(typeof value==="object")text=JSON.stringify(value);Lib.copyToClipboard(text)}const ACTIVE_DATA_MIME=/^data:\s*(text\/html|application\/xhtml|text\/xml|image\/svg)/i;const ACTIV` &&
-             `E_FILE_EXTENSION=/\.(html?|shtml|xht(ml)?|svgz?|hta|mht(ml)?)\s*$/i;const UNSAFE_FILENAME_CHARS=/[\\/:*?"<>|\x00-\x1f]/g;function evDownloadB64File(oController,args){if(!Lib.isSafeDownloadURL(args[1])` &&
-             `){Lib.logError("DOWNLOAD_B64_FILE: blocked unsafe URL");return}const href=new URL(args[1],window.location.origin).href;if(ACTIVE_DATA_MIME.test(href)){Lib.logError("DOWNLOAD_B64_FILE: blocked active d` &&
-             `ata: MIME type");return}const filename=String(args[2]||"").replace(UNSAFE_FILENAME_CHARS,"_");if(ACTIVE_FILE_EXTENSION.test(filename)){Lib.logError("DOWNLOAD_B64_FILE: blocked active file extension");` &&
-             `return}const a=document.createElement("a");a.href=args[1];a.download=filename;const parsed=new URL(href);if((parsed.protocol==="http:"||parsed.protocol==="https:")&&parsed.origin!==window.location.ori` &&
-             `gin){a.target="_blank";a.rel="noopener noreferrer"}document.body.appendChild(a);a.click();document.body.removeChild(a)}function boundPayload(oController,raw,action){if(raw==null||typeof raw!=="string"` &&
-             `)return raw;const path=Lib.modelPathOf(raw);if(!path){Lib.logError(``${action}: '${raw}' is neither a payload nor a model path``);return undefined}const oModel=ViewSlots.responseModel(oController?.ctx` &&
-             `,oController);const value=oModel?.getProperty(path);if(value==null){Lib.logError(``${action}: nothing bound at the model path '${path}'``)}return value}function evStoreData(oController,args){const pay` &&
-             `load=boundPayload(oController,args[1],"STORE_DATA");if(payload==null){if(args[1]==null){Lib.logError("STORE_DATA: no payload - pass the storage structure or its model path")}return}const{TYPE,PREFIX,V` &&
-             `ALUE,KEY}=payload;try{const storageType=Lib.resolveStorageType(Storage,TYPE,"STORE_DATA","writing to");const oStorage=new Storage(storageType,PREFIX);if(VALUE===""||VALUE==null){oStorage.remove(KEY)}e` &&
-             `lse{oStorage.put(KEY,VALUE)}}catch(e){Lib.logError(``STORE_DATA: storage operation failed for key '${KEY}'``,e)}}function evHashBack(oController,args){Router.navBack(oController?.ctx,args?args[1]:unde` &&
-             `fined)}function evLocationReload(oController,args){if(Lib.isValidRedirectURL(args[1])){window.location.href=args[1]}else{MessageBox.error("Invalid redirect URL. Only relative URLs to the same domain a` &&
-             `re allowed.")}}function evSystemLogout(oController,args){const explicitUrl=args[1];const logoutUrl=explicitUrl||"/sap/public/bc/icf/logoff";try{const container=oController?.ctx?.state.oLaunchpad?.Cont` &&
-             `ainer;if(container?.logout&&!explicitUrl){container.logout();return}}catch(e){Lib.logError("SYSTEM_LOGOUT: ushell logout failed",e)}logoutViaBspTerminate(logoutUrl)}function logoutViaBspTerminate(logo` &&
-             `utUrl){const path=window.location.pathname;if(!path.startsWith("/sap/bc/bsp/")){redirectToLogout(logoutUrl);return}const bspKill=``${path}?sap-sessioncmd=logoff``;let done=false;let frame;const finish` &&
-             `=()=>{if(done)return;done=true;if(frame){try{frame.remove()}catch{}frame=null}redirectToLogout(logoutUrl)};try{frame=document.createElement("iframe");frame.style.display="none";frame.src=bspKill;frame` &&
-             `.addEventListener("load",finish);document.body.appendChild(frame)}catch(e){Lib.logError("SYSTEM_LOGOUT: BSP terminate iframe failed",e);finish();return}setTimeout(finish,1500)}function redirectToLogou` &&
-             `t(logoutUrl){if(Lib.isValidRedirectURL(logoutUrl)){window.location.href=logoutUrl}else{MessageBox.error("Invalid logout URL. Only relative URLs to the same domain are allowed.")}}function evOpenNewTab` &&
-             `(oController,args){if(!Lib.isValidRedirectURL(args[1])){MessageBox.error("Invalid URL. Only relative URLs to the same domain are allowed.");return}window.open(args[1],"_blank","noopener,noreferrer")}f` &&
-             `unction evUrlHelper(oController,args){const params=typeof args[2]==="string"?boundPayload(oController,args[2],"URLHELPER"):args[2]??{};if(params==null)return;const hasCrLf=v=>typeof v==="string"&&/[\r` &&
-             `\n]/.test(v);if(Object.values(params).some(hasCrLf)){Lib.logError("URLHELPER: blocked CR/LF in parameters");return}const actions={REDIRECT:()=>{if(!Lib.isSafeRedirectProtocol(params.URL)){MessageBox.e` &&
-             `rror("Invalid redirect URL. Only http/https protocols are allowed.");return}if(params.NEW_WINDOW){window.open(params.URL,"_blank","noopener,noreferrer");return}_URLHelper.redirect(params.URL,false)},T` &&
-             `RIGGER_EMAIL:()=>_URLHelper.triggerEmail(params.EMAIL,params.SUBJECT,params.BODY,params.CC,params.BCC,params.NEW_WINDOW),TRIGGER_SMS:()=>_URLHelper.triggerSms(params.TEL,params.TEXT,params.NEW_WINDOW)` &&
-             `,TRIGGER_TEL:()=>_URLHelper.triggerTel(params.TEL)};Object.setPrototypeOf(actions,null);try{const fn=actions[args[1]];if(fn)fn()}catch(e){Lib.logError(``URLHELPER: '${args[1]}' failed``,e)}}function o` &&
-             `wnsPage(oController){return oController?.ctx?.state?.ownsPage!==false}function evSetTitle(oController,args){if(!ownsPage(oController))return;const title=Lib.toText(args[1]);Lib.setShellTitle(oControll` &&
-             `er?.ctx,title,"SET_TITLE");try{document.title=title}catch(e){Lib.logError("SET_TITLE: setting document.title failed",e)}}function evSetFavicon(oController,args){if(!ownsPage(oController))return;const ` &&
-             `href=Lib.toText(args[1]);if(!Lib.isSafeDownloadURL(href)){Lib.logError(``SET_FAVICON: refused unsafe URL "${href}"``);return}try{const existing=document.head.querySelector('link[rel~="icon"]');if(exis` &&
-             `ting){existing.href=href;return}const link=document.createElement("link");link.rel="icon";link.href=href;document.head.appendChild(link)}catch(e){Lib.logError("SET_FAVICON: setting the favicon failed"` &&
-             `,e)}}const DENSITY_CLASSES={compact:"sapUiSizeCompact",cozy:"sapUiSizeCozy"};function evSetContentDensity(oController,args){if(!ownsPage(oController))return;const density=Lib.toText(args[1]).trim().to` &&
-             `LowerCase();if(!Object.prototype.hasOwnProperty.call(DENSITY_CLASSES,density)){Lib.logError(``SET_CONTENT_DENSITY: unknown density "${Lib.toText(args[1])}" - compact or cozy``);return}try{const classe` &&
-             `s=document.body.classList;for(const[name,cls]of Object.entries(DENSITY_CLASSES)){if(name===density)classes.add(cls);else classes.remove(cls)}}catch(e){Lib.logError("SET_CONTENT_DENSITY: setting the cl` &&
-             `ass failed",e)}}function evPlayAudio(oController,args){if(!Lib.isSafeDownloadURL(args[1])){Lib.logError("PLAY_AUDIO: blocked unsafe audio URL");return}try{const playing=new Audio(args[1]).play();if(pl` &&
-             `aying?.catch){playing.catch(e=>Lib.logError(``PLAY_AUDIO: failed for '${args[1]}'``,e))}}catch(e){Lib.logError(``PLAY_AUDIO: failed for '${args[1]}'``,e)}}const handlers={CLIPBOARD_COPY:evClipboardCop` &&
-             `y,DOWNLOAD_B64_FILE:evDownloadB64File,STORE_DATA:evStoreData,HASH_BACK:evHashBack,LOCATION_RELOAD:evLocationReload,SYSTEM_LOGOUT:evSystemLogout,OPEN_NEW_TAB:evOpenNewTab,URLHELPER:evUrlHelper,SET_TITL` &&
-             `E:evSetTitle,SET_FAVICON:evSetFavicon,SET_CONTENT_DENSITY:evSetContentDensity,PLAY_AUDIO:evPlayAudio};return{handlers}});` && |\n| &&
-             `` && |\n|.
+             `E_FILE_EXTENSION=/\.(html?|shtml|xht(ml)?|svgz?|hta|mht(ml)?)[\s.]*$/i;const UNSAFE_FILENAME_CHARS=/[\\/:*?"<>|\x00-\x1f]/g;function evDownloadB64File(oController,args){if(!Lib.isSafeDownloadURL(args[` &&
+             `1])){Lib.logError("DOWNLOAD_B64_FILE: blocked unsafe URL");return}const href=new URL(args[1],window.location.origin).href;if(ACTIVE_DATA_MIME.test(href)){Lib.logError("DOWNLOAD_B64_FILE: blocked activ` &&
+             `e data: MIME type");return}const filename=String(args[2]||"").replace(UNSAFE_FILENAME_CHARS,"_");if(ACTIVE_FILE_EXTENSION.test(filename)){Lib.logError("DOWNLOAD_B64_FILE: blocked active file extension` &&
+             `");return}const a=document.createElement("a");a.href=args[1];a.download=filename;const parsed=new URL(href);if((parsed.protocol==="http:"||parsed.protocol==="https:")&&parsed.origin!==window.location.` &&
+             `origin){a.target="_blank";a.rel="noopener noreferrer"}document.body.appendChild(a);a.click();document.body.removeChild(a)}function boundPayload(oController,raw,action){if(raw==null||typeof raw!=="stri` &&
+             `ng")return raw;const path=Lib.modelPathOf(raw);if(!path){Lib.logError(``${action}: '${raw}' is neither a payload nor a model path``);return undefined}const oModel=ViewSlots.responseModel(oController?.` &&
+             `ctx,oController);const value=oModel?.getProperty(path);if(value==null){Lib.logError(``${action}: nothing bound at the model path '${path}'``)}return value}function evStoreData(oController,args){const ` &&
+             `payload=boundPayload(oController,args[1],"STORE_DATA");if(payload==null){if(args[1]==null){Lib.logError("STORE_DATA: no payload - pass the storage structure or its model path")}return}const{TYPE,PREFI` &&
+             `X,VALUE,KEY}=payload;try{const storageType=Lib.resolveStorageType(Storage,TYPE,"STORE_DATA","writing to");const oStorage=new Storage(storageType,PREFIX);if(VALUE===""||VALUE==null){oStorage.remove(KEY` &&
+             `)}else{oStorage.put(KEY,VALUE)}}catch(e){Lib.logError(``STORE_DATA: storage operation failed for key '${KEY}'``,e)}}function evHashBack(oController,args){Router.navBack(oController?.ctx,args?args[1]:u`.
     result = result &&
+             `ndefined)}function evLocationReload(oController,args){if(Lib.isValidRedirectURL(args[1])){window.location.href=args[1]}else{MessageBox.error("Invalid redirect URL. Only relative URLs to the same domai` &&
+             `n are allowed.")}}function evSystemLogout(oController,args){const explicitUrl=args[1];const logoutUrl=explicitUrl||"/sap/public/bc/icf/logoff";try{const container=oController?.ctx?.state.oLaunchpad?.C` &&
+             `ontainer;if(container?.logout&&!explicitUrl){container.logout();return}}catch(e){Lib.logError("SYSTEM_LOGOUT: ushell logout failed",e)}logoutViaBspTerminate(logoutUrl)}function logoutViaBspTerminate(l` &&
+             `ogoutUrl){const path=window.location.pathname;if(!path.startsWith("/sap/bc/bsp/")){redirectToLogout(logoutUrl);return}const bspKill=``${path}?sap-sessioncmd=logoff``;let done=false;let frame;const fin` &&
+             `ish=()=>{if(done)return;done=true;if(frame){try{frame.remove()}catch{}frame=null}redirectToLogout(logoutUrl)};try{frame=document.createElement("iframe");frame.style.display="none";frame.src=bspKill;fr` &&
+             `ame.addEventListener("load",finish);document.body.appendChild(frame)}catch(e){Lib.logError("SYSTEM_LOGOUT: BSP terminate iframe failed",e);finish();return}setTimeout(finish,1500)}function redirectToLo` &&
+             `gout(logoutUrl){if(Lib.isValidRedirectURL(logoutUrl)){window.location.href=logoutUrl}else{MessageBox.error("Invalid logout URL. Only relative URLs to the same domain are allowed.")}}function evOpenNew` &&
+             `Tab(oController,args){if(!Lib.isValidRedirectURL(args[1])){MessageBox.error("Invalid URL. Only relative URLs to the same domain are allowed.");return}window.open(args[1],"_blank","noopener,noreferrer"` &&
+             `)}function evUrlHelper(oController,args){const params=typeof args[2]==="string"?boundPayload(oController,args[2],"URLHELPER"):args[2]??{};if(params==null)return;const MESSAGE_TEXT={BODY:true,TEXT:true` &&
+             `};const hasCrLf=([key,v])=>!MESSAGE_TEXT[key]&&typeof v==="string"&&/[\r\n]/.test(v);if(Object.entries(params).some(hasCrLf)){Lib.logError("URLHELPER: blocked CR/LF in parameters");return}const encode` &&
+             `Message=text=>encodeURIComponent(String(text).split(/\r\n|\r|\n/).join("\r\n"));const actions={REDIRECT:()=>{if(!Lib.isSafeRedirectProtocol(params.URL)){MessageBox.error("Invalid redirect URL. Only ht` &&
+             `tp/https protocols are allowed.");return}if(params.NEW_WINDOW){window.open(params.URL,"_blank","noopener,noreferrer");return}_URLHelper.redirect(params.URL,false)},TRIGGER_EMAIL:()=>_URLHelper.redirec` &&
+             `t(_URLHelper.normalizeEmail(params.EMAIL,params.SUBJECT,params.BODY,params.CC,params.BCC),Boolean(params.NEW_WINDOW)),TRIGGER_SMS:()=>{let url=_URLHelper.normalizeSms(params.TEL);if(typeof params.TEXT` &&
+             `==="string"&&params.TEXT!==""){url+=``?body=${encodeMessage(params.TEXT)}``}_URLHelper.redirect(url,Boolean(params.NEW_WINDOW))},TRIGGER_TEL:()=>_URLHelper.triggerTel(params.TEL)};Object.setPrototypeO` &&
+             `f(actions,null);try{const fn=actions[args[1]];if(fn)fn()}catch(e){Lib.logError(``URLHELPER: '${args[1]}' failed``,e)}}function ownsPage(oController){return oController?.ctx?.state?.ownsPage!==false}fu` &&
+             `nction evSetTitle(oController,args){if(!ownsPage(oController))return;const title=Lib.toText(args[1]);Lib.setShellTitle(oController?.ctx,title,"SET_TITLE");try{document.title=title}catch(e){Lib.logErro` &&
+             `r("SET_TITLE: setting document.title failed",e)}}function evSetFavicon(oController,args){if(!ownsPage(oController))return;const href=Lib.toText(args[1]);if(!Lib.isSafeDownloadURL(href)){Lib.logError(` &&
+             ```SET_FAVICON: refused unsafe URL "${href}"``);return}try{const existing=document.head.querySelector('link[rel~="icon"]');if(existing){existing.href=href;return}const link=document.createElement("link` &&
+             `");link.rel="icon";link.href=href;document.head.appendChild(link)}catch(e){Lib.logError("SET_FAVICON: setting the favicon failed",e)}}const DENSITY_CLASSES={compact:"sapUiSizeCompact",cozy:"sapUiSizeC` &&
+             `ozy"};function evSetContentDensity(oController,args){if(!ownsPage(oController))return;const density=Lib.toText(args[1]).trim().toLowerCase();if(!Object.prototype.hasOwnProperty.call(DENSITY_CLASSES,de` &&
+             `nsity)){Lib.logError(``SET_CONTENT_DENSITY: unknown density "${Lib.toText(args[1])}" - compact or cozy``);return}try{const classes=document.body.classList;for(const[name,cls]of Object.entries(DENSITY_` &&
+             `CLASSES)){if(name===density)classes.add(cls);else classes.remove(cls)}}catch(e){Lib.logError("SET_CONTENT_DENSITY: setting the class failed",e)}}function evPlayAudio(oController,args){if(!Lib.isSafeDo` &&
+             `wnloadURL(args[1])){Lib.logError("PLAY_AUDIO: blocked unsafe audio URL");return}try{const playing=new Audio(args[1]).play();if(playing?.catch){playing.catch(e=>Lib.logError(``PLAY_AUDIO: failed for '$` &&
+             `{args[1]}'``,e))}}catch(e){Lib.logError(``PLAY_AUDIO: failed for '${args[1]}'``,e)}}const handlers={CLIPBOARD_COPY:evClipboardCopy,DOWNLOAD_B64_FILE:evDownloadB64File,STORE_DATA:evStoreData,HASH_BACK:` &&
+             `evHashBack,LOCATION_RELOAD:evLocationReload,SYSTEM_LOGOUT:evSystemLogout,OPEN_NEW_TAB:evOpenNewTab,URLHELPER:evUrlHelper,SET_TITLE:evSetTitle,SET_FAVICON:evSetFavicon,SET_CONTENT_DENSITY:evSetContentD` &&
+             `ensity,PLAY_AUDIO:evPlayAudio};return{handlers}});` && |\n| &&
+             `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/ControlCall.js": function(){sap.ui.define(["sap/m/MessageBox","sap/ui/core/BusyIndicator","sap/ui/core/Popup","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","z2ui5/` &&
              `core/ScrollFocus"],(MessageBox,BusyIndicator,CorePopup,Lib,Env,ViewSlots,ScrollFocus)=>{"use strict";let MessageToast;sap.ui.require(["sap/m/MessageToast"],MT=>{MessageToast=MT});function applyToastCl` &&
@@ -11290,72 +11832,73 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `;o.onClose=sAction=>Lib.dispatchWhenIdle(oController,[aEvent,actionOf.get(sAction)??sAction])}if(o.details){o.details=Lib.sanitizeMessageDetails(o.details);if(!o.id)o.id=``z2ui5MessageBox${++iBoxNo}``` &&
              `}if(o.dependentOn){const oDependentOn=ViewSlots.resolveById(oController?.ctx,o.dependentOn);if(oDependentOn)o.dependentOn=oDependentOn;else delete o.dependentOn}let showFn=MessageBox[sType];if(typeof ` &&
              `showFn!=="function"){Lib.logError(``ControlCall: unknown message box type '${sType}', shown via show()``);showFn=MessageBox.show}if(Object.keys(o).length)showFn(sText,o);else showFn(sText);if(o.detail` &&
-             `s)expandBoxDetails(o.id,o.details)}const CONTROL_METHODS={to:["pageId","string"],back:[],backToPage:["pageId"],toDetail:["controlId"],toMaster:["controlId"],backDetail:[],backMaster:[],setMode:["strin` &&
-             `g"],navigateBack:[],focus:[],scrollToIndex:["int"],scrollTo:["int","int"],open:["string"],close:[],setExpanded:["bool"],discardProgress:["controlId"],setNextStep:["controlId"],setCurrentStep:["control` &&
-             `Id"],goToStep:["controlId","bool"],openBy:["anchor"],toggleBy:["anchor"],setActivePage:["controlId"],expandToLevel:["int"],collapseAll:[],expandSelected:[],collapseSelected:[],setHiddenInPopin:["objec` &&
-             `t"],setSticky:["object"],setSelectedSection:["controlIdOrNull"],setSelectedItem:["controlIdOrNull"],setP13nData:["object"],setBadgeMinValue:["int"],setBadgeMaxValue:["int"],css:["string","string"],ena` &&
-             `blePostButton:["bool"],addStyleClass:["string"],removeStyleClass:["string"],toggleStyleClass:["string"],setAsyncURLHandler:["string"]};Object.setPrototypeOf(CONTROL_METHODS,null);const URL_POLICIES={A` &&
-             `LLOW_ALL:()=>true,RELATIVE_ONLY:url=>!isAbsoluteUrl(url),DENY_ALL:()=>false};const CSS_PROPERTIES=["width","min-width","max-width","height","min-height","max-height","color","background-color","font-s` &&
-             `ize","opacity"];const URL_PROBE_BASE=new URL("https://z2ui5.invalid/");function isAbsoluteUrl(url){try{return new URL(String(url??""),URL_PROBE_BASE).origin!==URL_PROBE_BASE.origin}catch{return true}}` &&
-             `const CONTROL_METHOD_DENY_EXACT=["destroy","exit","fireEvent","clone","applySettings","setAggregation","addAggregation","insertAggregation","removeAggregation","removeAllAggregation","destroyAggregati` &&
-             `on","setAssociation","addAssociation","removeAssociation","removeAllAssociation"];const CONTROL_METHOD_DENY_PREFIXES=["_","bind","unbind","attach","detach","addDependent","placeAt","rerender","invalid` &&
-             `ate","setModel","setBinding","setParent"];const CONTROL_METHOD_DENY=new RegExp("^("+CONTROL_METHOD_DENY_PREFIXES.join("|")+")");const CONTROL_METHOD_DENY_SET=new Set(CONTROL_METHOD_DENY_EXACT);functio` &&
-             `n isSafeControlMethod(method){return typeof method==="string"&&method.length>0&&!CONTROL_METHOD_DENY_SET.has(method)&&!CONTROL_METHOD_DENY.test(method)}const GLOBAL_TARGETS={MESSAGE_TOAST:{get:()=>Mes` &&
-             `sageToast,methods:{show:["string"]},display:(oController,method,aArgs,mOptions)=>showToast(aArgs[0],mOptions,oController)},MESSAGE_BOX:{get:()=>MessageBox,methods:{show:["string"],alert:["string"],con` &&
-             `firm:["string"],information:["string"],warning:["string"],error:["string"],success:["string"]},display:(oController,method,aArgs,mOptions)=>showBox(method,aArgs[0],mOptions,oController)},VIEW_SLOTS:{g` &&
-             `et:()=>ViewSlots,methods:{destroy:["string"]},display:(oController,method,aArgs)=>ViewSlots.destroy(oController?.ctx,aArgs[0])},BUSY_INDICATOR:{get:()=>BusyIndicator,methods:{show:["int"],hide:[]},dis` &&
-             `play:(oController,method,aArgs)=>{if(method==="hide"){Lib.hideBusy(oController?.ctx);return}const delay=aArgs.length?Number(aArgs[0]):undefined;Lib.showBusy(oController?.ctx,Number.isFinite(delay)?del` &&
-             `ay:undefined)}},ICON_POOL:{get:()=>sap.ui.require("sap/ui/core/IconPool"),methods:{registerFont:["string","string"]},display:(oController,method,aArgs,mOptions,oIconPool)=>registerIconFont(oIconPool,a` &&
-             `Args[0],aArgs[1])},THEMING:{get:()=>Env.getThemingModule(),methods:{setTheme:["string"]}},POPUP:{get:()=>CorePopup,methods:{setWithinArea:["within"]}},INVISIBLE_MESSAGE:{get:()=>true,methods:{announce` &&
-             `:["string","string"]},display:(oController,method,aArgs)=>announceInvisible(oController,method,aArgs)},FORMATTING:{get:()=>sap.ui.require("sap/base/i18n/Formatting"),methods:{setCustomCurrencies:["obj` &&
-             `ect"],addCustomCurrencies:["object"]}}};Object.setPrototypeOf(GLOBAL_TARGETS,null);const AGG_ITEM=/^([^/]+)\/([A-Za-z_][\w]*)\/(\d+)$/;function resolveControl(raw,view,ctx){const byId=id=>view&&ViewSl` &&
-             `ots.byId(ctx,view.toUpperCase(),id)||ViewSlots.resolveById(ctx,id);const m=AGG_ITEM.exec(String(raw??""));if(!m)return byId(raw);const owner=byId(m[1]);if(!owner||typeof owner.getAggregation!=="functi` &&
-             `on"){Lib.logError(``aggregation item '${raw}': no control '${m[1]}'``);return null}const items=owner.getAggregation(m[2]);if(!Array.isArray(items)){Lib.logError(``aggregation item '${raw}': '${m[2]}' ` &&
-             `is no multiple aggregation of ${m[1]}``);return null}const item=items[Number(m[3])];if(!item){Lib.logError(``aggregation item '${raw}': ${m[2]} has ${items.length} item(s)``);return null}return item}f` &&
-             `unction resolveControlOrNull(raw,view,ctx){if(raw===""||raw===undefined||raw===null)return null;return resolveControl(raw,view,ctx)||null}function castArg(kind,raw,view,ctx){switch(kind){case"int":ret` &&
-             `urn Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;case"controlId":return resolveControl(raw,view,ctx);case"pageId":{const page=resolveControl(raw,view,ctx);if(page&&typeof page.get` &&
-             `Id==="function")return page.getId();Lib.logError(``CONTROL_CALL: no control '${raw}' for the page argument``);return raw}case"controlIdOrNull":return resolveControlOrNull(raw,view,ctx);case"anchor":re` &&
-             `turn resolveControl(raw,view,ctx);case"within":return resolveControlOrNull(raw,view,ctx);case"object":if(raw&&typeof raw==="object")return raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_C` &&
-             `ALL: malformed object argument '${raw}'``);return{}}default:return raw}}function castArgAuto(raw){if(raw==="X"||raw==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}f` &&
-             `unction setsStringProperty(control,method){if(!control||typeof method!=="string"||!/^set[A-Z]/.test(method))return false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLow` &&
-             `erCase()+method.slice(4)];if(!prop)return false;const primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.();return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["co` &&
-             `ntrolIdOrNull","within"];function castArgs(kinds,rawArgs,view,target,ctx){if(kinds===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepSt` &&
-             `ring?raw:castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NULLABLE_KINDS.includes(kinds[count]))count++;return kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx))` &&
-             `}const registeredIconFonts=new Set;function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a fontFamily AND a fontURI");return}if(r` &&
-             `egisteredIconFonts.has(fontFamily))return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,fontURI:uri});registeredIconFonts.add(fon` &&
-             `tFamily)}function selectedIndicesOf(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedItems==="function"&&typeof control.inde` &&
-             `xOfItem==="function"){return control.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oController,fn){const guarded=()=>{if(!Lib.i` &&
-             `sControllerAlive(oController))return;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}function pseudoToggleBy({control,id,view` &&
-             `,kinds,args,oController}){if(!control||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),` &&
-             `view,undefined,oController?.ctx)[0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseudoOpenBy({control,id,view,kinds,args,oCo` &&
-             `ntroller}){if(!control||typeof control.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${id}'``);return}const anchor=castArgs(kin` &&
-             `ds,args.slice(4),view,undefined,oController?.ctx)[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);else control.open(false,anchor,"begin top",` &&
-             `"begin bottom",anchor)})}function pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``CONTROL_BY_ID: css property '${args[4]}' n` &&
-             `ot allowed (allowed: ${CSS_PROPERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has no DOM ref``);return}el.style.setProperty` &&
-             `(prop,String(args[5]??""))}function pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof control[op]!=="function"){Lib.logError(``CONTRO` &&
-             `L_BY_ID: '${method}' not callable on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${method}' - control '${id}' exposes no select` &&
-             `ion``);return}if(indices.length)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const isAllowed=URL_POLICIES[policy];if(!isAllo` &&
-             `wed){Lib.logError(``CONTROL_BY_ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.setAsyncURLHandler!=="function"){Lib.logErro` &&
-             `r(``CONTROL_BY_ID: 'setAsyncURLHandler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllowed(config.url),id:config.id})})}function ` &&
-             `isRootPrototypeMethod(obj,method){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPrototypeOf(owner)}return!!owner&&Object.get` &&
-             `PrototypeOf(owner)===null}const PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseudoExpandCollapse,collapseSelected:pseudoE` &&
-             `xpandCollapse,setAsyncURLHandler:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[method];if(!kinds){if(!isSafeControlMetho` &&
-             `d(method)){Lib.logError(``CONTROL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMoveFocus(ctx))return;const control=resolve` &&
-             `Control(id,view,ctx);const pseudo=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``CONTROL_BY_ID: no control '${id}'${view?` &&
-             ``` in view '${view}'``:""} - '${method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof control[method]!=="function"){Lib.logEr` &&
-             `ror(``CONTROL_BY_ID: '${method}' not callable on control '${id}'``);return}control[method](...castArgs(kinds,args.slice(4),view,{control,method},ctx))}function announceInvisible(oController,method,aAr` &&
-             `gs){const name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInst` &&
-             `ance?.();if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{obj[method](...castArgs(kinds,aArgs,undefined,undefined,oController?.ctx))}}catc` &&
-             `h(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``,e);resolve()})});return announced}function evContr` &&
-             `olCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.prototype.hasOwnProperty.call(target.methods,method)?target.methods[method]:undefined;if(` &&
-             `!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);return}let raw=args` &&
-             `.slice(3);let mOptions;if(target.display){const last=raw[raw.length-1];if(last&&typeof last==="object"){mOptions=last;raw=raw.slice(0,-1)}}if(kinds.length===1&&kinds[0]==="string"&&raw.length>1){raw=[` &&
-             `formatTemplate(String(raw[0]),raw.slice(1))]}if(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${nam` &&
-             `e}.${method}' not available``);return}obj[method](...castArgs(kinds,raw,undefined,undefined,oController?.ctx))}function formatTemplate(tpl,values){return tpl.replace(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/` &&
-             `g,(m,i,tText,fText)=>{const n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|undefined|null)$/i.test(v);return truthy?t`.
+             `s)expandBoxDetails(o.id,o.details)}const CONTROL_METHODS={to:["pageId","string"],back:[],backToPage:["pageId"],toDetail:["controlId","string"],toMaster:["controlId","string"],backDetail:[],backMaster:` &&
+             `[],setMode:["string"],navigateBack:[],focus:[],scrollToIndex:["int"],scrollTo:["int","int"],open:["string"],close:[],setExpanded:["bool"],discardProgress:["controlId"],setNextStep:["controlId"],setCur` &&
+             `rentStep:["controlId"],goToStep:["controlId","bool"],openBy:["anchor"],toggleBy:["anchor"],setActivePage:["controlId"],expandToLevel:["int"],collapseAll:[],expandSelected:[],collapseSelected:[],setHid` &&
+             `denInPopin:["object"],setSticky:["object"],setSelectedSection:["controlIdOrNull"],setSelectedItem:["controlIdOrNull"],setP13nData:["object"],setBadgeMinValue:["int"],setBadgeMaxValue:["int"],css:["str` &&
+             `ing","string"],enablePostButton:["bool"],addStyleClass:["string"],removeStyleClass:["string"],toggleStyleClass:["string"],setAsyncURLHandler:["string"]};Object.setPrototypeOf(CONTROL_METHODS,null);con` &&
+             `st URL_POLICIES={ALLOW_ALL:()=>true,RELATIVE_ONLY:url=>!isAbsoluteUrl(url),DENY_ALL:()=>false};const CSS_PROPERTIES=["width","min-width","max-width","height","min-height","max-height","color","backgro` &&
+             `und-color","font-size","opacity"];const URL_PROBE_BASE=new URL("https://z2ui5.invalid/");function isAbsoluteUrl(url){try{return new URL(String(url??""),URL_PROBE_BASE).origin!==URL_PROBE_BASE.origin}c` &&
+             `atch{return true}}const CONTROL_METHOD_DENY_EXACT=["destroy","exit","init","onBeforeRendering","onAfterRendering","fireEvent","clone","applySettings","setAggregation","addAggregation","insertAggregati` &&
+             `on","removeAggregation","removeAllAggregation","destroyAggregation","setAssociation","addAssociation","removeAssociation","removeAllAssociation"];const CONTROL_METHOD_DENY_PREFIXES=["_","bind","unbind` &&
+             `","attach","detach","addDependent","placeAt","rerender","invalidate","setModel","setBinding","setParent"];const CONTROL_METHOD_DENY=new RegExp("^("+CONTROL_METHOD_DENY_PREFIXES.join("|")+")");const CO` &&
+             `NTROL_METHOD_DENY_SET=new Set(CONTROL_METHOD_DENY_EXACT);function isSafeControlMethod(method){return typeof method==="string"&&method.length>0&&!CONTROL_METHOD_DENY_SET.has(method)&&!CONTROL_METHOD_DE` &&
+             `NY.test(method)}const GLOBAL_TARGETS={MESSAGE_TOAST:{get:()=>MessageToast,methods:{show:["string"]},display:(oController,method,aArgs,mOptions)=>showToast(aArgs[0],mOptions,oController)},MESSAGE_BOX:{` &&
+             `get:()=>MessageBox,methods:{show:["string"],alert:["string"],confirm:["string"],information:["string"],warning:["string"],error:["string"],success:["string"]},display:(oController,method,aArgs,mOption` &&
+             `s)=>showBox(method,aArgs[0],mOptions,oController)},VIEW_SLOTS:{get:()=>ViewSlots,methods:{destroy:["string"]},display:(oController,method,aArgs)=>ViewSlots.destroy(oController?.ctx,aArgs[0])},BUSY_IND` &&
+             `ICATOR:{get:()=>BusyIndicator,methods:{show:["int"],hide:[]},display:(oController,method,aArgs)=>{if(method==="hide"){Lib.hideBusy(oController?.ctx);return}const delay=aArgs.length?Number(aArgs[0]):un` &&
+             `defined;Lib.showBusy(oController?.ctx,Number.isFinite(delay)?delay:undefined)}},ICON_POOL:{get:()=>sap.ui.require("sap/ui/core/IconPool"),methods:{registerFont:["string","string"]},display:(oControlle` &&
+             `r,method,aArgs,mOptions,oIconPool)=>registerIconFont(oIconPool,aArgs[0],aArgs[1])},THEMING:{get:()=>Env.getThemingModule(),methods:{setTheme:["string"]}},POPUP:{get:()=>CorePopup,methods:{setWithinAre` &&
+             `a:["within"]}},INVISIBLE_MESSAGE:{get:()=>true,methods:{announce:["string","string"]},display:(oController,method,aArgs)=>announceInvisible(oController,method,aArgs)},FORMATTING:{get:()=>sap.ui.requir` &&
+             `e("sap/base/i18n/Formatting"),methods:{setCustomCurrencies:["object"],addCustomCurrencies:["object"]}}};Object.setPrototypeOf(GLOBAL_TARGETS,null);const AGG_ITEM=/^([^/]+)\/([A-Za-z_][\w]*)\/(\d+)$/;f` &&
+             `unction resolveControl(raw,view,ctx){const byId=id=>view&&ViewSlots.byId(ctx,view.toUpperCase(),id)||ViewSlots.resolveById(ctx,id);const m=AGG_ITEM.exec(String(raw??""));if(!m)return byId(raw);const o` &&
+             `wner=byId(m[1]);if(!owner||typeof owner.getAggregation!=="function"){Lib.logError(``aggregation item '${raw}': no control '${m[1]}'``);return null}const items=owner.getAggregation(m[2]);if(!Array.isAr` &&
+             `ray(items)){Lib.logError(``aggregation item '${raw}': '${m[2]}' is no multiple aggregation of ${m[1]}``);return null}const item=items[Number(m[3])];if(!item){Lib.logError(``aggregation item '${raw}': ` &&
+             `${m[2]} has ${items.length} item(s)``);return null}return item}function resolveControlOrNull(raw,view,ctx){if(raw===""||raw===undefined||raw===null)return null;return resolveControl(raw,view,ctx)||nul` &&
+             `l}function castArg(kind,raw,view,ctx){switch(kind){case"int":return Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;case"controlId":return resolveControl(raw,view,ctx);case"pageId":{` &&
+             `const page=resolveControl(raw,view,ctx);if(page&&typeof page.getId==="function")return page.getId();Lib.logError(``CONTROL_CALL: no control '${raw}' for the page argument``);return raw}case"controlIdO` &&
+             `rNull":return resolveControlOrNull(raw,view,ctx);case"anchor":return resolveControl(raw,view,ctx);case"within":return resolveControlOrNull(raw,view,ctx);case"object":if(raw&&typeof raw==="object")retu` &&
+             `rn raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_CALL: malformed object argument '${raw}' - not called``);return MALFORMED}default:return raw}}function castArgAuto(raw){if(raw==="X"||raw` &&
+             `==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}function setsStringProperty(control,method){if(!control||typeof method!=="string"||!/^set[A-Z]/.test(method))return ` &&
+             `false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLowerCase()+method.slice(4)];if(!prop)return false;const primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.()` &&
+             `;return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["controlIdOrNull","within"];const MALFORMED=Object.freeze({});function castArgs(kinds,rawArgs,view,target,ctx){if(kind` &&
+             `s===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepString?raw:castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NUL` &&
+             `LABLE_KINDS.includes(kinds[count]))count++;const cast=kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx));return cast.includes(MALFORMED)?null:cast}const registeredIconFonts=new Set;` &&
+             `function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a fontFamily AND a fontURI");return}if(registeredIconFonts.has(fontFamily))` &&
+             `return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,fontURI:uri});registeredIconFonts.add(fontFamily)}function selectedIndicesOf`.
     result = result &&
-             `Text:fText})}const handlers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oController,args)=>evControlCall(oController,[` &&
-             `"CONTROL_GLOBAL",...args])}return{handlers,castArg}});` && |\n| &&
+             `(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedItems==="function"&&typeof control.indexOfItem==="function"){return contro` &&
+             `l.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oController,fn){const guarded=()=>{if(!Lib.isControllerAlive(oController))retur` &&
+             `n;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}function pseudoToggleBy({control,id,view,kinds,args,oController}){if(!contr` &&
+             `ol||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[` &&
+             `0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseudoOpenBy({control,id,view,kinds,args,oController}){if(!control||typeof co` &&
+             `ntrol.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,o` &&
+             `Controller?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);else control.open(false,anchor,"begin top","begin bottom",anchor)})}functi` &&
+             `on pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``CONTROL_BY_ID: css property '${args[4]}' not allowed (allowed: ${CSS_PROP` &&
+             `ERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has no DOM ref``);return}el.style.setProperty(prop,String(args[5]??""))}func` &&
+             `tion pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof control[op]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callab` &&
+             `le on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${method}' - control '${id}' exposes no selection``);return}if(indices.length` &&
+             `)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const isAllowed=URL_POLICIES[policy];if(!isAllowed){Lib.logError(``CONTROL_BY_` &&
+             `ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.setAsyncURLHandler!=="function"){Lib.logError(``CONTROL_BY_ID: 'setAsyncURL` &&
+             `Handler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllowed(config.url),id:config.id})})}function isRootPrototypeMethod(obj,metho` &&
+             `d){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPrototypeOf(owner)}return!!owner&&Object.getPrototypeOf(owner)===null}const` &&
+             ` PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseudoExpandCollapse,collapseSelected:pseudoExpandCollapse,setAsyncURLHandle` &&
+             `r:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[method];if(!kinds){if(!isSafeControlMethod(method)){Lib.logError(``CONTR` &&
+             `OL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMoveFocus(ctx))return;const control=resolveControl(id,view,ctx);const pseu` &&
+             `do=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``CONTROL_BY_ID: no control '${id}'${view?`` in view '${view}'``:""} - '${` &&
+             `method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof control[method]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}'` &&
+             ` not callable on control '${id}'``);return}const cast=castArgs(kinds,args.slice(4),view,{control,method},ctx);if(cast)control[method](...cast)}function announceInvisible(oController,method,aArgs){cons` &&
+             `t name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInstance?.()` &&
+             `;if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{const cast=castArgs(kinds,aArgs,undefined,undefined,oController?.ctx);if(cast)obj[method` &&
+             `](...cast)}}catch(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``,e);resolve()})});return announced}` &&
+             `function evControlCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.prototype.hasOwnProperty.call(target.methods,method)?target.methods[metho` &&
+             `d]:undefined;if(!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);ret` &&
+             `urn}let raw=args.slice(3);let mOptions;if(target.display){const last=raw[raw.length-1];if(last&&typeof last==="object"){mOptions=last;raw=raw.slice(0,-1)}}if(kinds.length===1&&kinds[0]==="string"&&raw` &&
+             `.length>1){raw=[formatTemplate(String(raw[0]),raw.slice(1))]}if(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTRO` &&
+             `L_GLOBAL: '${name}.${method}' not available``);return}const cast=castArgs(kinds,raw,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}function formatTemplate(tpl,values){return tpl.re` &&
+             `place(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/g,(m,i,tText,fText)=>{const n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|un` &&
+             `defined|null)$/i.test(v);return truthy?tText:fText})}const handlers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oContr` &&
+             `oller,args)=>evControlCall(oController,["CONTROL_GLOBAL",...args])}return{handlers,castArg}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Launchpad.js": function(){sap.ui.define(["sap/m/library","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(mobileLibrary,Lib,ViewSlots)=>{"use strict";const _URLHelper=mobileLibrary.` &&
@@ -11383,32 +11926,34 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Shortcuts.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/ScrollFocus"],(Lib,ViewSlots,ScrollFocus)=>{"use strict";const SHORTCUT_MODIFIERS` &&
-             `=["ctrl","shift","alt","meta"];const SHORTCUT_ALIASES={control:"ctrl",cmd:"meta",command:"meta",option:"alt",esc:"escape",del:"delete",ins:"insert",return:"enter",space:" "};function shortcutToken(par` &&
-             `t){const t=part.trim().toLowerCase();return Object.prototype.hasOwnProperty.call(SHORTCUT_ALIASES,t)?SHORTCUT_ALIASES[t]:t}function normalizeShortcut(combo){const tokens=String(combo??"").split("+");c` &&
-             `onst plusKey=tokens.length>=2&&tokens[tokens.length-1].trim()===""&&tokens[tokens.length-2].trim()==="";const parts=tokens.map(shortcutToken).filter(p=>p!=="");const mods=SHORTCUT_MODIFIERS.filter(m=>` &&
-             `parts.includes(m));const keys=parts.filter(p=>!SHORTCUT_MODIFIERS.includes(p));if(plusKey)keys.push("+");if(keys.length===0)return"";return[...mods,keys[keys.length-1]].join("+")}function shortcutFrom` &&
-             `Event(oEvent){const key=String(oEvent.key??"").toLowerCase();if(key===""||SHORTCUT_MODIFIERS.includes(shortcutToken(key)))return"";const mods=[];if(oEvent.ctrlKey)mods.push("ctrl");if(oEvent.shiftKey)` &&
-             `mods.push("shift");if(oEvent.altKey)mods.push("alt");if(oEvent.metaKey)mods.push("meta");return[...mods,key].join("+")}function shortcutCandidates(oEvent){const exact=shortcutFromEvent(oEvent);const k` &&
-             `ey=String(oEvent.key??"");if(exact===""||!oEvent.shiftKey||key.length!==1||key===" "||key.toLowerCase()!==key.toUpperCase()){return[exact]}return[exact,shortcutFromEvent({key:oEvent.key,ctrlKey:oEvent` &&
-             `.ctrlKey,shiftKey:false,altKey:oEvent.altKey,metaKey:oEvent.metaKey})]}const SHORTCUT_SLOTS=["POPOVER","POPUP","NEST2","NEST","MAIN"];const SHORTCUT_GLOBAL="";function scopeControlOpen(ctx,id){const c` &&
-             `=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,key){cons` &&
-             `t view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!Object.pro` &&
-             `totype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))continue;if(sco` &&
-             `peControlOpen(ctx,key))return scopes[key]}for(const key of SHORTCUT_SLOTS){if(scopes[key]&&slotOpen(ctx,key)){const own=ViewSlots.getController(ctx,key);return own?{...scopes[key],controller:own}:scop` &&
-             `es[key]}}return scopes[SHORTCUT_GLOBAL]}function commitFocusedValue(){if(typeof document==="undefined")return;const active=document.activeElement;if(!active||active===document.body)return;try{const co` &&
-             `ntrol=ScrollFocus.closestUi5Element(active);if(control?.isA?.("sap.m.InputBase")&&typeof control.onChange==="function"){control.onChange()}}catch(e){Lib.logError("KEYBOARD_SHORTCUT: committing the foc` &&
-             `used field failed",e)}}function ownsKeystroke(ctx,target){if(ctx.state.ownsPage!==false)return true;if(!target||target===document.body||target===document.documentElement){return Boolean(ctx.focus?.use` &&
-             `rInside)}return ScrollFocus.isInComponent(ctx,target)}function installShortcutListener(ctx){if(ctx.shortcuts.listener||typeof document==="undefined")return;const listener=oEvent=>{try{if(!ownsKeystrok` &&
-             `e(ctx,oEvent.target))return;let entry;for(const combo of shortcutCandidates(oEvent)){entry=shortcutEntry(ctx,combo);if(entry)break}if(!entry)return;if(!Lib.isControllerAlive(entry.controller))return;o` &&
-             `Event.preventDefault();const wasBusy=ctx.state.isBusy;commitFocusedValue();const aEvent=entry.app?[entry.event,{app:entry.app}]:[entry.event];if(!wasBusy&&ctx.state.isBusy){const controller=entry.cont` &&
-             `roller;Lib.afterRoundtrip(controller,()=>setTimeout(()=>{if(Lib.isControllerAlive(controller)){controller.eB(aEvent)}},0));return}entry.controller.eB(aEvent)}catch(e){Lib.logError("KEYBOARD_SHORTCUT: ` &&
-             `dispatch failed",e)}};ctx.shortcuts.listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener=ctx?.shortcuts?.listener;if(!listener||typeof document==="undefin` &&
-             `ed")return;document.removeEventListener("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){const ctx=oController?.ctx;if(!ctx){Lib.logError("KEYBOARD_SHORTCU` &&
-             `T: no context to register in");return}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' names no key to bind (modifiers only?)``);return}const raw=String` &&
-             `(args[3]??"");const upper=raw.toUpperCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;if(combo in Object.prototype){Lib.logError(``KEYBOARD_SHORTCUT: '${` &&
-             `args[1]}' is not a key combination``);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete scopes[scope];if(Object.keys(scopes).length===0)delete shortcuts[` &&
-             `combo];return}const app=ctx.state.oResponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controller:oController};installShortcutListener(ctx)}const handlers={KEYBOA` &&
-             `RD_SHORTCUT:evKeyboardShortcut};return{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
+             `=["ctrl","shift","alt","meta"];const SHORTCUT_ALIASES={control:"ctrl",cmd:"meta",command:"meta",option:"alt",esc:"escape",del:"delete",ins:"insert",return:"enter",space:" ",plus:"+"};function shortcut` &&
+             `Token(part){const t=part.trim().toLowerCase();return Object.prototype.hasOwnProperty.call(SHORTCUT_ALIASES,t)?SHORTCUT_ALIASES[t]:t}function normalizeShortcut(combo){const tokens=String(combo??"").spl` &&
+             `it("+");const plusKey=tokens.length>=2&&tokens[tokens.length-1].trim()===""&&tokens[tokens.length-2].trim()==="";const parts=tokens.map(shortcutToken).filter(p=>p!=="");const mods=SHORTCUT_MODIFIERS.f` &&
+             `ilter(m=>parts.includes(m));const keys=parts.filter(p=>!SHORTCUT_MODIFIERS.includes(p));if(plusKey)keys.push("+");if(keys.length===0)return"";return[...mods,keys[keys.length-1]].join("+")}function sho` &&
+             `rtcutFromEvent(oEvent){const key=String(oEvent.key??"").toLowerCase();if(key===""||SHORTCUT_MODIFIERS.includes(shortcutToken(key)))return"";const mods=[];if(oEvent.ctrlKey)mods.push("ctrl");if(oEvent.` &&
+             `shiftKey)mods.push("shift");if(oEvent.altKey)mods.push("alt");if(oEvent.metaKey)mods.push("meta");return[...mods,key].join("+")}function shortcutCandidates(oEvent){const exact=shortcutFromEvent(oEvent` &&
+             `);const key=String(oEvent.key??"");if(exact===""||!oEvent.shiftKey||key.length!==1||key===" "||key.toLowerCase()!==key.toUpperCase()){return[exact]}return[exact,shortcutFromEvent({key:oEvent.key,ctrlK` &&
+             `ey:oEvent.ctrlKey,shiftKey:false,altKey:oEvent.altKey,metaKey:oEvent.metaKey})]}const SHORTCUT_SLOTS=["POPOVER","POPUP","NEST2","NEST","MAIN"];const SHORTCUT_GLOBAL="";function scopeControlOpen(ctx,id` &&
+             `){const c=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,` &&
+             `key){const view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!O` &&
+             `bject.prototype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))contin` &&
+             `ue;if(scopeControlOpen(ctx,key))return scopes[key]}for(const key of SHORTCUT_SLOTS){if(scopes[key]&&slotOpen(ctx,key)){const own=ViewSlots.getController(ctx,key);return own?{...scopes[key],controller:` &&
+             `own}:scopes[key]}}return scopes[SHORTCUT_GLOBAL]}function commitFocusedValue(){if(typeof document==="undefined")return;const active=document.activeElement;if(!active||active===document.body)return;try` &&
+             `{const control=ScrollFocus.closestUi5Element(active);if(control?.isA?.("sap.m.InputBase")&&typeof control.onChange==="function"){control.onChange()}}catch(e){Lib.logError("KEYBOARD_SHORTCUT: committin`.
+    result = result &&
+             `g the focused field failed",e)}}function ownsKeystroke(ctx,target){if(ctx.state.ownsPage!==false)return true;if(!target||target===document.body||target===document.documentElement){return Boolean(ctx.f` &&
+             `ocus?.userInside)}return ScrollFocus.isInComponent(ctx,target)}function isArrowInTextField(oEvent){const tag=String(oEvent.target?.tagName??"").toLowerCase();return(tag==="input"||tag==="textarea")&&S` &&
+             `tring(oEvent.key??"").toLowerCase().includes("arrow")}function installShortcutListener(ctx){if(ctx.shortcuts.listener||typeof document==="undefined")return;const listener=oEvent=>{try{if(!ownsKeystrok` &&
+             `e(ctx,oEvent.target))return;if(isArrowInTextField(oEvent))return;let entry;for(const combo of shortcutCandidates(oEvent)){entry=shortcutEntry(ctx,combo);if(entry)break}if(!entry)return;if(!Lib.isContr` &&
+             `ollerAlive(entry.controller))return;oEvent.preventDefault();const wasBusy=ctx.state.isBusy;commitFocusedValue();const aEvent=entry.app?[entry.event,{app:entry.app}]:[entry.event];if(!wasBusy&&ctx.stat` &&
+             `e.isBusy){const controller=entry.controller;Lib.afterRoundtrip(controller,()=>setTimeout(()=>{if(Lib.isControllerAlive(controller)){controller.eB(aEvent)}},0));return}entry.controller.eB(aEvent)}catch` &&
+             `(e){Lib.logError("KEYBOARD_SHORTCUT: dispatch failed",e)}};ctx.shortcuts.listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener=ctx?.shortcuts?.listener;if(` &&
+             `!listener||typeof document==="undefined")return;document.removeEventListener("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){const ctx=oController?.ctx;if` &&
+             `(!ctx){Lib.logError("KEYBOARD_SHORTCUT: no context to register in");return}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' names no key to bind (modifi` &&
+             `ers only?)``);return}const raw=String(args[3]??"");const upper=raw.toUpperCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;if(combo in Object.prototype){` &&
+             `Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' is not a key combination``);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete scopes[scope];if(Object.keys` &&
+             `(scopes).length===0)delete shortcuts[combo];return}const app=ctx.state.oResponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controller:oController};installShortcu` &&
+             `tListener(ctx)}const handlers={KEYBOARD_SHORTCUT:evKeyboardShortcut};return{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Slots.js": function(){sap.ui.define(["sap/ui/core/mvc/XMLView","sap/ui/core/Fragment","sap/ui/model/json/JSONModel","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","` &&
@@ -11418,171 +11963,180 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `aw}``:raw;if(changedPath.startsWith("/")){oModel._z2ui5ChangedPaths.add(changedPath)}});return oModel}function resolveTrackedModel(oView){return ViewSlots.trackedModel(oView)}function dataForSlot(slot` &&
              `Key,data){if(!data||Lib.isRootModelSlot(slotKey))return data;if(typeof structuredClone==="function")return structuredClone(data);return JSON.parse(JSON.stringify(data))}function createViewModel(ctx,sl` &&
              `otKey="MAIN",data=ctx.state.oResponse?.OVIEWMODEL){const oModel=trackChanges(new JSONModel(dataForSlot(slotKey,data)));if(data&&data===ctx.state.oResponse?.OVIEWMODEL){oModel._z2ui5BuiltFrom=ctx.state` &&
-             `.oResponse.TOKEN}return oModel}function isSuperseded(ctx,seq){return seq!==undefined&&seq!==ctx.server.requestSeq}function loadViewResources(ctx,xml){return Promise.all([Env.loadViewLibraries(xml),Cus` &&
-             `tomControls.ensure(ctx,xml)])}async function loadSlotFragment(ctx,slotKey,fragmentId,xml,seq){const oModel=createViewModel(ctx,slotKey);applyStoredSizeLimit(ctx,slotKey,oModel);let oFragment;try{await` &&
-             ` loadViewResources(ctx,xml);await Env.preloadFragmentModules(xml);oFragment=await Context.runAsOwner(ctx,()=>Fragment.load({definition:xml,controller:ViewSlots.getController(ctx,slotKey),id:ViewSlots.` &&
-             `ownId(ctx,fragmentId)}))}catch(e){oModel.destroy();throw e}if(!Lib.isAlive(ctx.state.oApp)||isSuperseded(ctx,seq)){oFragment.destroy();oModel.destroy();return null}oFragment.setModel(oModel);return oF` &&
-             `ragment}async function displayFragment(ctx,xml,seq){const oFragment=await loadSlotFragment(ctx,"POPUP","popupId",xml,seq);if(!oFragment)return;ViewSlots.setView(ctx,"POPUP",oFragment,xml);oFragment.op` &&
-             `en()}async function displayPopover(ctx,xml,openById,seq){const oFragment=await loadSlotFragment(ctx,"POPOVER","popoverId",xml,seq);if(!oFragment)return;const oControl=ViewSlots.resolveById(ctx,openByI`.
+             `.oResponse.TOKEN;oModel._z2ui5ModelBase=ctx.state.oResponse.ID}return oModel}function isSuperseded(ctx,seq){return seq!==undefined&&seq!==ctx.server.requestSeq}function loadViewResources(ctx,xml){retu` &&
+             `rn Promise.all([Env.loadViewLibraries(xml),CustomControls.ensure(ctx,xml)])}async function loadSlotFragment(ctx,slotKey,fragmentId,xml,seq){const oModel=createViewModel(ctx,slotKey);applyStoredSizeLim` &&
+             `it(ctx,slotKey,oModel);let oFragment;try{await loadViewResources(ctx,xml);await Env.preloadFragmentModules(xml);oFragment=await Context.runAsOwner(ctx,()=>Fragment.load({definition:xml,controller:View` &&
+             `Slots.getController(ctx,slotKey),id:ViewSlots.ownId(ctx,fragmentId)}))}catch(e){oModel.destroy();throw e}if(!Lib.isAlive(ctx.state.oApp)||isSuperseded(ctx,seq)){oFragment.destroy();oModel.destroy();re` &&
+             `turn null}oFragment.setModel(oModel);return oFragment}async function displayFragment(ctx,xml,seq){const oFragment=await loadSlotFragment(ctx,"POPUP","popupId",xml,seq);if(!oFragment)return;ViewSlots.s` &&
+             `etView(ctx,"POPUP",oFragment,xml);oFragment.open()}async function displayPopover(ctx,xml,openById,seq){const oFragment=await loadSlotFragment(ctx,"POPOVER","popoverId",xml,seq);if(!oFragment)return;co` &&
+             `nst oControl=ViewSlots.resolveById(ctx,openById);if(!oControl){Lib.logError(``displayPopover: openBy control '${openById}' not found``);const oModel=oFragment.getModel();oFragment.destroy();oModel?.de` &&
+             `stroy();return}ViewSlots.setView(ctx,"POPOVER",oFragment,xml);Lib.whenRendered(oControl,oFragment,()=>oFragment.openBy(oControl))}function templatePreprocessors(xml,oTemplateModel){if(!Lib.usesXmlTemp` &&
+             `lating(xml))return undefined;return{xml:{models:{template:oTemplateModel}}}}async function displayNestedView(ctx,xml,slotKey,mOptions,seq){const oMainView=ViewSlots.getView(ctx,"MAIN");const oTemplate` &&
+             `Model=oMainView?.getModel("http")??oMainView?.getModel();await loadViewResources(ctx,xml);const oView=await Context.runAsOwner(ctx,()=>XMLView.create({definition:xml,controller:ViewSlots.getController` &&
+             `(ctx,slotKey),preprocessors:templatePreprocessors(xml,oTemplateModel)}));if(!Lib.isAlive(ctx.state.oApp)||isSuperseded(ctx,seq)){oView.destroy();return}const{id:ID,methodDestroy:METHOD_DESTROY,methodI` &&
+             `nsert:METHOD_INSERT}=mOptions;const oParent=ViewSlots.byId(ctx,"MAIN",ID)??(slotKey==="NEST2"?ViewSlots.byId(ctx,"NEST",ID):undefined);if(!oParent){Lib.logError(``displayNestedView: parent control '${` &&
+             `ID}' not found, nested view discarded``);oView.destroy();return}if(METHOD_DESTROY){try{oParent[METHOD_DESTROY]()}catch(e){Lib.logError(``displayNestedView: parent destroy method '${METHOD_DESTROY}' fa` &&
+             `iled``,e)}}try{oParent[METHOD_INSERT](oView)}catch(e){Lib.logError("displayNestedView: parent insert method failed",e);oView.destroy();return}ViewSlots.setView(ctx,slotKey,oView,xml)}const MAIN_VIEW_I` &&
+             `D="mainView";const MAIN_VIEW_ID_ALT="mainView2";function freeMainViewId(ctx,oOld){return oOld&&oOld.getId()===ViewSlots.ownId(ctx,MAIN_VIEW_ID)?MAIN_VIEW_ID_ALT:MAIN_VIEW_ID}async function displayView` &&
+             `(ctx,xml,viewModel,mOptions={},place=swapAlone,localId=MAIN_VIEW_ID){const oViewModel=createViewModel(ctx,"MAIN",viewModel);const oMainController=ViewSlots.getController(ctx,"MAIN");const switchPath=m` &&
+             `Options.switchDefaultModelPath;let oModel;if(switchPath){const ODataModel=await Lib.requireODataModel();oModel=new ODataModel({serviceUrl:switchPath,annotationURI:mOptions.switchDefaultModelAnnoUri||"` &&
+             `"});ctx.state.odataClients.add(oModel)}else{oModel=oViewModel}applyStoredSizeLimit(ctx,"MAIN",oViewModel);if(switchPath)applyStoredSizeLimit(ctx,"MAIN",oModel);await loadViewResources(ctx,xml);const o` &&
+             `View=await Context.runAsOwner(ctx,()=>XMLView.create({definition:xml,models:oModel,controller:oMainController,id:ViewSlots.ownId(ctx,localId),preprocessors:templatePreprocessors(xml,oViewModel)}));con` &&
+             `st discardBuild=()=>{oView.destroy();ctx.state.odataClients.delete(oModel);oModel.destroy();if(switchPath)oViewModel.destroy()};if(!Lib.isAlive(ctx.state.oApp)||ViewSlots.getController(ctx,"MAIN")!==o` &&
+             `MainController){discardBuild();return undefined}ViewSlots.setView(ctx,"MAIN",oView,xml);if(switchPath)oView.setModel(oViewModel,"http");return place(ctx,oView)}function swapAlone(ctx,oView,oOld,aOldCl` &&
+             `ients){const oApp=ctx.state.oApp;oApp.removeAllPages();oApp.insertPage(oView);if(oOld)leaveOnceRendered(ctx,oView,oOld,aOldClients);else leavePage(ctx,oOld,aOldClients);return true}const SWAP_TIMEOUT=` &&
+             `3e3;function leaveOnceRendered(ctx,oView,oOld,aOldClients){const state=ctx.state;let timer=null;const finish=()=>{if(state.mainLeaving!==finish)return;state.mainLeaving=null;clearTimeout(timer);leaveP` &&
+             `age(ctx,oOld,aOldClients)};state.mainLeaving=finish;freezePage(oOld);timer=setTimeout(finish,SWAP_TIMEOUT);Lib.whenRendered(oView,oView,finish)}const TRANSITION_OPTIONS=["transition","transitionBack",` &&
+             `"navBack","appInstance"];const TRANSITION_TIMEOUT=3e3;function isSameOwner(ctx,options){const state=ctx.state;const instance=options.appInstance||"";if(instance&&state.mainInstance){return instance===` &&
+             `state.mainInstance}const pageApp=ViewSlots.getViewApp(ctx,"MAIN");return Boolean(pageApp)&&pageApp===state.oResponse?.APP}function transitionPlan(ctx,options){const state=ctx.state;const oCurrent=View` &&
+             `Slots.getView(ctx,"MAIN");if(!oCurrent?.getDomRef?.()||!state.oApp?.getDomRef?.())return null;const explicitBack=options.transitionBack===true;const recognizedBack=options.navBack===true||state.navFro` &&
+             `mHash&&state.navDirection==="back";if(explicitBack||recognizedBack){if(!state.mainArrival)return null;if(!explicitBack&&isSameOwner(ctx,options))return null;return{back:true,name:state.mainArrival}}if` &&
+             `(!options.transition)return null;return{back:false,name:String(options.transition)}}function rememberPlainArrival(ctx,options,bSameOwner){const state=ctx.state;if(!bSameOwner||options.transition){stat` &&
+             `e.mainArrival=String(options.transition||"")}state.mainInstance=options.appInstance||(bSameOwner?state.mainInstance:"")}function freezePage(oPage){const dom=oPage?.getDomRef?.();if(dom?.style)dom.styl` &&
+             `e.pointerEvents="none"}function leavePage(ctx,oOld,aOldClients){const oApp=ctx.state.oApp;try{if(Lib.isAlive(oApp)&&Lib.isAlive(oOld))oApp.removePage(oOld)}catch(e){Lib.logError("Slots: removing the p` &&
+             `age that left failed",e)}try{if(Lib.isAlive(oOld))oOld.destroy()}catch(e){Lib.logError("Slots: destroying the page that left failed",e)}for(const oClient of aOldClients){try{oClient.destroy()}catch(e)` &&
+             `{Lib.logError("displayMain: destroying an OData client failed",e)}}}function navigatePage(ctx,oOld,oView,plan,mOptions,aOldClients){const state=ctx.state;const oApp=state.oApp;let settle;let timer=nul` &&
+             `l;const change=new Promise(resolve=>{settle=resolve});const onAfterNavigate=oEvent=>{if(oEvent.getParameter("toId")===oView.getId())finish()};const finish=()=>{if(!settle)return;const fnSettle=settle;` &&
+             `settle=null;clearTimeout(timer);if(Lib.isAlive(oApp))oApp.detachAfterNavigate(onAfterNavigate);leavePage(ctx,oOld,aOldClients);if(state.mainTransition===change)state.mainTransition=null;fnSettle()};st` &&
+             `ate.mainTransition=change;oApp.attachAfterNavigate(onAfterNavigate);timer=setTimeout(finish,TRANSITION_TIMEOUT);state.mainArrival=plan.back?String(mOptions.transition||""):plan.name;state.mainInstance` &&
+             `=mOptions.appInstance||"";oApp.addPage(oView);try{if(plan.back){oApp.to(oOld.getId(),plan.name);oApp.insertPreviousPage(oView.getId(),mOptions.transition||plan.name);oApp.backToPage(oView.getId())}els` &&
+             `e{oApp.to(oView.getId(),plan.name)}}catch(e){Lib.logError("Slots: the page transition failed",e);finish()}return true}async function displayPaged(ctx,xml,mOptions,plan){const state=ctx.state;const oOl` &&
+             `d=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...state.odataClients];state.odataClients.clear();ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");freezePage(oOld);const localId=freeM` &&
+             `ainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,state.oResponse?.OVIEWMODEL,mOptions,(c,oView)=>navigatePage(c,oOld,oView,plan,mOptions,aOldClients),localId)}catch(e){leavePage(c` &&
+             `tx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients)}function chainBuild(ctx,seq,build){ctx.server.viewBuild=Promise.resolve(ctx.server.viewBuild).catch(()=>{}).then(()=>{if(isSupe` &&
+             `rseded(ctx,seq)){return undefined}return build()});return ctx.server.viewBuild}function displayMain(ctx,xml,mOptions,seq){return chainBuild(ctx,seq,async()=>{if(ctx.state.mainTransition){await ctx.sta` &&
+             `te.mainTransition;if(isSuperseded(ctx,seq))return undefined}ctx.state.mainLeaving?.();const plan=transitionPlan(ctx,mOptions);if(plan)return displayPaged(ctx,xml,mOptions,plan);rememberPlainArrival(ct` &&
+             `x,mOptions,isSameOwner(ctx,mOptions));const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...ctx.state.odataClients];ctx.state.odataClients.clear();ViewSlots.destroy(ctx,"POPUP");ViewSlots.dest` &&
+             `roy(ctx,"POPOVER");const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,ctx.state.oResponse?.OVIEWMODEL,mOptions,(c,oView)=>swapAlone(c,oView,oOld,aOldClients),loca` &&
+             `lId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients);return bPlaced})}function displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()` &&
+             `=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return displayPopover(ctx,xml,mOptions.openById,seq)})}function reshapedTable(path,before,after){const cell=/` &&
+             `^\/([^/]+)\/(\d+)\/([^/]+)$/.exec(path);if(cell&&!Array.isArray(before)&&Array.isArray(before?.[cell[1]])&&!/^\d+$/.test(cell[3])){const next=after?.[cell[1]];if(Array.isArray(next)&&next.length===bef` &&
+             `ore[cell[1]].length)return undefined;return{table:``/${cell[1]}``,row:cell[2]}}const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if` &&
+             `(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}` &&
+             ```,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function applyPatchPlan(tracked,next,plan,pending){const bindings=tracked.ge` &&
+             `tBindings?.();const tables=new Set(plan.tables.map(t=>"/"+t.name));const direct=!pending?.size&&Array.isArray(bindings)&&bindings.every(b=>b.isA?.("sap.ui.model.json.JSONPropertyBinding")&&b.getPath()` &&
+             `.startsWith("/")&&b.getPath()!=="/"&&!tables.has(b.getPath())&&typeof b.checkUpdate==="function");const paths=new Set;for(const{name,edits,cells}of plan.tables){const rows=direct?next[name]:next[name]` &&
+             `.slice();for(const[index,row]of edits){rows[index]=row;paths.add("/"+name+"/"+index)}next[name]=rows;if(direct)for(const[i,column]of cells)paths.add("/"+name+"/"+i+"/"+column)}if(!direct)return false;`.
     result = result &&
-             `d);if(!oControl){Lib.logError(``displayPopover: openBy control '${openById}' not found``);oFragment.destroy();return}ViewSlots.setView(ctx,"POPOVER",oFragment,xml);Lib.whenRendered(oControl,oFragment,` &&
-             `()=>oFragment.openBy(oControl))}function templatePreprocessors(xml,oTemplateModel){if(!Lib.usesXmlTemplating(xml))return undefined;return{xml:{models:{template:oTemplateModel}}}}async function display` &&
-             `NestedView(ctx,xml,slotKey,mOptions,seq){const oMainView=ViewSlots.getView(ctx,"MAIN");const oTemplateModel=oMainView?.getModel("http")??oMainView?.getModel();await loadViewResources(ctx,xml);const oV` &&
-             `iew=await Context.runAsOwner(ctx,()=>XMLView.create({definition:xml,controller:ViewSlots.getController(ctx,slotKey),preprocessors:templatePreprocessors(xml,oTemplateModel)}));if(!Lib.isAlive(ctx.state` &&
-             `.oApp)||isSuperseded(ctx,seq)){oView.destroy();return}const{id:ID,methodDestroy:METHOD_DESTROY,methodInsert:METHOD_INSERT}=mOptions;const oParent=ViewSlots.byId(ctx,"MAIN",ID)??(slotKey==="NEST2"?View` &&
-             `Slots.byId(ctx,"NEST",ID):undefined);if(!oParent){Lib.logError(``displayNestedView: parent control '${ID}' not found, nested view discarded``);oView.destroy();return}if(METHOD_DESTROY){try{oParent[MET` &&
-             `HOD_DESTROY]()}catch(e){Lib.logError(``displayNestedView: parent destroy method '${METHOD_DESTROY}' failed``,e)}}try{oParent[METHOD_INSERT](oView)}catch(e){Lib.logError("displayNestedView: parent inse` &&
-             `rt method failed",e);oView.destroy();return}ViewSlots.setView(ctx,slotKey,oView,xml)}const MAIN_VIEW_ID="mainView";const MAIN_VIEW_ID_ALT="mainView2";function freeMainViewId(ctx,oOld){return oOld&&oOl` &&
-             `d.getId()===ViewSlots.ownId(ctx,MAIN_VIEW_ID)?MAIN_VIEW_ID_ALT:MAIN_VIEW_ID}async function displayView(ctx,xml,viewModel,mOptions={},place=swapAlone,localId=MAIN_VIEW_ID){const oViewModel=createViewMo` &&
-             `del(ctx,"MAIN",viewModel);const oMainController=ViewSlots.getController(ctx,"MAIN");const switchPath=mOptions.switchDefaultModelPath;let oModel;if(switchPath){const ODataModel=await Lib.requireODataMo` &&
-             `del();oModel=new ODataModel({serviceUrl:switchPath,annotationURI:mOptions.switchDefaultModelAnnoUri||""});ctx.state.odataClients.add(oModel)}else{oModel=oViewModel}applyStoredSizeLimit(ctx,"MAIN",oVie` &&
-             `wModel);if(switchPath)applyStoredSizeLimit(ctx,"MAIN",oModel);await loadViewResources(ctx,xml);const oView=await Context.runAsOwner(ctx,()=>XMLView.create({definition:xml,models:oModel,controller:oMai` &&
-             `nController,id:ViewSlots.ownId(ctx,localId),preprocessors:templatePreprocessors(xml,oViewModel)}));const discardBuild=()=>{oView.destroy();ctx.state.odataClients.delete(oModel);oModel.destroy();if(swi` &&
-             `tchPath)oViewModel.destroy()};if(!Lib.isAlive(ctx.state.oApp)||ViewSlots.getController(ctx,"MAIN")!==oMainController){discardBuild();return undefined}ViewSlots.setView(ctx,"MAIN",oView,xml);if(switchP` &&
-             `ath)oView.setModel(oViewModel,"http");return place(ctx,oView)}function swapAlone(ctx,oView,oOld,aOldClients){const oApp=ctx.state.oApp;oApp.removeAllPages();oApp.insertPage(oView);if(oOld)leaveOnceRen` &&
-             `dered(ctx,oView,oOld,aOldClients);else leavePage(ctx,oOld,aOldClients);return true}const SWAP_TIMEOUT=3e3;function leaveOnceRendered(ctx,oView,oOld,aOldClients){const state=ctx.state;let timer=null;co` &&
-             `nst finish=()=>{if(state.mainLeaving!==finish)return;state.mainLeaving=null;clearTimeout(timer);leavePage(ctx,oOld,aOldClients)};state.mainLeaving=finish;freezePage(oOld);timer=setTimeout(finish,SWAP_` &&
-             `TIMEOUT);Lib.whenRendered(oView,oView,finish)}const TRANSITION_OPTIONS=["transition","transitionBack","navBack","appInstance"];const TRANSITION_TIMEOUT=3e3;function isSameOwner(ctx,options){const stat` &&
-             `e=ctx.state;const instance=options.appInstance||"";if(instance&&state.mainInstance){return instance===state.mainInstance}const pageApp=ViewSlots.getViewApp(ctx,"MAIN");return Boolean(pageApp)&&pageApp` &&
-             `===state.oResponse?.APP}function transitionPlan(ctx,options){const state=ctx.state;const oCurrent=ViewSlots.getView(ctx,"MAIN");if(!oCurrent?.getDomRef?.()||!state.oApp?.getDomRef?.())return null;cons` &&
-             `t explicitBack=options.transitionBack===true;const recognizedBack=options.navBack===true||state.navFromHash&&state.navDirection==="back";if(explicitBack||recognizedBack){if(!state.mainArrival)return n` &&
-             `ull;if(!explicitBack&&isSameOwner(ctx,options))return null;return{back:true,name:state.mainArrival}}if(!options.transition)return null;return{back:false,name:String(options.transition)}}function remem` &&
-             `berPlainArrival(ctx,options,bSameOwner){const state=ctx.state;if(!bSameOwner||options.transition){state.mainArrival=String(options.transition||"")}state.mainInstance=options.appInstance||(bSameOwner?s` &&
-             `tate.mainInstance:"")}function freezePage(oPage){const dom=oPage?.getDomRef?.();if(dom?.style)dom.style.pointerEvents="none"}function leavePage(ctx,oOld,aOldClients){const oApp=ctx.state.oApp;try{if(L` &&
-             `ib.isAlive(oApp)&&Lib.isAlive(oOld))oApp.removePage(oOld)}catch(e){Lib.logError("Slots: removing the page that left failed",e)}try{if(Lib.isAlive(oOld))oOld.destroy()}catch(e){Lib.logError("Slots: des` &&
-             `troying the page that left failed",e)}for(const oClient of aOldClients){try{oClient.destroy()}catch(e){Lib.logError("displayMain: destroying an OData client failed",e)}}}function navigatePage(ctx,oOld` &&
-             `,oView,plan,mOptions,aOldClients){const state=ctx.state;const oApp=state.oApp;let settle;let timer=null;const change=new Promise(resolve=>{settle=resolve});const onAfterNavigate=oEvent=>{if(oEvent.get` &&
-             `Parameter("toId")===oView.getId())finish()};const finish=()=>{if(!settle)return;const fnSettle=settle;settle=null;clearTimeout(timer);if(Lib.isAlive(oApp))oApp.detachAfterNavigate(onAfterNavigate);lea` &&
-             `vePage(ctx,oOld,aOldClients);if(state.mainTransition===change)state.mainTransition=null;fnSettle()};state.mainTransition=change;oApp.attachAfterNavigate(onAfterNavigate);timer=setTimeout(finish,TRANSI` &&
-             `TION_TIMEOUT);state.mainArrival=plan.back?String(mOptions.transition||""):plan.name;state.mainInstance=mOptions.appInstance||"";oApp.addPage(oView);try{if(plan.back){oApp.to(oOld.getId(),plan.name);oA` &&
-             `pp.insertPreviousPage(oView.getId(),mOptions.transition||plan.name);oApp.backToPage(oView.getId())}else{oApp.to(oView.getId(),plan.name)}}catch(e){Lib.logError("Slots: the page transition failed",e);f` &&
-             `inish()}return true}async function displayPaged(ctx,xml,mOptions,plan){const state=ctx.state;const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[...state.odataClients];state.odataClients.clear(` &&
-             `);ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");freezePage(oOld);const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayView(ctx,xml,state.oResponse?.OVIEWMODEL,` &&
-             `mOptions,(c,oView)=>navigatePage(c,oOld,oView,plan,mOptions,aOldClients),localId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients)}function chainBuild(ctx,s` &&
-             `eq,build){ctx.server.viewBuild=Promise.resolve(ctx.server.viewBuild).catch(()=>{}).then(()=>{if(isSuperseded(ctx,seq)){return undefined}return build()});return ctx.server.viewBuild}function displayMai` &&
-             `n(ctx,xml,mOptions,seq){return chainBuild(ctx,seq,async()=>{if(ctx.state.mainTransition){await ctx.state.mainTransition;if(isSuperseded(ctx,seq))return undefined}ctx.state.mainLeaving?.();const plan=t` &&
-             `ransitionPlan(ctx,mOptions);if(plan)return displayPaged(ctx,xml,mOptions,plan);rememberPlainArrival(ctx,mOptions,isSameOwner(ctx,mOptions));const oOld=ViewSlots.detach(ctx,"MAIN");const aOldClients=[.` &&
-             `..ctx.state.odataClients];ctx.state.odataClients.clear();ViewSlots.destroy(ctx,"POPUP");ViewSlots.destroy(ctx,"POPOVER");const localId=freeMainViewId(ctx,oOld);let bPlaced;try{bPlaced=await displayVie` &&
-             `w(ctx,xml,ctx.state.oResponse?.OVIEWMODEL,mOptions,(c,oView)=>swapAlone(c,oView,oOld,aOldClients),localId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients);` &&
-             `return bPlaced})}function displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return ` &&
-             `displayPopover(ctx,xml,mOptions.openById,seq)})}function reshapedTable(path,before,after){const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.len` &&
-             `gth;i++){if(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).` &&
-             `join("/")}``,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function updateModelIfRequired(ctx,slotKey){const oView=ViewSlots.` &&
-             `getView(ctx,slotKey);if(!oView)return;const sSlotApp=ViewSlots.getViewApp(ctx,slotKey);const sResponseApp=ctx.state.oResponse?.APP;if(sSlotApp&&sResponseApp&&sSlotApp!==sResponseApp)return;const track` &&
-             `ed=resolveTrackedModel(oView);if(tracked){if(tracked._z2ui5BuiltFrom&&tracked._z2ui5BuiltFrom===ctx.state.oResponse?.TOKEN){return}applyStoredSizeLimit(ctx,slotKey,tracked);const pending=tracked._z2ui` &&
-             `5ChangedPaths;const next=dataForSlot(slotKey,ctx.state.oResponse?.OVIEWMODEL);const keep=[];if(pending?.size){const before=tracked.getData();for(const path of pending){const reshaped=reshapedTable(pat` &&
-             `h,before,next);if(reshaped){pending.delete(path);Lib.logError(``updateModel: the unsent edit of ${path} in ${slotKey} is discarded - the response changed the number of rows of ${reshaped.table}, so ro` &&
-             `w ${reshaped.row} is no longer the row it was typed into``);continue}const value=tracked.getProperty(path);if(value!==undefined)keep.push([path,value])}}tracked.setData(next);keep.forEach(([path,value` &&
-             `],i)=>{tracked.setProperty(path,value,undefined,i<keep.length-1)});return}const oModel=createViewModel(ctx,slotKey);applyStoredSizeLimit(ctx,slotKey,oModel);oView.setModel(oModel)}function action(ctx,` &&
-             `method,slotKey,xml,mOptions,seq){const options=mOptions||{};if(method==="destroy"){ViewSlots.destroy(ctx,slotKey);return undefined}if(method==="updateModel"){for(const slot of ViewSlots.slots){if(slot` &&
-             `.ownsModel)updateModelIfRequired(ctx,slot.key)}return undefined}if(isSuperseded(ctx,seq))return undefined;if(slotKey==="MAIN"){const reusable={...options};for(const key of TRANSITION_OPTIONS)delete re` &&
-             `usable[key];ctx.state.lastMainDisplayOptions=reusable;return displayMain(ctx,xml,options,seq)}if(slotKey==="POPUP"||slotKey==="POPOVER"){return displayStandalone(ctx,slotKey,xml,options,seq)}ViewSlots` &&
-             `.destroy(ctx,slotKey);return displayNestedView(ctx,xml,slotKey,options,seq)}return{action,resolveTrackedModel}});` && |\n| &&
+             `const data=tracked.getData();for(const name of plan.roots)data[name]=next[name];const roots=new Set(plan.roots);for(const binding of bindings){const path=binding.getPath();if(paths.has(path)||roots.ha` &&
+             `s(path.split("/",2)[1]))binding.checkUpdate(false)}return true}function updateModelIfRequired(ctx,slotKey){const oView=ViewSlots.getView(ctx,slotKey);if(!oView)return;const sSlotApp=ViewSlots.getViewA` &&
+             `pp(ctx,slotKey);const sResponseApp=ctx.state.oResponse?.APP;if(sSlotApp&&sResponseApp&&sSlotApp!==sResponseApp)return;const tracked=resolveTrackedModel(oView);if(tracked){if(tracked._z2ui5BuiltFrom&&t` &&
+             `racked._z2ui5BuiltFrom===ctx.state.oResponse?.TOKEN){return}applyStoredSizeLimit(ctx,slotKey,tracked);const pending=tracked._z2ui5ChangedPaths;const next=dataForSlot(slotKey,ctx.state.oResponse?.OVIEW` &&
+             `MODEL);const plan=ctx.state.oResponse?._patchPlan;if(plan&&slotKey==="MAIN"){delete ctx.state.oResponse._patchPlan;if(applyPatchPlan(tracked,next,plan,pending)){tracked._z2ui5ModelBase=ctx.state.oResp` &&
+             `onse.ID;return}}const keep=[];if(pending?.size){const before=tracked.getData();for(const path of pending){const reshaped=reshapedTable(path,before,next);if(reshaped){pending.delete(path);Lib.logError(` &&
+             ```updateModel: the unsent edit of ${path} in ${slotKey} is discarded - the response changed the number of rows of ${reshaped.table}, so row ${reshaped.row} is no longer the row it was typed into``);co` &&
+             `ntinue}const value=tracked.getProperty(path);if(value!==undefined)keep.push([path,value])}}tracked.setData(next);tracked._z2ui5ModelBase=ctx.state.oResponse?.ID;keep.forEach(([path,value],i)=>{tracked` &&
+             `.setProperty(path,value,undefined,i<keep.length-1)});return}const oModel=createViewModel(ctx,slotKey);applyStoredSizeLimit(ctx,slotKey,oModel);oView.setModel(oModel)}function action(ctx,method,slotKey` &&
+             `,xml,mOptions,seq){const options=mOptions||{};if(method==="destroy"){ViewSlots.destroy(ctx,slotKey);return undefined}if(method==="updateModel"){for(const slot of ViewSlots.slots){if(slot.ownsModel)upd` &&
+             `ateModelIfRequired(ctx,slot.key)}return undefined}if(isSuperseded(ctx,seq))return undefined;xml=Lib.mapAppNamespace(xml);if(slotKey==="MAIN"){const reusable={...options};for(const key of TRANSITION_OP` &&
+             `TIONS)delete reusable[key];ctx.state.lastMainDisplayOptions=reusable;return displayMain(ctx,xml,options,seq)}if(slotKey==="POPUP"||slotKey==="POPOVER"){return displayStandalone(ctx,slotKey,xml,options` &&
+             `,seq)}ViewSlots.destroy(ctx,slotKey);return displayNestedView(ctx,xml,slotKey,options,seq)}return{action,resolveTrackedModel}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Variants.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots"],(Lib,ViewSlots)=>{"use strict";const SMART_VARIANT_INIT_TRIES=50;const SMART_VARIANT_INIT_DEL` &&
              `AY=100;function anchorPersoControl(oSVM,target){if(oSVM._oPersoControl)return;if(typeof oSVM.setPersControler==="function"){oSVM.setPersControler(target)}else{oSVM._oPersoControl=target}}function ensu` &&
              `reInitialised(oSVM,target,attempt,fnCallback){if(Lib.isDestroyed(oSVM))return;const wrapper=oSVM._getControlWrapper?oSVM._getControlWrapper(target):null;if(!wrapper){if(attempt<SMART_VARIANT_INIT_TRIE` &&
-             `S){setTimeout(()=>ensureInitialised(oSVM,target,attempt+1,fnCallback),SMART_VARIANT_INIT_DELAY)}return}if(wrapper.bInitialized)return;oSVM.initialise(fnCallback||(()=>{}),target)}function activeInitsO` &&
-             `f(oController,action){const ctx=oController?.ctx;if(!ctx){Lib.logError(``${action}: no context to register in``);return null}return ctx.variants.activeInits}function evSmartVariantInit(oController,arg` &&
-             `s){const[,svmId,controlId]=args;const activeInits=activeInitsOf(oController,"SMART_VARIANT_INIT");if(!activeInits)return;const key=``${svmId}|${controlId||""}``;if(activeInits.has(key))return;activeIn` &&
-             `its.add(key);const finish=()=>activeInits.delete(key);let tries=0;const run=()=>{if(!Lib.isControllerAlive(oController)){finish();return}const oSVM=ViewSlots.resolveById(oController?.ctx,svmId);const ` &&
-             `control=controlId?ViewSlots.resolveById(oController?.ctx,controlId):null;if(!oSVM||controlId&&!control){if(tries++<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logErro` &&
-             `r(``SMART_VARIANT_INIT: '${controlId?``${svmId}' / '${controlId}``:svmId}' not found``);finish();return}if(Lib.isDestroyed(oSVM)||typeof oSVM.initialise!=="function"){Lib.logError(``SMART_VARIANT_INIT` &&
-             `: no SmartVariantManagement for id '${svmId}'``);finish();return}let target=control;if(!target){const registered=oSVM.getPersonalizableControls?oSVM.getPersonalizableControls():[];if(!registered.lengt` &&
-             `h){if(tries++<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logError(``SMART_VARIANT_INIT: no personalizable control registered at '${svmId}'``);finish();return}target=` &&
-             `ViewSlots.resolveById(oController?.ctx,registered[0].getControl());if(!target){finish();return}}anchorPersoControl(oSVM,target);ensureInitialised(oSVM,target,0);finish()};run()}const FILTER_BAR_WIRED=` &&
-             `"_z2ui5FilterBarVariantWired";function filterItemControl(item){return item&&typeof item.getControl==="function"?item.getControl():null}function filterItemValue(item){const control=filterItemControl(it` &&
-             `em);return control&&typeof control.getValue==="function"?control.getValue():""}function registerFilterBarCallbacks(oFilterBar){oFilterBar.registerFetchData(()=>oFilterBar.getAllFilterItems().map(item=` &&
-             `>({groupName:item.getGroupName(),fieldName:item.getName(),fieldData:filterItemValue(item)})));oFilterBar.registerApplyData(data=>{(data||[]).forEach(entry=>{const control=oFilterBar.determineControlBy` &&
-             `Name(entry.fieldName,entry.groupName);if(control&&typeof control.setValue==="function"){control.setValue(entry.fieldData)}})});oFilterBar.registerGetFiltersWithValues(()=>oFilterBar.getAllFilterItems(` &&
-             `).filter(item=>String(filterItemValue(item)).length>0))}function attachFilterBarChange(oSVM,oFilterBar){oFilterBar.getAllFilterItems().forEach(item=>{const control=filterItemControl(item);if(!control|` &&
-             `|typeof control.attachChange!=="function")return;control.attachChange(oEvent=>{if(typeof oSVM.currentVariantSetModified==="function"){oSVM.currentVariantSetModified(true)}if(typeof oFilterBar.fireFilt` &&
-             `erChange==="function"){oFilterBar.fireFilterChange(oEvent)}})})}function withPersonalizableInfo(callback){const name="sap/ui/comp/smartvariants/PersonalizableInfo";if(typeof sap==="undefined"||!sap.ui` &&
-             `||typeof sap.ui.require!=="function"){Lib.logError("FILTER_BAR_VARIANT_INIT: sap.ui.require not available");return}const loaded=sap.ui.require(name);if(loaded){callback(loaded);return}sap.ui.require([` &&
-             `name],callback,()=>Lib.logError("FILTER_BAR_VARIANT_INIT: sap.ui.comp.smartvariants not available"))}function evFilterBarVariantInit(oController,args){const[,svmId,filterBarId]=args;const activeInits=`.
-    result = result &&
-             `activeInitsOf(oController,"FILTER_BAR_VARIANT_INIT");if(!activeInits)return;const key=``${svmId}|${filterBarId||""}``;if(activeInits.has(key))return;activeInits.add(key);const finish=()=>activeInits.d` &&
-             `elete(key);let tries=0;const run=()=>{if(!Lib.isControllerAlive(oController)){finish();return}const oSVM=ViewSlots.resolveById(oController?.ctx,svmId);const oFilterBar=ViewSlots.resolveById(oControlle` &&
-             `r?.ctx,filterBarId);if(!oSVM||!oFilterBar){if(tries++<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logError(``FILTER_BAR_VARIANT_INIT: '${svmId}' / '${filterBarId}' no` &&
-             `t found``);finish();return}if(Lib.isDestroyed(oSVM)||typeof oSVM.addPersonalizableControl!=="function"){Lib.logError(``FILTER_BAR_VARIANT_INIT: no SmartVariantManagement for id '${svmId}'``);finish();` &&
-             `return}if(typeof oFilterBar.registerFetchData!=="function"){Lib.logError(``FILTER_BAR_VARIANT_INIT: no FilterBar for id '${filterBarId}'``);finish();return}if(oFilterBar[FILTER_BAR_WIRED]){finish();re` &&
-             `turn}oFilterBar[FILTER_BAR_WIRED]=true;finish();registerFilterBarCallbacks(oFilterBar);attachFilterBarChange(oSVM,oFilterBar);withPersonalizableInfo(PersonalizableInfo=>{if(!Lib.isControllerAlive(oCon` &&
-             `troller)||Lib.isDestroyed(oSVM)||Lib.isDestroyed(oFilterBar)){return}oSVM.addPersonalizableControl(new PersonalizableInfo({type:"filterBar",keyName:"persistencyKey",dataSource:"",control:oFilterBar}))` &&
-             `;anchorPersoControl(oSVM,oFilterBar);ensureInitialised(oSVM,oFilterBar,0,()=>{if(typeof oSVM.currentVariantSetModified==="function"){oSVM.currentVariantSetModified(false)}})})};run()}const handlers={S` &&
-             `MART_VARIANT_INIT:evSmartVariantInit,FILTER_BAR_VARIANT_INIT:evFilterBarVariantInit};return{handlers}});` && |\n| &&
+             `S){setTimeout(()=>ensureInitialised(oSVM,target,attempt+1,fnCallback),SMART_VARIANT_INIT_DELAY)}else{Lib.logError(``SMART_VARIANT_INIT: no smart control registered at the variant management after ${SM` &&
+             `ART_VARIANT_INIT_TRIES*SMART_VARIANT_INIT_DELAY/1e3}s - variants not initialised``)}return}if(wrapper.bInitialized)return;oSVM.initialise(fnCallback||(()=>{}),target)}function activeInitsOf(oControlle` &&
+             `r,action){const ctx=oController?.ctx;if(!ctx){Lib.logError(``${action}: no context to register in``);return null}return ctx.variants.activeInits}function evSmartVariantInit(oController,args){const[,sv` &&
+             `mId,controlId]=args;const activeInits=activeInitsOf(oController,"SMART_VARIANT_INIT");if(!activeInits)return;const key=``${svmId}|${controlId||""}``;if(activeInits.has(key))return;activeInits.add(key)` &&
+             `;const finish=()=>activeInits.delete(key);let tries=0;const run=()=>{if(!Lib.isControllerAlive(oController)){finish();return}const oSVM=ViewSlots.resolveById(oController?.ctx,svmId);const control=cont` &&
+             `rolId?ViewSlots.resolveById(oController?.ctx,controlId):null;if(!oSVM||controlId&&!control){if(tries++<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logError(``SMART_VA` &&
+             `RIANT_INIT: '${controlId?``${svmId}' / '${controlId}``:svmId}' not found``);finish();return}if(Lib.isDestroyed(oSVM)||typeof oSVM.initialise!=="function"){Lib.logError(``SMART_VARIANT_INIT: no SmartVa` &&
+             `riantManagement for id '${svmId}'``);finish();return}let target=control;if(!target){const registered=oSVM.getPersonalizableControls?oSVM.getPersonalizableControls():[];if(!registered.length){if(tries+` &&
+             `+<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logError(``SMART_VARIANT_INIT: no personalizable control registered at '${svmId}'``);finish();return}target=ViewSlots.re` &&
+             `solveById(oController?.ctx,registered[0].getControl());if(!target){finish();return}}anchorPersoControl(oSVM,target);ensureInitialised(oSVM,target,0);finish()};run()}const FILTER_BAR_WIRED="_z2ui5Filte` &&
+             `rBarVariantWired";function filterItemControl(item){return item&&typeof item.getControl==="function"?item.getControl():null}function filterItemValue(item){const control=filterItemControl(item);return c` &&
+             `ontrol&&typeof control.getValue==="function"?control.getValue():""}function registerFilterBarCallbacks(oFilterBar){oFilterBar.registerFetchData(()=>oFilterBar.getAllFilterItems().map(item=>({groupName` &&
+             `:item.getGroupName(),fieldName:item.getName(),fieldData:filterItemValue(item)})));oFilterBar.registerApplyData(data=>{(data||[]).forEach(entry=>{const control=oFilterBar.determineControlByName(entry.f` &&
+             `ieldName,entry.groupName);if(control&&typeof control.setValue==="function"){control.setValue(entry.fieldData)}})});oFilterBar.registerGetFiltersWithValues(()=>oFilterBar.getAllFilterItems().filter(ite` &&
+             `m=>String(filterItemValue(item)).length>0))}function attachFilterBarChange(oSVM,oFilterBar){oFilterBar.getAllFilterItems().forEach(item=>{const control=filterItemControl(item);if(!control||typeof cont` &&
+             `rol.attachChange!=="function")return;control.attachChange(oEvent=>{if(typeof oSVM.currentVariantSetModified==="function"){oSVM.currentVariantSetModified(true)}if(typeof oFilterBar.fireFilterChange==="` &&
+             `function"){oFilterBar.fireFilterChange(oEvent)}})})}function withPersonalizableInfo(callback){const name="sap/ui/comp/smartvariants/PersonalizableInfo";if(typeof sap==="undefined"||!sap.ui||typeof sap` &&
+             `.ui.require!=="function"){Lib.logError("FILTER_BAR_VARIANT_INIT: sap.ui.require not available");return}const loaded=sap.ui.require(name);if(loaded){callback(loaded);return}sap.ui.require([name],callba` &&
+             `ck,()=>Lib.logError("FILTER_BAR_VARIANT_INIT: sap.ui.comp.smartvariants not available"))}function evFilterBarVariantInit(oController,args){const[,svmId,filterBarId]=args;const activeInits=activeInitsO` &&
+             `f(oController,"FILTER_BAR_VARIANT_INIT");if(!activeInits)return;const key=``${svmId}|${filterBarId||""}``;if(activeInits.has(key))return;activeInits.add(key);const finish=()=>activeInits.delete(key);l` &&
+             `et tries=0;const run=()=>{if(!Lib.isControllerAlive(oController)){finish();return}const oSVM=ViewSlots.resolveById(oController?.ctx,svmId);const oFilterBar=ViewSlots.resolveById(oController?.ctx,filte` &&
+             `rBarId);if(!oSVM||!oFilterBar){if(tries++<SMART_VARIANT_INIT_TRIES){setTimeout(run,SMART_VARIANT_INIT_DELAY);return}Lib.logError(``FILTER_BAR_VARIANT_INIT: '${svmId}' / '${filterBarId}' not found``);f` &&
+             `inish();return}if(Lib.isDestroyed(oSVM)||typeof oSVM.addPersonalizableControl!=="function"){Lib.logError(``FILTER_BAR_VARIANT_INIT: no SmartVariantManagement for id '${svmId}'``);finish();return}if(ty` &&
+             `peof oFilterBar.registerFetchData!=="function"){Lib.logError(``FILTER_BAR_VARIANT_INIT: no FilterBar for id '${filterBarId}'``);finish();return}if(oFilterBar[FILTER_BAR_WIRED]){finish();return}oFilter` &&
+             `Bar[FILTER_BAR_WIRED]=true;finish();registerFilterBarCallbacks(oFilterBar);attachFilterBarChange(oSVM,oFilterBar);withPersonalizableInfo(PersonalizableInfo=>{if(!Lib.isControllerAlive(oController)||Li` &&
+             `b.isDestroyed(oSVM)||Lib.isDestroyed(oFilterBar)){return}oSVM.addPersonalizableControl(new PersonalizableInfo({type:"filterBar",keyName:"persistencyKey",dataSource:"",control:oFilterBar}));anchorPerso` &&
+             `Control(oSVM,oFilterBar);ensureInitialised(oSVM,oFilterBar,0,()=>{if(typeof oSVM.currentVariantSetModified==="function"){oSVM.currentVariantSetModified(false)}})})};run()}const handlers={SMART_VARIANT` &&
+             `_INIT:evSmartVariantInit,FILTER_BAR_VARIANT_INIT:evFilterBarVariantInit};return{handlers}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/ViewOps.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/core/ScrollFocus","z2ui5/core/actions/ControlCall"],(Lib,ViewSlots,ScrollFocus,ControlCa` &&
              `ll)=>{"use strict";const SMOOTH_SCROLL_MS=300;const TICK_WAIT_MS=50;function evSetSizeLimit(oController,args){const hasLimit=args[2]!==undefined&&args[2]!=="";const viewKey=hasLimit?args[2]:args[1];co` &&
-             `nst limit=hasLimit?Number(args[1]):NaN;const isValidLimit=Number.isFinite(limit)&&limit>0;const previous=oController.ctx.state.viewSizeLimits[viewKey];if(isValidLimit){oController.ctx.state.viewSizeLi` &&
-             `mits[viewKey]=limit}else{delete oController.ctx.state.viewSizeLimits[viewKey]}if(previous===oController.ctx.state.viewSizeLimits[viewKey])return;const modelKey=Lib.isRootModelSlot(viewKey)?"MAIN":view` &&
-             `Key;const view=ViewSlots.getView(oController.ctx,modelKey);const model=view?ViewSlots.trackedModel(view)??view.getModel():undefined;if(model){const effective=Lib.effectiveSizeLimit(oController.ctx.sta` &&
-             `te.viewSizeLimits,viewKey);model.setSizeLimit(effective??100);model.refresh(true)}}async function evSetODataModel(oController,args){let oModel;try{const ODataModel=await Lib.requireODataModel();if(!oC` &&
-             `ontroller?.ctx?.alive)return;oModel=new ODataModel({serviceUrl:args[1],annotationURI:args[3]||""});const oView=ViewSlots.getView(oController.ctx,"MAIN");if(oView){const name=args[2]||undefined;const p` &&
-             `revious=oView.getModel(name);if(!name&&previous?._z2ui5Tracked){oView.setModel(previous,"http")}oView.setModel(oModel,name);oController.ctx.state.odataClients.add(oModel);if(previous!==oModel&&oContro` &&
-             `ller.ctx.state.odataClients.has(previous)){oController.ctx.state.odataClients.delete(previous);previous.destroy()}}else{oModel.destroy()}}catch(e){Lib.logError(``SET_ODATA_MODEL: failed for '${args[1]` &&
-             `}'``,e);oController.ctx.state.odataClients.delete(oModel);oModel?.destroy?.()}}function evBindElement(oController,args){const slot=args[1]||"MAIN";const view=ViewSlots.getView(oController.ctx,slot);if` &&
-             `(!view){Lib.logError(``BIND_ELEMENT: no view for slot '${slot}'``);return}const path=String(args[3]??"").replace(/[{}]/g,"").replace(/^\$/,"");if(!path){Lib.logError("BIND_ELEMENT: empty binding path"` &&
-             `);return}const index=String(args[2]??"");if(!/^\d+$/.test(index.trim())){Lib.logError(``BIND_ELEMENT: '${args[2]??""}' is no row index of '${path}' - the view is not rebound``);return}view.bindElement` &&
-             `(``${path}/${index.trim()}``)}const TIMER_KEY="START_TIMER";function evStartTimer(oController,args){const timerKey=args[0];const callbackEvent=args[1];const delay=Number(args[2])||0;const noBusy=Contr` &&
-             `olCall.castArg("bool",args[3]);const repeat=ControlCall.castArg("bool",args[4]);oController.ctx.state.timerRepeat=repeat?{controller:oController,timerKey,event:callbackEvent,delay,noBusy}:null;armTime` &&
-             `r(oController,timerKey,callbackEvent,delay,noBusy)}function armTimer(oController,timerKey,callbackEvent,delay,noBusy){const timers=oController.ctx.state.timers;const app=oController.ctx.state.oRespons` &&
-             `e?.APP;const flags=app?{noBusy,timer:true,app}:{noBusy,timer:true};Lib.cancelTimer(timers[timerKey]);const fire=()=>{delete timers[timerKey];if(!Lib.isControllerAlive(oController))return;if(oControlle` &&
-             `r.ctx.state.isBusy){const cancel=Lib.afterRoundtrip(oController,()=>{timers[timerKey]=setTimeout(fire,0)});if(!(timerKey in timers))timers[timerKey]=cancel;return}if(oController.ctx.state.oTickQueuedE` &&
-             `vent){timers[timerKey]=setTimeout(fire,TICK_WAIT_MS);return}oController.eB([callbackEvent,flags])};timers[timerKey]=setTimeout(fire,delay)}function evStopTimer(oController){const state=oController.ctx` &&
-             `.state;state.timerRepeat=null;Lib.cancelTimer(state.timers[TIMER_KEY]);delete state.timers[TIMER_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)` &&
-             `return;if(state.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timer` &&
-             `Repeat=null;return}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.event,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.res` &&
-             `olveById(oController?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);return oElement}function evSetFocus(oController,args){const oElement=resolveTarget(oController,"SET_FOCUS",ar` &&
-             `gs[1]);if(!oElement)return;const applyFocus=()=>{try{const info=oElement.getFocusInfo();const start=Lib.toCaretIndex(args[2]);const end=Lib.toCaretIndex(args[3]);if(start!==null)info.selectionStart=st` &&
-             `art;if(end!==null)info.selectionEnd=end;oElement.applyFocusInfo(info);const from=start??end;const to=end??start;const field=oElement.getFocusDomRef?.();const caret=from===null?null:Lib.readCaret(field` &&
-             `);if(caret&&document.activeElement===field&&(caret.start!==from||caret.end!==to)){field.setSelectionRange(from,to)}}catch(e){Lib.logError(``SET_FOCUS: failed for '${args[1]}'``,e)}};Lib.whenRendered(o` &&
-             `Element,oController,()=>{if(!Lib.isControllerAlive(oController))return;if(!ScrollFocus.mayMoveFocus(oController.ctx))return;applyFocus();if(oElement.getDomRef()?.contains(document.activeElement))retur` &&
-             `n;const prevActive=document.activeElement;const samePlace=el=>el==null||el===document.body||el===prevActive||Boolean(el.id&&prevActive&&el.id===prevActive.id);Lib.onNextRendering(oElement,()=>{setTime` &&
-             `out(()=>{if(!Lib.isControllerAlive(oController))return;if(!samePlace(document.activeElement))return;if(!ScrollFocus.mayMoveFocus(oController.ctx))return;applyFocus()},0)},"focusRetry")},"focus")}funct` &&
-             `ion evScrollTo(oController,args){try{const oElement=resolveTarget(oController,"SCROLL_TO",args[1]);if(!oElement)return;const y=Number(args[2])||0;const x=Number(args[3])||0;const behavior=args[4]||"au` &&
-             `to";const smooth=behavior==="smooth";let handled=false;try{const delegate=oElement.getScrollDelegate?.();if(delegate?.scrollTo){delegate.scrollTo(x,y,smooth?SMOOTH_SCROLL_MS:0);handled=true}}catch{}if` &&
-             `(!handled){const dom=document.getElementById(``${oElement.getId()}-inner``)||oElement.getDomRef();if(dom?.scrollTo){dom.scrollTo({top:y,left:x,behavior})}else if(dom){dom.scrollTop=y;dom.scrollLeft=x}` &&
-             `else if(oElement.scrollTo){oElement.scrollTo(y,smooth?SMOOTH_SCROLL_MS:0)}}}catch(e){Lib.logError(``SCROLL_TO: failed for '${args[1]}'``,e)}}function evScrollIntoView(oController,args){try{const oElem` &&
-             `ent=resolveTarget(oController,"SCROLL_INTO_VIEW",args[1]);if(!oElement)return;const dom=oElement.getDomRef();if(!dom||!dom.scrollIntoView)return;dom.scrollIntoView({behavior:args[2]||"smooth",block:ar` &&
-             `gs[3]||"start",inline:args[4]||"nearest"})}catch(e){Lib.logError(``SCROLL_INTO_VIEW: failed for '${args[1]}'``,e)}}const handlers={SET_SIZE_LIMIT:evSetSizeLimit,SET_ODATA_MODEL:evSetODataModel,BIND_EL` &&
-             `EMENT:evBindElement,START_TIMER:evStartTimer,STOP_TIMER:evStopTimer,SET_FOCUS:evSetFocus,SCROLL_TO:evScrollTo,SCROLL_INTO_VIEW:evScrollIntoView};return{handlers,resumeRepeatTimer}});` && |\n| &&
+             `nst limit=hasLimit?Number(args[1]):NaN;const isValidLimit=Number.isFinite(limit)&&limit>0;const limits=oController.ctx.state.viewSizeLimits;const next=isValidLimit?limit:undefined;if(limits[viewKey]==` &&
+             `=next)return;const before=Lib.effectiveSizeLimit(limits,viewKey);if(isValidLimit)limits[viewKey]=limit;else delete limits[viewKey];const effective=Lib.effectiveSizeLimit(limits,viewKey);if(before===ef` &&
+             `fective)return;const modelKey=Lib.isRootModelSlot(viewKey)?"MAIN":viewKey;const view=ViewSlots.getView(oController.ctx,modelKey);const model=view?ViewSlots.trackedModel(view)??view.getModel():undefine` &&
+             `d;if(model){model.setSizeLimit(effective??100);model.refresh(true)}}async function evSetODataModel(oController,args){let oModel;try{const ODataModel=await Lib.requireODataModel();if(!oController?.ctx?` &&
+             `.alive)return;oModel=new ODataModel({serviceUrl:args[1],annotationURI:args[3]||""});const oView=ViewSlots.getView(oController.ctx,"MAIN");if(oView){const name=args[2]||undefined;const previous=oView.g` &&
+             `etModel(name);if(!name&&previous?._z2ui5Tracked){oView.setModel(previous,"http")}oView.setModel(oModel,name);oController.ctx.state.odataClients.add(oModel);if(previous!==oModel&&oController.ctx.state.` &&
+             `odataClients.has(previous)){oController.ctx.state.odataClients.delete(previous);previous.destroy()}}else{oModel.destroy()}}catch(e){Lib.logError(``SET_ODATA_MODEL: failed for '${args[1]}'``,e);oContro` &&
+             `ller.ctx.state.odataClients.delete(oModel);oModel?.destroy?.()}}function evBindElement(oController,args){const slot=args[1]||"MAIN";const view=ViewSlots.getView(oController.ctx,slot);if(!view){Lib.log` &&
+             `Error(``BIND_ELEMENT: no view for slot '${slot}'``);return}const path=String(args[3]??"").replace(/[{}]/g,"").replace(/^\$/,"");if(!path){Lib.logError("BIND_ELEMENT: empty binding path");return}const ` &&
+             `index=String(args[2]??"");if(!/^\d+$/.test(index.trim())){Lib.logError(``BIND_ELEMENT: '${args[2]??""}' is no row index of '${path}' - the view is not rebound``);return}view.bindElement(``${path}/${in` &&
+             `dex.trim()}``)}const TIMER_KEY="START_TIMER";function evStartTimer(oController,args){const timerKey=args[0];const callbackEvent=args[1];const delay=Number(args[2])||0;const noBusy=ControlCall.castArg(` &&
+             `"bool",args[3]);const repeat=ControlCall.castArg("bool",args[4]);oController.ctx.state.timerRepeat=repeat?{controller:oController,timerKey,event:callbackEvent,delay,noBusy}:null;armTimer(oController,t` &&
+             `imerKey,callbackEvent,delay,noBusy)}function armTimer(oController,timerKey,callbackEvent,delay,noBusy){const timers=oController.ctx.state.timers;const app=oController.ctx.state.oResponse?.APP;const fl` &&
+             `ags=app?{noBusy,timer:true,app}:{noBusy,timer:true};Lib.cancelTimer(timers[timerKey]);const fire=()=>{delete timers[timerKey];if(!Lib.isControllerAlive(oController))return;if(oController.ctx.state.isB` &&
+             `usy){const cancel=Lib.afterRoundtrip(oController,()=>{timers[timerKey]=setTimeout(fire,0)});if(!(timerKey in timers))timers[timerKey]=cancel;return}if(oController.ctx.state.oTickQueuedEvent){timers[ti` &&
+             `merKey]=setTimeout(fire,TICK_WAIT_MS);return}oController.eB([callbackEvent,flags])};timers[timerKey]=setTimeout(fire,delay)}function evStopTimer(oController){const state=oController.ctx.state;state.ti` &&
+             `merRepeat=null;Lib.cancelTimer(state.timers[TIMER_KEY]);delete state.timers[TIMER_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)return;if(state` &&
+             `.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timerRepeat=null;ret` &&
+             `urn}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.event,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.resolveById(oContr` &&
+             `oller?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);return oElement}function evSetFocus(oController,args){const oElement=resolveTarget(oController,"SET_FOCUS",args[1]);if(!oEle` &&
+             `ment)return;const applyFocus=()=>{try{const info=oElement.getFocusInfo();const start=Lib.toCaretIndex(args[2]);const end=Lib.toCaretIndex(args[3]);if(start!==null)info.selectionStart=start;if(end!==nu` &&
+             `ll)info.selectionEnd=end;oElement.applyFocusInfo(info);const from=start??end;const to=end??start;const field=oElement.getFocusDomRef?.();const caret=from===null?null:Lib.readCaret(field);if(caret&&doc` &&
+             `ument.activeElement===field&&(caret.start!==from||caret.end!==to)){field.setSelectionRange(from,to)}}catch(e){Lib.logError(``SET_FOCUS: failed for '${args[1]}'``,e)}};Lib.whenRendered(oElement,oContro`.
+    result = result &&
+             `ller,()=>{if(!Lib.isControllerAlive(oController))return;if(!ScrollFocus.mayMoveFocus(oController.ctx))return;applyFocus();if(oElement.getDomRef()?.contains(document.activeElement))return;const prevAct` &&
+             `ive=document.activeElement;const samePlace=el=>el==null||el===document.body||el===prevActive||Boolean(el.id&&prevActive&&el.id===prevActive.id);Lib.onNextRendering(oElement,()=>{setTimeout(()=>{if(!Li` &&
+             `b.isControllerAlive(oController))return;if(!samePlace(document.activeElement))return;if(!ScrollFocus.mayMoveFocus(oController.ctx))return;applyFocus()},0)},"focusRetry")},"focus")}function evScrollTo(` &&
+             `oController,args){try{const oElement=resolveTarget(oController,"SCROLL_TO",args[1]);if(!oElement)return;const y=Number(args[2])||0;const x=Number(args[3])||0;const behavior=args[4]||"auto";const smoot` &&
+             `h=behavior==="smooth";let handled=false;try{const delegate=oElement.getScrollDelegate?.();if(delegate?.scrollTo){delegate.scrollTo(x,y,smooth?SMOOTH_SCROLL_MS:0);handled=true}}catch{}if(!handled){cons` &&
+             `t dom=document.getElementById(``${oElement.getId()}-inner``)||oElement.getDomRef();if(dom?.scrollTo){dom.scrollTo({top:y,left:x,behavior})}else if(dom){dom.scrollTop=y;dom.scrollLeft=x}else if(oElemen` &&
+             `t.scrollTo){oElement.scrollTo(y,smooth?SMOOTH_SCROLL_MS:0)}}}catch(e){Lib.logError(``SCROLL_TO: failed for '${args[1]}'``,e)}}function evScrollIntoView(oController,args){try{const oElement=resolveTarg` &&
+             `et(oController,"SCROLL_INTO_VIEW",args[1]);if(!oElement)return;const dom=oElement.getDomRef();if(!dom||!dom.scrollIntoView)return;dom.scrollIntoView({behavior:args[2]||"smooth",block:args[3]||"start",` &&
+             `inline:args[4]||"nearest"})}catch(e){Lib.logError(``SCROLL_INTO_VIEW: failed for '${args[1]}'``,e)}}const handlers={SET_SIZE_LIMIT:evSetSizeLimit,SET_ODATA_MODEL:evSetODataModel,BIND_ELEMENT:evBindEle` &&
+             `ment,START_TIMER:evStartTimer,STOP_TIMER:evStopTimer,SET_FOCUS:evSetFocus,SCROLL_TO:evScrollTo,SCROLL_INTO_VIEW:evScrollIntoView};return{handlers,resumeRepeatTimer}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/css/style.css": '/* Enter your custom styles here */',` && |\n| &&
              `      "z2ui5/devtools/Console.js": function(){sap.ui.define(["z2ui5/devtools/Persist"],Persist=>{"use strict";const MAX_ENTRIES=300;const MAX_TEXT_CHARS=2e3;const MAX_DEPTH=4;const MAX_ITEMS=20;const ` &&
              `MAX_NODES=1e3;const RELOAD_KEY="z2ui5.devtools.console";const RELOAD_MAX_ENTRIES=40;const ALERT_KEY="z2ui5.devtools.openOnError";const METHODS=["log","info","warn","error","debug"];let entries=[];let ` &&
-             `dropped=0;const originals={};let users=0;let ui5Listener=null;let onWindowError=null;let onRejection=null;let onPageHide=null;const onErrorEntry=new Set;let capturing=false;let pendingUi5Echo=null;fun` &&
-             `ction push(level,source,text){if(entries.length>=MAX_ENTRIES){entries.shift();dropped+=1}let body=text;if(body.length>MAX_TEXT_CHARS){body=``${body.slice(0,MAX_TEXT_CHARS)}... (${body.length} chars)``` &&
-             `}const entry={ts:(new Date).toISOString(),level,source,text:body};entries.push(entry);if(level==="error"&&onErrorEntry.size&&isAlertOnError()){for(const fn of onErrorEntry){try{fn(entry)}catch{}}}}fun` &&
-             `ction addOnError(fn){if(typeof fn==="function")onErrorEntry.add(fn)}function removeOnError(fn){onErrorEntry.delete(fn)}function isAlertOnError(){return Persist.readFlag(ALERT_KEY)}function setAlertOnE` &&
-             `rror(enabled){Persist.writeFlag(ALERT_KEY,enabled)}function persist(){const errors=entries.filter(entry=>entry.level==="error"&&!entry.previousLoad).slice(-RELOAD_MAX_ENTRIES).map(entry=>({...entry,pr` &&
-             `eviousLoad:true}));Persist.saveList(RELOAD_KEY,errors)}function restore(){const stored=Persist.takeList(RELOAD_KEY);if(stored.length)entries=stored.slice(-RELOAD_MAX_ENTRIES)}function isErrorLike(valu` &&
-             `e){if(!value||typeof value!=="object")return false;if(Object.prototype.toString.call(value)==="[object Error]")return true;return typeof value.stack==="string"&&typeof value.message==="string"}functio` &&
-             `n renderArg(value){if(value===undefined)return"undefined";if(value===null)return"null";const type=typeof value;if(type==="string")return value;if(type==="number"||type==="boolean"||type==="bigint"){re` &&
-             `turn String(value)}if(type==="function")return``[function ${value.name||"anonymous"}]``;if(type==="symbol")return String(value);if(isErrorLike(value)){return value.stack||``${value.name||"Error"}: ${v` &&
-             `alue.message}``}try{const ancestors=[];const walked=new WeakMap;let nodes=0;return JSON.stringify(value,function replace(key,val){if(typeof val==="object"&&val!==null){if(++nodes>MAX_NODES)return"[...` &&
-             `]";const holder=walked.get(this)||this;while(ancestors.length>0&&ancestors[ancestors.length-1]!==holder){ancestors.pop()}if(ancestors.includes(val))return"[Circular]";if(ancestors.length>=MAX_DEPTH)re` &&
-             `turn"[...]";ancestors.push(val);if(Array.isArray(val)&&val.length>MAX_ITEMS){const head=val.slice(0,MAX_ITEMS);head.push(``[... ${val.length-MAX_ITEMS} more]``);walked.set(head,val);return head}const ` &&
-             `keys=Object.keys(val);if(keys.length>MAX_ITEMS){const head={};for(const k of keys.slice(0,MAX_ITEMS))head[k]=val[k];head[``... ${keys.length-MAX_ITEMS} more``]="[...]";walked.set(head,val);return head` &&
-             `}}if(isErrorLike(val))return val.stack||String(val);return val})}catch{try{return String(value)}catch{return"[unrenderable]"}}}function renderArgs(args){return args.map(renderArg).join(" ")}function c` &&
-             `aptureConsole(level,args){if(capturing)return;capturing=true;try{const text=renderArgs(args);const echo=pendingUi5Echo;pendingUi5Echo=null;if(echo&&(text===echo||text.startsWith(``${echo} ``)))return;` &&
-             `push(level,"console",text)}catch{}finally{capturing=false}}const UI5_LEVELS={0:"error",1:"error",2:"warn",3:"info",4:"debug",5:"debug"};function captureUi5(logEntry){try{const level=UI5_LEVELS[logEntr` &&
-             `y?.level]||"info";const component=logEntry?.component?``[${logEntry.component}] ``:"";const details=logEntry?.details?`` - ${logEntry.details}``:"";if(logEntry?.component!=="z2ui5"){push(level,"ui5",` &&
-             ```${component}${logEntry?.message||""}${details}``)}pendingUi5Echo=``${logEntry?.date||""} ${logEntry?.time||""} ``+``${logEntry?.message||""} - ${logEntry?.details||""} ``+``${logEntry?.component||""` &&
-             `}``}catch{}}function installConsole(){for(const name of METHODS){const original=window.console?.[name];if(typeof original!=="function")continue;originals[name]=original;window.console[name]=function(.` &&
-             `..args){try{original.apply(window.console,args)}finally{captureConsole(name,args)}}}}function uninstallConsole(){for(const[name,original]of Object.entries(originals)){window.console[name]=original;del` &&
-             `ete originals[name]}}function installUi5Log(){const Log=sap.ui.require("sap/base/Log");if(!Log?.addLogListener)return;ui5Listener={onLogEntry:captureUi5};try{Log.addLogListener(ui5Listener)}catch{ui5L`.
-    result = result &&
-             `istener=null}}function uninstallUi5Log(){if(!ui5Listener)return;const Log=sap.ui.require("sap/base/Log");try{Log?.removeLogListener?.(ui5Listener)}catch{}ui5Listener=null}function install(){users+=1;i` &&
-             `f(users>1)return;restore();onWindowError=event=>{const stack=event?.error?.stack;if(stack){push("error","uncaught",stack);return}const where=event?.filename?`` (${event.filename}:${event.lineno||0}:${` &&
-             `event.colno||0})``:"";push("error","uncaught",``${event?.message||"unknown error"}${where}``)};onRejection=event=>{const reason=event?.reason;push("error","rejection",reason?.stack||renderArg(reason)|` &&
-             `|"unhandled rejection")};onPageHide=persist;window.addEventListener("error",onWindowError);window.addEventListener("unhandledrejection",onRejection);window.addEventListener("pagehide",onPageHide);inst` &&
-             `allUi5Log();installConsole()}function uninstall(){if(!users)return;users-=1;if(users)return;uninstallConsole();uninstallUi5Log();if(onWindowError)window.removeEventListener("error",onWindowError);if(o` &&
-             `nRejection){window.removeEventListener("unhandledrejection",onRejection)}if(onPageHide)window.removeEventListener("pagehide",onPageHide);onWindowError=null;onRejection=null;onPageHide=null;onErrorEntr` &&
-             `y.clear();pendingUi5Echo=null;entries=[];dropped=0}function getEntries(){return entries}function getDropped(){return dropped}return{install,uninstall,addOnError,removeOnError,isAlertOnError,setAlertOn` &&
-             `Error,getEntries,getDropped,_internals:{renderArg,MAX_ENTRIES,MAX_TEXT_CHARS,MAX_ITEMS,MAX_NODES}}});` && |\n| &&
+             `dropped=0;const originals={};let users=0;const hiddenChecks=new Set;function detailsHidden(){for(const check of hiddenChecks){try{if(check()===true)return true}catch{}}return false}let ui5Listener=nul` &&
+             `l;let onWindowError=null;let onRejection=null;let onPageHide=null;const onErrorEntry=new Set;let capturing=false;let pendingUi5Echo=null;function push(level,source,text){if(entries.length>=MAX_ENTRIES` &&
+             `){entries.shift();dropped+=1}let body=text;if(body.length>MAX_TEXT_CHARS){body=``${body.slice(0,MAX_TEXT_CHARS)}... (${body.length} chars)``}const entry={ts:(new Date).toISOString(),level,source,text:` &&
+             `body};entries.push(entry);if(level==="error"&&onErrorEntry.size&&isAlertOnError()){for(const fn of onErrorEntry){try{fn(entry)}catch{}}}}function addOnError(fn){if(typeof fn==="function")onErrorEntry.` &&
+             `add(fn)}function removeOnError(fn){onErrorEntry.delete(fn)}function isAlertOnError(){return Persist.readFlag(ALERT_KEY)}function setAlertOnError(enabled){Persist.writeFlag(ALERT_KEY,enabled)}function ` &&
+             `persist(){if(detailsHidden())return;const errors=entries.filter(entry=>entry.level==="error"&&!entry.previousLoad).slice(-RELOAD_MAX_ENTRIES).map(entry=>({...entry,previousLoad:true}));Persist.saveLis` &&
+             `t(RELOAD_KEY,errors)}function restore(){const stored=Persist.takeList(RELOAD_KEY);if(stored.length)entries=stored.slice(-RELOAD_MAX_ENTRIES)}function isErrorLike(value){if(!value||typeof value!=="obje` &&
+             `ct")return false;if(Object.prototype.toString.call(value)==="[object Error]")return true;return typeof value.stack==="string"&&typeof value.message==="string"}function renderArg(value){if(value===unde` &&
+             `fined)return"undefined";if(value===null)return"null";const type=typeof value;if(type==="string")return value;if(type==="number"||type==="boolean"||type==="bigint"){return String(value)}if(type==="func` &&
+             `tion")return``[function ${value.name||"anonymous"}]``;if(type==="symbol")return String(value);if(isErrorLike(value)){return value.stack||``${value.name||"Error"}: ${value.message}``}try{const ancestor` &&
+             `s=[];const walked=new WeakMap;let nodes=0;return JSON.stringify(value,function replace(key,val){if(typeof val==="object"&&val!==null){if(++nodes>MAX_NODES)return"[...]";const holder=walked.get(this)||` &&
+             `this;while(ancestors.length>0&&ancestors[ancestors.length-1]!==holder){ancestors.pop()}if(ancestors.includes(val))return"[Circular]";if(ancestors.length>=MAX_DEPTH)return"[...]";ancestors.push(val);if` &&
+             `(Array.isArray(val)&&val.length>MAX_ITEMS){const head=val.slice(0,MAX_ITEMS);head.push(``[... ${val.length-MAX_ITEMS} more]``);walked.set(head,val);return head}const keys=Object.keys(val);if(keys.leng` &&
+             `th>MAX_ITEMS){const head={};for(const k of keys.slice(0,MAX_ITEMS))head[k]=val[k];head[``... ${keys.length-MAX_ITEMS} more``]="[...]";walked.set(head,val);return head}}if(isErrorLike(val))return val.s` &&
+             `tack||String(val);return val})}catch{try{return String(value)}catch{return"[unrenderable]"}}}function renderArgs(args){return args.map(renderArg).join(" ")}function captureConsole(level,args){if(captu` &&
+             `ring)return;capturing=true;try{const text=renderArgs(args);const echo=pendingUi5Echo;pendingUi5Echo=null;if(echo&&(text===echo||text.startsWith(``${echo} ``)))return;push(level,"console",text)}catch{}` &&
+             `finally{capturing=false}}const UI5_LEVELS={0:"error",1:"error",2:"warn",3:"info",4:"debug",5:"debug"};function captureUi5(logEntry){try{const level=UI5_LEVELS[logEntry?.level]||"info";const component=` &&
+             `logEntry?.component?``[${logEntry.component}] ``:"";const details=logEntry?.details?`` - ${logEntry.details}``:"";if(logEntry?.component!=="z2ui5"){push(level,"ui5",``${component}${logEntry?.message||` &&
+             `""}${details}``)}pendingUi5Echo=``${logEntry?.date||""} ${logEntry?.time||""} ``+``${logEntry?.message||""} - ${logEntry?.details||""} ``+``${logEntry?.component||""}``}catch{}}function installConsole` &&
+             `(){for(const name of METHODS){const original=window.console?.[name];if(typeof original!=="function")continue;originals[name]=original;window.console[name]=function(...args){try{original.apply(window.c` &&
+             `onsole,args)}finally{captureConsole(name,args)}}}}function uninstallConsole(){for(const[name,original]of Object.entries(originals)){window.console[name]=original;delete originals[name]}}function insta` &&
+             `llUi5Log(){const Log=sap.ui.require("sap/base/Log");if(!Log?.addLogListener)return;ui5Listener={onLogEntry:captureUi5};try{Log.addLogListener(ui5Listener)}catch{ui5Listener=null}}function uninstallUi5` &&
+             `Log(){if(!ui5Listener)return;const Log=sap.ui.require("sap/base/Log");try{Log?.removeLogListener?.(ui5Listener)}catch{}ui5Listener=null}function install(isHidden){if(typeof isHidden==="function")hidde` &&
+             `nChecks.add(isHidden);users+=1;if(users>1)return;restore();onWindowError=event=>{const stack=event?.error?.stack;if(stack){push("error","uncaught",stack);return}const where=event?.filename?`` (${event` &&
+             `.filename}:${event.lineno||0}:${event.colno||0})``:"";push("error","uncaught",``${event?.message||"unknown error"}${where}``)};onRejection=event=>{const reason=event?.reason;push("error","rejection",r` &&
+             `eason?.stack||renderArg(reason)||"unhandled rejection")};onPageHide=persist;window.addEventListener("error",onWindowError);window.addEventListener("unhandledrejection",onRejection);window.addEventList` &&
+             `ener("pagehide",onPageHide);installUi5Log();installConsole()}function uninstall(isHidden){hiddenChecks.delete(isHidden);if(!users)return;users-=1;if(users)return;uninstallConsole();uninstallUi5Log();i` &&
+             `f(onWindowError)window.removeEventListener("error",onWindowError);if(onRejection){window.removeEventListener("unhandledrejection",onRejection)}if(onPageHide)window.removeEventListener("pagehide",onPag` &&
+             `eHide);onWindowError=null;onRejection=null;onPageHide=null;onErrorEntry.clear();pendingUi5Echo=null;entries=[];dropped=0}function getEntries(){return entries}function getDropped(){return dropped}retur` &&
+             `n{install,uninstall,addOnError,removeOnError,isAlertOnError,setAlertOnError,getEntries,getDropped,_internals:{renderArg,MAX_ENTRIES,MAX_TEXT_CHARS,MAX_ITEMS,MAX_NODES}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/DevTools.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ErrorView","z2ui5/devtools/Console","z2ui5/devtools/Recorder"],(Lib,ErrorView,Console,Recorder)=>{"use strict` &&
@@ -11604,60 +12158,15 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `value.toUpperCase();return key==="1"||key==="X"?"":key}function onErrorDetails(ctx){const reopen=dialog=>{if(dialog)dialog.reopenErrorOnClose=false;ErrorView.reopenErrorDialog(ctx)};return get(ctx).ca` &&
              `tch(e=>{Lib.logError("DevTools: the error details could not be opened",e);return null}).then(dialog=>{if(!dialog){reopen(null);return undefined}dialog.reopenErrorOnClose=true;return Promise.resolve().` &&
              `then(()=>dialog.show("ERROR")).then(()=>{if(dialog._showPending)return;if(!dialog.oDialog?.isOpen?.())reopen(dialog)},e=>{Lib.logError("DevTools: the error details could not be opened",e);reopen(dialo` &&
-             `g)})})}function install(ctx){const record=recordOf(ctx);if(!record||record.keydown)return;Recorder.install(ctx);if(ctx.state?.ownsPage){Console.install();record.console=true;record.onConsoleError=()=>` &&
-             `{if(record.tools?.oDialog?.isOpen?.())return;show(ctx,"LOG")};Console.addOnError(record.onConsoleError)}record.errorDetailsHook=()=>onErrorDetails(ctx);Lib.registerCallback(ctx,"onErrorDetails",record` &&
-             `.errorDetailsHook);record.keydown=event=>{if(event.ctrlKey&&event.key==="F12")toggle(ctx)};document.addEventListener("keydown",record.keydown);if(isAutoOpenRequested())show(ctx,autoOpenTab()||undefine` &&
-             `d)}function exit(ctx){const record=recordOf(ctx);if(!record)return;if(record.keydown){document.removeEventListener("keydown",record.keydown);record.keydown=null}if(record.errorDetailsHook){Lib.unregis` &&
-             `terCallback(ctx,"onErrorDetails",record.errorDetailsHook);record.errorDetailsHook=null}if(record.onConsoleError){Console.removeOnError(record.onConsoleError);record.onConsoleError=null}if(record.tools` &&
-             `){record.tools.destroy();record.tools=null}if(record.console){record.console=false;Console.uninstall()}Recorder.uninstall(ctx);sap.ui.require(PICKER_MODULE)?.stop(ctx);sap.ui.require(JOURNEY_MODULE)?.` &&
-             `stop(ctx);record.loading=null}return{install,exit,toggle,show,isAutoOpenRequested,autoOpenTab}});` && |\n| &&
-             `` && |\n| &&
-             `},` && |\n| &&
-             `      "z2ui5/devtools/Diff.js": function(){sap.ui.define([],()=>{"use strict";const MAX_DIFF_ENTRIES=200;const MAX_DIFF_DEPTH=12;const MAX_DIFF_LINES=4e3;const DIFF_LOOKAHEAD=25;function isPlainObject` &&
-             `(value){return value!==null&&typeof value==="object"&&!Array.isArray(value)}function walk(before,after,path,out,depth){if(out.length>=MAX_DIFF_ENTRIES)return;if(before===after)return;if(depth>MAX_DIFF` &&
-             `_DEPTH){out.push({path,type:"changed",before:"(too deep)",after:""});return}const bothObjects=isPlainObject(before)&&isPlainObject(after);const bothArrays=Array.isArray(before)&&Array.isArray(after);i` &&
-             `f(bothObjects){const keys=new Set([...Object.keys(before),...Object.keys(after)]);for(const key of keys){walk(before[key],after[key],``${path}/${key}``,out,depth+1)}return}if(bothArrays){const length=` &&
-             `Math.max(before.length,after.length);for(let i=0;i<length;i++){walk(before[i],after[i],``${path}/${i}``,out,depth+1)}return}if(before===undefined){out.push({path,type:"added",before:undefined,after});` &&
-             `return}if(after===undefined){out.push({path,type:"removed",before,after:undefined});return}out.push({path,type:"changed",before,after})}function collectDiff(before,after){const out=[];walk(before,afte` &&
-             `r,"",out,0);return out}function diffLines(beforeText,afterText){const a=beforeText.split("\n").slice(0,MAX_DIFF_LINES);const b=afterText.split("\n").slice(0,MAX_DIFF_LINES);const out=[];let i=0;let j=` &&
-             `0;while((i<a.length||j<b.length)&&out.length<MAX_DIFF_ENTRIES){if(i<a.length&&j<b.length&&a[i]===b[j]){i+=1;j+=1;continue}let addedRun=-1;let removedRun=-1;for(let k=1;k<=DIFF_LOOKAHEAD;k+=1){if(added` &&
-             `Run<0&&i<a.length&&j+k<b.length&&a[i]===b[j+k]){addedRun=k}if(removedRun<0&&j<b.length&&i+k<a.length&&b[j]===a[i+k]){removedRun=k}if(addedRun>=0||removedRun>=0)break}if(addedRun>=0&&(removedRun<0||add` &&
-             `edRun<=removedRun)){for(let k=0;k<addedRun;k+=1){out.push({type:"+",line:b[j+k],number:j+k+1})}j+=addedRun}else if(removedRun>=0){for(let k=0;k<removedRun;k+=1){out.push({type:"-",line:a[i+k],number:i` &&
-             `+k+1})}i+=removedRun}else{if(i<a.length){out.push({type:"-",line:a[i],number:i+1});i+=1}if(j<b.length){out.push({type:"+",line:b[j],number:j+1});j+=1}}}return out}return{collectDiff,diffLines,MAX_DIFF` &&
-             `_ENTRIES,_internals:{MAX_DIFF_DEPTH,MAX_DIFF_LINES,DIFF_LOOKAHEAD}}});` && |\n| &&
-             `` && |\n| &&
-             `},` && |\n| &&
-             `      "z2ui5/devtools/Format.js": function(){sap.ui.define([],()=>{"use strict";const INDENT_UNIT=3;function toJson(val){const safe=val===undefined?null:val;const ancestors=[];try{return JSON.stringif` &&
-             `y(safe,function(key,value){if(typeof value==="object"&&value!==null){while(ancestors.length>0&&ancestors[ancestors.length-1]!==this){ancestors.pop()}if(ancestors.includes(value))return"[Circular]";anc` &&
-             `estors.push(value)}return value},INDENT_UNIT)}catch{return String(safe)}}const XML_INDENT_UNIT=2;const ELEMENT_NODE=1;const TEXT_NODE=3;const CDATA_SECTION_NODE=4;const PROCESSING_INSTRUCTION_NODE=7;c` &&
-             `onst COMMENT_NODE=8;let _domParser=null;function getDomParser(){if(!_domParser)_domParser=new DOMParser;return _domParser}function escapeText(text){return text.replace(/&/g,"&amp;").replace(/</g,"&lt;` &&
-             `").replace(/]]>/g,"]]&gt;")}function escapeAttribute(value){return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;").replace(/\t/g,"&#9;").replace(/\n/g,"&#10;").replace(/\r/g,"&` &&
-             `#13;")}function isTextLike(node){return node.nodeType===TEXT_NODE||node.nodeType===CDATA_SECTION_NODE}function isBlank(node){return isTextLike(node)&&!/\S/.test(node.nodeValue)}function serializeNode(` &&
-             `node,depth,indented){const pad=indented?" ".repeat(depth*XML_INDENT_UNIT):"";switch(node.nodeType){case ELEMENT_NODE:return pad+serializeElement(node,depth,indented);case TEXT_NODE:return pad+escapeTe` &&
-             `xt(node.nodeValue);case CDATA_SECTION_NODE:return``${pad}<![CDATA[${node.nodeValue}]]>``;case COMMENT_NODE:return``${pad}\x3c!--${node.nodeValue}--\x3e``;case PROCESSING_INSTRUCTION_NODE:return``${pad` &&
-             `}<?${node.target} ${node.data}?>``;default:return""}}function serializeElement(el,depth,indented){let open=``<${el.nodeName}``;const attrs=el.attributes||[];for(let i=0;i<attrs.length;i++){open+=`` ${` &&
-             `attrs[i].name}="${escapeAttribute(attrs[i].value)}"``}const children=Array.prototype.slice.call(el.childNodes||[]);if(children.length===0)return``${open}/>``;const close=``</${el.nodeName}>``;const mi` &&
-             `xed=children.some(c=>isTextLike(c)&&!isBlank(c));if(mixed||!indented){return``${open}>${children.map(c=>serializeNode(c,0,false)).join("")}${close}``}const kept=children.filter(c=>!isBlank(c));if(kept` &&
-             `.length===0)return``${open}/>``;const pad=" ".repeat(depth*XML_INDENT_UNIT);return``${open}>\n${kept.map(c=>serializeNode(c,depth+1,true)).join("\n")}\n${pad}${close}``}function prettifyXml(sourceXml)` &&
-             `{if(!sourceXml)return"";try{const xmlDoc=getDomParser().parseFromString(sourceXml,"application/xml");if(!xmlDoc||!xmlDoc.documentElement)return sourceXml;if(xmlDoc.documentElement.nodeName==="parserer` &&
-             `ror"||xmlDoc.getElementsByTagName("parsererror").length>0){return sourceXml}return Array.prototype.slice.call(xmlDoc.childNodes).filter(node=>!isBlank(node)).map(node=>serializeNode(node,0,true)).join` &&
-             `("\n")}catch{return sourceXml}}function truncate(text,max){const str=String(text);if(str.length<=max)return str;return``${str.slice(0,max)}... (${str.length} chars)``}function formatBytes(bytes){if(by` &&
-             `tes===null||bytes===undefined)return"-";if(bytes<1024)return``${bytes} B``;if(bytes<1024*1024)return``${Math.round(bytes/1024)} KB``;return``${(bytes/(1024*1024)).toFixed(1)} MB``}function section(tit` &&
-             `le){return``\n${title}\n${"-".repeat(title.length)}``}function renderValue(value,max){if(value===undefined)return"(absent)";if(value===null)return"null";let text;if(typeof value==="object"){try{text=J` &&
-             `SON.stringify(value)}catch{text=String(value)}}else{text=String(value)}return truncate(text,max)}function describeValue(value,{max=60,typed=false,absent="(absent)",empty="(empty)"}={}){if(value===null`.
+             `g)})})}function install(ctx){const record=recordOf(ctx);if(!record||record.keydown)return;Recorder.install(ctx);if(ctx.state?.ownsPage){record.detailsHidden=()=>ctx.state?.errorDetailsHidden===true;Co` &&
+             `nsole.install(record.detailsHidden);record.console=true;record.onConsoleError=()=>{if(record.tools?.oDialog?.isOpen?.())return;show(ctx,"LOG")};Console.addOnError(record.onConsoleError)}record.errorDe` &&
+             `tailsHook=()=>onErrorDetails(ctx);Lib.registerCallback(ctx,"onErrorDetails",record.errorDetailsHook);record.keydown=event=>{if(event.ctrlKey&&event.key==="F12")toggle(ctx)};document.addEventListener("` &&
+             `keydown",record.keydown);if(isAutoOpenRequested())show(ctx,autoOpenTab()||undefined)}function exit(ctx){const record=recordOf(ctx);if(!record)return;if(record.keydown){document.removeEventListener("ke` &&
+             `ydown",record.keydown);record.keydown=null}if(record.errorDetailsHook){Lib.unregisterCallback(ctx,"onErrorDetails",record.errorDetailsHook);record.errorDetailsHook=null}if(record.onConsoleError){Conso` &&
+             `le.removeOnError(record.onConsoleError);record.onConsoleError=null}if(record.tools){record.tools.destroy();record.tools=null}if(record.console){record.console=false;Console.uninstall(record.detailsHid`.
     result = result &&
-             `)return"null";if(value===undefined)return absent;if(Array.isArray(value))return``table, ${value.length} row(s)``;if(typeof value==="object"){return``structure, ${Object.keys(value).length} field(s)``}` &&
-             `if(value==="")return typed?``${typeof value} ${empty}``:empty;const preview=truncate(value,max);return typed?``${typeof value}  ${preview}``:preview}const SECRET_NAME=/(PASSW|PWD|SECRET|CREDENTIAL|API` &&
-             `_?KEY|BEARER|(?:ACCESS|AUTH|SESSION|REFRESH|CSRF|XSRF)[_-]?TOKEN)/i;const WEAK_SECRET_NAME=/_TOKEN$/i;const MASK="***";const UNKNOWN={};function isSecretName(name,value=UNKNOWN){if(typeof name!=="stri` &&
-             `ng")return false;if(SECRET_NAME.test(name))return true;if(!WEAK_SECRET_NAME.test(name))return false;return value===UNKNOWN||typeof value==="string"&&value!==""}function isMaskable(value){return typeof` &&
-             ` value==="string"&&value!==""||typeof value==="number"}const MIN_SMEAR_LENGTH=8;function isDistinctive(value){return value.length>=MIN_SMEAR_LENGTH&&!/^\d+$/.test(value)}const EVENT_ARGS="T_EVENT_ARG"` &&
-             `;function mapSecrets(value,secret,leaf){const ancestors=[];const visit=(val,under,inArgs)=>{if(val===null||typeof val!=="object"){return leaf(val,under,inArgs)}if(ancestors.includes(val))return"[Circu` &&
-             `lar]";ancestors.push(val);let out;if(Array.isArray(val)){out=val.map(item=>visit(item,under&&(item===null||typeof item!=="object"),inArgs))}else{out={};for(const key of Object.keys(val)){out[key]=visi` &&
-             `t(val[key],under||isSecretName(key,val[key]),inArgs||key===EVENT_ARGS)}}ancestors.pop();return out};return visit(value,secret,false)}function secretValues(value){const found=new Set;try{mapSecrets(val` &&
-             `ue,false,(val,under)=>{if(under&&typeof val==="string"&&val!=="")found.add(val);return val})}catch{}return found}function maskSecrets(value,{secret=false,values=null,inArgs=false}={}){try{return mapSe` &&
-             `crets(value,secret,(val,under,args)=>{if(under&&isMaskable(val))return MASK;if(values&&typeof val==="string"&&values.has(val)&&(inArgs||args||isDistinctive(val))){return MASK}return val})}catch{return` &&
-             ` MASK}}const FRAMEWORK_CALL=/\b(eB|eBP|eF)\s*\((?:[^[)"'&]*\[)?\s*(?:&apos;|&quot;|['"])([A-Za-z0-9_.-]+)/;return{toJson,prettifyXml,truncate,formatBytes,section,renderValue,describeValue,FRAMEWORK_CA` &&
-             `LL,MASK,isSecretName,maskSecrets,secretValues}});` && |\n| &&
+             `den);record.detailsHidden=null}Recorder.uninstall(ctx);sap.ui.require(PICKER_MODULE)?.stop(ctx);sap.ui.require(JOURNEY_MODULE)?.stop(ctx);record.loading=null}return{install,exit,toggle,show,isAutoOpen` &&
+             `Requested,autoOpenTab}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Persist.js": function(){sap.ui.define([],()=>{"use strict";function read(key){try{return window.sessionStorage?.getItem(key)||""}catch{return""}}function write(key,value){try{win` &&
@@ -11667,87 +12176,47 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `turn[]}}return{read,write,remove,readFlag,writeFlag,saveList,takeList}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
-             `      "z2ui5/devtools/Recorder.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Format","z2ui5/devtools/Persist","z2ui5/devtools/Diff"],(Lib,Format,Persist,Diff)=>{"use strict";const{fo` &&
-             `rmatBytes,renderValue,isSecretName,maskSecrets,secretValues}=Format;const{collectDiff,diffLines,MAX_DIFF_ENTRIES}=Diff;const MAX_RECORDS=50;const PAYLOAD_BUDGET_BYTES=2*1024*1024;const PAYLOAD_FLAG_KE` &&
-             `Y="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;const MAX_DIFF_VALUE_CHARS=120;function ` &&
-             `recorderOf(ctx){return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:null,onPageHide` &&
-             `:null}}function backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeof performance` &&
-             `!=="undefined"?performance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now(){return typ` &&
-             `eof performance!=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime;rec.unpaired` &&
-             `.push({start:entry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh=[];try{for(c` &&
-             `onst entry of rec.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTime-b.startTim` &&
-             `e);for(const entry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=performance.ge` &&
-             `tEntriesByName(url,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRendered){const` &&
-             ` unpaired=rec.unpaired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered){index=i;break}}if(index===-1)return null;const stale=unpaired.slice(0,index);const match=unpair` &&
-             `ed[index];rec.unpaired=unpaired.slice(index+1);for(const entry of stale)pushUnrendered(rec,entry);return match}function flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIR` &&
-             `ED_FLUSH_MS;const stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpaired.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entr` &&
-             `y)}function pushUnrendered(rec,entry){pushRecord(rec,{ts:wallClockIso(entry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.star` &&
-             `t),renderMs:null,totalMs:null,viewCount:0,actionCount:0,messages:[],rendered:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){c` &&
-             `onst custom=response?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[];const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):it` &&
-             `em;const target=call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BOX")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_C` &&
-             `HARS)}...``}out.push({target,method:call[1]||"",text})}return out}function recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return` &&
-             `(record.reqBytes||0)+(resp||0)}function enforcePayloadBudget(rec){for(const record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.pa` &&
-             `yloadBytes-=recordBytes(record);record.request=null;record.response=null;record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+` &&
-             `=recordBytes(record);while(rec.records.length>MAX_RECORDS){const dropped=rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Pers` &&
-             `ist.readFlag(PAYLOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled){Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec` &&
-             `)return;for(const record of rec.records){record.request=null;record.response=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(` &&
-             `typeof known==="function")return known();if(typeof known==="number")return known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!resp` &&
-             `onse)return null;try{return Lib.byteLength(JSON.stringify(response))}catch{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendere` &&
-             `d=now();sweepEntries(ctx,rec);const net=takeNetworkFor(rec,tRendered);const response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRe` &&
-             `quest(ctx,state.oBody);const respBytes=net?.bytes??null;pushRecord(rec,{ts:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",` &&
-             `app:sFront?.APP||"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&respBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered` &&
-             `-net.end):null,totalMs:net?Math.round(tRendered-net.start):null,viewCount:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,` &&
-             `request:keepPayloads?state.oBody:null,response:keepPayloads?response:null});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(reco` &&
-             `rd){const copy={...record};delete copy.request;delete copy.response;delete copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...wi` &&
-             `thoutPayloads(record),previousLoad:true}));Persist.saveList(RELOAD_KEY,slim)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_M` &&
-             `AX_RECORDS);rec.nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}function install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);` &&
-             `rec.afterRenderingHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>persist(rec);window.addEventListener("pagehide",rec.onPageHide);` &&
-             `if(typeof PerformanceObserver==="undefined")return;try{rec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.getEntries()){if(entry.name===url)ac` &&
-             `ceptEntry(rec,entry)}});rec.observer.observe({type:"resource",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return;ctx.devtools.recorder=null;Lib.u` &&
-             `nregisterCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);rec.onPageHide=null}if(rec.observe` &&
-             `r){try{rec.observer.disconnect()}catch{}rec.observer=null}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.records}function pad(value,width,right` &&
-             `){const text=value===null||value===undefined?"-":String(value);if(text.length>=width)return text;const fill=" ".repeat(width-text.length);return right?fill+text:text+fill}function formatMs(ms){return ` &&
-             `ms===null||ms===undefined?"-":``${ms} ms``}function shortId(id){if(!id)return"-";return id.length>8?``..${id.slice(-6)}``:id}function navigationLines(list){const hops=[];let previous=null;for(const re` &&
-             `cord of list){if(!record.app||record.app===previous)continue;hops.push({seq:record.seq,from:previous,to:record.app,event:record.event,draft:record.idReceived});previous=record.app}if(hops.length<2)ret` &&
-             `urn[];const out=["App navigation observed this session"];for(const hop of hops){out.push(``  #${String(hop.seq).padEnd(4)}``+``${hop.from?``${hop.from} -> ``:"start "}${hop.to}``+``${hop.event?``   vi` &&
-             `a ${hop.event}``:""}``+``   draft ${shortId(hop.draft)}``)}out.push("");return out}function summaryLines(list){const timed=list.filter(r=>r.backendMs!==null);if(!timed.length)return[];const out=["Summ` &&
-             `ary"];const backend=timed.map(r=>r.backendMs);const avg=Math.round(backend.reduce((a,b)=>a+b,0)/backend.length);const slowest=timed.reduce((a,b)=>b.backendMs>a.backendMs?b:a);out.push(``  Backend: avg` &&
-             ` ${avg} ms over ${timed.length} roundtrip(s),``+`` slowest #${slowest.seq} ${slowest.event||"(start)"}``+`` at ${slowest.backendMs} ms``);const sized=list.filter(r=>r.respBytes!==null);if(sized.length` &&
-             `){const biggest=sized.reduce((a,b)=>b.respBytes>a.respBytes?b:a);const total=sized.reduce((sum,r)=>sum+r.respBytes,0);out.push(``  Response: ${formatBytes(total)} total,``+`` largest #${biggest.seq} $` &&
-             `{biggest.event||"(start)"}``+`` at ${formatBytes(biggest.respBytes)}``)}const failed=list.filter(r=>!r.rendered).length;if(failed){out.push(``  ${failed} roundtrip(s) never reached the render phase.``` &&
-             `)}return out}function formatHistory(ctx){const list=getRecords(ctx);const lines=[];lines.push(``Roundtrip history - ${list.length} of max ${MAX_RECORDS} records``);const recording=isRecordingPayloads(` &&
-             `);lines.push(``Payload recording: ${recording?"ON":"OFF"}``+`` (retained ${formatBytes(recorderOf(ctx)?.payloadBytes||0)} of ``+``${formatBytes(PAYLOAD_BUDGET_BYTES)} budget)``);if(!recording){lines.p` &&
-             `ush(``Switch "Record Payloads" on to keep request/response bodies and``+`` enable the Model Diff and View Diff tabs.``)}lines.push("");if(!list.length){lines.push("(no roundtrip recorded yet)");return` &&
-             ` lines.join("\n")}lines.push(pad("#",5)+pad("TIME",14)+pad("EVENT",22)+pad("TOTAL",10,true)+pad("BACKEND",10,true)+pad("RENDER",10,true)+pad("REQ",10,true)+pad("RESP",10,true)+"  "+pad("DRAFT",10)+pad`.
-    result = result &&
-             `("ACT",8)+"PAYLOAD");lines.push("-".repeat(118));for(const record of list){const time=record.ts.slice(11,23);const actions=``${record.viewCount}/${record.actionCount}``;let payload="-";if(record.reque` &&
-             `st||record.response)payload="kept";else if(record.payloadEvicted)payload="evicted";lines.push(pad(record.previousLoad?``${record.seq}*``:record.seq,5)+pad(time,14)+pad(record.rendered?record.event||"(` &&
-             `start)":"(no render)",22)+pad(formatMs(record.totalMs),10,true)+pad(formatMs(record.backendMs),10,true)+pad(formatMs(record.renderMs),10,true)+pad(formatBytes(record.reqBytes),10,true)+pad(formatBytes` &&
-             `(record.respBytes),10,true)+"  "+pad(shortId(record.idReceived),10)+pad(actions,8)+payload)}lines.push("");lines.push(...navigationLines(list));lines.push(...summaryLines(list));lines.push("");lines.p` &&
-             `ush("TOTAL = request start to rendered, BACKEND = network + ABAP,"+" RENDER = response end to rendered.");lines.push("ACT = slots changed / actions queued. A '(no render)' row is a"+" roundtrip that n` &&
-             `ever reached the render phase");lines.push("(error response, aborted request, or a parallel request whose"+" result was discarded as stale).");if(list.some(record=>record.previousLoad)){lines.push("A ` &&
-             `'*' after the number marks a roundtrip of the PREVIOUS page"+" load, carried across the reload.")}return lines.join("\n")}function displayedXml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[s` &&
-             `lotKey]?.XML;return typeof xml==="string"?xml:""}function lastTwoViews(ctx,slotKey){const records=getRecords(ctx);const withView=[];for(let i=records.length-1;i>=0&&withView.length<2;i--){const xml=di` &&
-             `splayedXml(records[i].response,slotKey);if(xml)withView.unshift({record:records[i],xml})}return withView.length<2?null:withView}function formatViewDiff(ctx){if(!isRecordingPayloads()){return"View diff` &&
-             ` needs payload recording.\n\n"+'Switch "Record Payloads" on in the Roundtrips action bar, then'+" trigger at least two roundtrips that rebuild the view - the diff\n"+"compares the view XML of the two ` &&
-             `most recently recorded rebuilds."}const pair=lastTwoViews(ctx,"MAIN");if(!pair){return"Not enough recorded view rebuilds yet - the diff needs two.\n\n"+"Only a response that actually rebuilt the MAIN ` &&
-             `view counts; a\n"+"roundtrip that only pushed the model does not."}const[previous,current]=pair;const out=[``View XML diff: roundtrip #${previous.record.seq}``+`` (${previous.record.event||"(start)"})` &&
-             ` ->``+`` #${current.record.seq} (${current.record.event||"(start)"})``,""];const changes=diffLines(prettifyForDiff(previous.xml),prettifyForDiff(current.xml));if(!changes.length){out.push("(the two re` &&
-             `builds produced identical view XML)");return out.join("\n")}out.push(``${changes.length}${changes.length>=MAX_DIFF_ENTRIES?"+":""} changed line(s):``);out.push("");for(const change of changes){out.pus` &&
-             `h(``  ${change.type} ${String(change.number).padStart(5)}  ``+``${change.line.trim()}``)}if(changes.length>=MAX_DIFF_ENTRIES){out.push("");out.push(``(stopped after ${MAX_DIFF_ENTRIES} changes)``)}ret` &&
-             `urn out.join("\n")}function prettifyForDiff(xml){return xml.replace(/></g,">\n<")}function lastTwoResponses(ctx){const withPayload=getRecords(ctx).filter(record=>record.response?.MODEL!==undefined);if` &&
-             `(withPayload.length<2)return null;return withPayload.slice(-2)}function formatModelDiff(ctx){if(!isRecordingPayloads()){return"Model diff needs payload recording.\n\n"+'Switch "Record Payloads" on in ` &&
-             `the Roundtrips action bar, then'+" trigger at least two roundtrips - the diff compares the MODEL of\n"+"the two most recently recorded responses."}const pair=lastTwoResponses(ctx);if(!pair){return"Not` &&
-             ` enough recorded responses yet - the diff needs two.\n\n"+"Trigger another roundtrip and reopen this tab."}const[previous,current]=pair;const out=collectDiff(previous.response?.MODEL,current.response?` &&
-             `.MODEL);const header=[``Model diff: roundtrip #${previous.seq} (${previous.event||"(start)"})``+`` -> #${current.seq} (${current.event||"(start)"})``,""];if(!out.length){header.push("(the two response` &&
-             `s carry an identical MODEL)");return header.join("\n")}header.push(``${out.length}${out.length>=MAX_DIFF_ENTRIES?"+":""}``+`` differing path(s):``);header.push("");for(const entry of out){const path=e` &&
-             `ntry.path||"/";const show=value=>renderValue(maskSecrets(value,{secret:isSecretName(path,value)}),MAX_DIFF_VALUE_CHARS);if(entry.type==="added"){header.push(``+ ${path}``);header.push(``    ${show(ent` &&
-             `ry.after)}``)}else if(entry.type==="removed"){header.push(``- ${path}``);header.push(``    ${show(entry.before)}``)}else{header.push(``~ ${path}``);header.push(``    before: ${show(entry.before)}``);h` &&
-             `eader.push(``    after:  ${show(entry.after)}``)}}if(out.length>=MAX_DIFF_ENTRIES){header.push("");header.push(``(stopped after ${MAX_DIFF_ENTRIES} differences)``)}return header.join("\n")}function ma` &&
-             `skRecord(record){const values=secretValues([record.request,record.response]);return maskSecrets(record,{values})}function exportJson(ctx){const records=getRecords(ctx).map(maskRecord);const payload={e` &&
-             `xportedAt:(new Date).toISOString(),payloadsRecorded:isRecordingPayloads(),records};try{return JSON.stringify(payload,null,2)}catch{const metaOnly=records.map(withoutPayloads);return JSON.stringify({..` &&
-             `.payload,records:metaOnly},null,2)}}return{install,uninstall,getRecords,exportJson,isRecordingPayloads,setRecordingPayloads,formatHistory,formatModelDiff,formatViewDiff,extractMessages,displayedXml,_i` &&
-             `nternals:{MAX_RECORDS,PAYLOAD_BUDGET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
+             `      "z2ui5/devtools/Recorder.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Persist"],(Lib,Persist)=>{"use strict";const MAX_RECORDS=50;const PAYLOAD_BUDGET_BYTES=2*1024*1024;const ` &&
+             `PAYLOAD_FLAG_KEY="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;function recorderOf(ctx){` &&
+             `return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:null,onPageHide:null}}function ` &&
+             `backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeof performance!=="undefined"?p` &&
+             `erformance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now(){return typeof performance!` &&
+             `=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime;rec.unpaired.push({start:ent` &&
+             `ry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh=[];try{for(const entry of re` &&
+             `c.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTime-b.startTime);for(const ent` &&
+             `ry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=performance.getEntriesByName(u` &&
+             `rl,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRendered){const unpaired=rec.un` &&
+             `paired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered){index=i;break}}if(index===-1)return null;const stale=unpaired.slice(0,index);const match=unpaired[index];rec.un` &&
+             `paired=unpaired.slice(index+1);for(const entry of stale)pushUnrendered(rec,entry);return match}function flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIRED_FLUSH_MS;cons` &&
+             `t stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpaired.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entry)}function push` &&
+             `Unrendered(rec,entry){pushRecord(rec,{ts:wallClockIso(entry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.start),renderMs:null` &&
+             `,totalMs:null,viewCount:0,actionCount:0,messages:[],rendered:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){const custom=resp` &&
+             `onse?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[];const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):item;const target=` &&
+             `call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BOX")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_CHARS)}...``}out.` &&
+             `push({target,method:call[1]||"",text})}return out}function recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return(record.reqBytes` &&
+             `||0)+(resp||0)}function enforcePayloadBudget(rec){for(const record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.payloadBytes-=reco` &&
+             `rdBytes(record);record.request=null;record.response=null;record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+=recordBytes(rec` &&
+             `ord);while(rec.records.length>MAX_RECORDS){const dropped=rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Persist.readFlag(PAY` &&
+             `LOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled){Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec)return;for(cons` &&
+             `t record of rec.records){record.request=null;record.response=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(typeof known==="` &&
+             `function")return known();if(typeof known==="number")return known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!response)return null` &&
+             `;try{return Lib.byteLength(JSON.stringify(response))}catch{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendered=now();sweepEnt` &&
+             `ries(ctx,rec);const net=takeNetworkFor(rec,tRendered);const response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRequest(ctx,state.` &&
+             `oBody);const respBytes=net?.bytes??null;pushRecord(rec,{ts:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",app:sFront?.APP|` &&
+             `|"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&respBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered-net.end):null,t` &&
+             `otalMs:net?Math.round(tRendered-net.start):null,viewCount:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,request:keepPayl` &&
+             `oads?state.oBody:null,response:keepPayloads?response:null});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(record){const copy={` &&
+             `...record};delete copy.request;delete copy.response;delete copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...withoutPayloads(re` &&
+             `cord),previousLoad:true}));Persist.saveList(RELOAD_KEY,slim)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_MAX_RECORDS);rec.` &&
+             `nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}function install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);rec.afterRenderi` &&
+             `ngHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>{if(ctx.state?.errorDetailsHidden===true)return;persist(rec)};window.addEventLis` &&
+             `tener("pagehide",rec.onPageHide);if(typeof PerformanceObserver==="undefined")return;try{rec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.get` &&
+             `Entries()){if(entry.name===url)acceptEntry(rec,entry)}});rec.observer.observe({type:"resource",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return` &&
+             `;ctx.devtools.recorder=null;Lib.unregisterCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);r` &&
+             `ec.onPageHide=null}if(rec.observer){try{rec.observer.disconnect()}catch{}rec.observer=null}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.recor` &&
+             `ds}function payloadBytes(ctx){return recorderOf(ctx)?.payloadBytes||0}function displayedXml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[slotKey]?.XML;return typeof xml==="string"?xml:""}ret` &&
+             `urn{install,uninstall,getRecords,isRecordingPayloads,setRecordingPayloads,extractMessages,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BUDGET_BYTES,_internals:{MAX_RECORDS,PAYLOAD_BUD` &&
+             `GET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/manifest.json": '{  "_version": "1.65.0",  "sap.app": {    "id": "z2ui5",    "type": "application",    "applicationVersion": {      "version": "0.0.1"    },    "title": "abap2UI5",    "de` &&
@@ -11756,12 +12225,15 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `e,    "dependencies": {      "minUI5Version": "1.71.0",      "libs": {        "sap.m": {},        "sap.ui.core": {}      }    },    "contentDensities": {      "compact": true,      "cozy": true    }, ` &&
              `   "services": {      "ShellUIService": {        "factoryName": "sap.ushell.ui5service.ShellUIService",        "lazy": true      }    },    "rootView": {      "viewName": "z2ui5.view.App",      "type"` &&
              `: "XML",      "async": true,      "id": "App"    },    "resourceRoots": {      "z2ui5_cci": "../z2ui5_cci/",      "z2ui5_ccc": "../z2ui5_ccc/"    }  }}',` && |\n| &&
-             `      "z2ui5/model/clipboard.js": function(){sap.ui.define(["sap/base/strings/formatMessage"],formatMessage=>{"use strict";function toCellValue(v){return v===undefined||v===null?"":v}function escapeHt` &&
-             `ml(v){return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function contextOf(oContextOrRow){if(!oContextOrRow)return null;if(t` &&
-             `ypeof oContextOrRow.getProperty==="function")return oContextOrRow;if(typeof oContextOrRow.getBindingContext==="function"){return oContextOrRow.getBindingContext()||null}return null}return{extractData(` &&
-             `oContextOrRow,oColumn,bIncludeHtmlMimeType){const sBindings=oColumn&&typeof oColumn.data==="function"?oColumn.data("bindings"):null;if(!sBindings)return undefined;const oContext=contextOf(oContextOrRo` &&
-             `w);const aCellData=String(sBindings).split(",").map(sPath=>sPath.trim()).filter(Boolean).map(sPath=>toCellValue(oContext?oContext.getProperty(sPath):undefined));if(!bIncludeHtmlMimeType)return aCellDa` &&
-             `ta;return{text:aCellData,html:formatMessage(oColumn.data("template")||"{0}",aCellData.map(escapeHtml))}}}});` && |\n| &&
+             `      "z2ui5/model/clipboard.js": function(){sap.ui.define(["sap/base/strings/formatMessage"],formatMessage=>{"use strict";const pathsByColumn=new WeakMap;function bindingPaths(column,bindings){const ` &&
+             `key=String(bindings);const cached=pathsByColumn.get(column);if(cached?.key===key)return cached.paths;const paths=key.split(",").map(path=>path.trim()).filter(Boolean);pathsByColumn.set(column,{key,pat` &&
+             `hs});return paths}function toCellValue(v){return v===undefined||v===null?"":v}function escapeHtml(v){const text=String(v);if(!/[&<>"']/.test(text))return text;return text.replace(/&/g,"&amp;").replace` &&
+             `(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function contextOf(oContextOrRow){if(!oContextOrRow)return null;if(typeof oContextOrRow.getBindingContext==="function"){` &&
+             `return oContextOrRow.getBindingContext()||null}if(typeof oContextOrRow.getProperty==="function")return oContextOrRow;return null}return{extractData(oContextOrRow,oColumn,bIncludeHtmlMimeType){const sB` &&
+             `indings=oColumn&&typeof oColumn.data==="function"?oColumn.data("bindings"):null;if(!sBindings)return undefined;const oContext=contextOf(oContextOrRow);const aCellData=bindingPaths(oColumn,sBindings).m` &&
+             `ap(sPath=>toCellValue(oContext?oContext.getProperty(sPath):undefined));if(!bIncludeHtmlMimeType)return aCellData;return{text:aCellData,html:formatMessage(oColumn.data("template")||"{0}",aCellData.map(` &&
+             `escapeHtml))}}}});` && |\n|.
+    result = result &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/model/formatter.js": function(){sap.ui.define(["sap/ui/core/IconPool"],IconPool=>{"use strict";function parseYmd(value){const d=abapDigits(value,ISO_DAY);return[Number(d.slice(0,4)),Numbe` &&
@@ -11776,15 +12248,14 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `},` && |\n| &&
              `      "z2ui5/model/models.js": function(){sap.ui.define(["sap/ui/model/json/JSONModel","sap/ui/Device"],(JSONModel,Device)=>{"use strict";const RANGE_SET="Std";return{createDeviceModel(){const oModel=` &&
              `new JSONModel(Device);oModel.setDefaultBindingMode("OneWay");if(!Device.media.hasRangeSet(RANGE_SET)){Device.media.initRangeSet(RANGE_SET)}const refresh=()=>{const oRange=Device.media.getCurrentRange(` &&
-             `RANGE_SET);oModel.setProperty("/media/range",oRange?oRange.name:"");oModel.checkUpdate()};Device.resize.attachHandler(refresh);Device.orientation.attachHandler(refresh);Device.media.attachHandler(refr` &&
-             `esh,null,RANGE_SET);refresh();oModel.destroy=function(){Device.resize.detachHandler(refresh);Device.orientation.detachHandler(refresh);Device.media.detachHandler(refresh,null,RANGE_SET);JSONModel.prot` &&
-             `otype.destroy.apply(this,arguments)};return oModel}}});` && |\n| &&
+             `RANGE_SET);oModel.setProperty("/media/range",oRange?oRange.name:"")};Device.resize.attachHandler(refresh);Device.orientation.attachHandler(refresh);Device.media.attachHandler(refresh,null,RANGE_SET);r` &&
+             `efresh();oModel.destroy=function(){Device.resize.detachHandler(refresh);Device.orientation.detachHandler(refresh);Device.media.detachHandler(refresh,null,RANGE_SET);JSONModel.prototype.destroy.apply(t` &&
+             `his,arguments)};return oModel}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/view/App.view.xml": '\x3cmvc:View controllerName="z2ui5.controller.App"    xmlns:mvc="sap.ui.core.mvc" xmlns:z2ui5core="z2ui5.core"    displayBlock="true" height="100%">    \x3c!-- The ro` &&
              `ot control, id "app", is created by the controller: a         sap.m.App on a page of the app\'s own, a sap.m.NavContainer for an         embedded component (App.controller.js, createRoot). -->    \x3c` &&
-             `z2ui5core:RootSlot id="rootSlot"/>\x3c/mvc:View>',` && |\n|.
-    result = result &&
+             `z2ui5core:RootSlot id="rootSlot"/>\x3c/mvc:View>',` && |\n| &&
              `  };` && |\n| &&
              `  sap.ui.require.preload(entries);` && |\n| &&
              `  sap.ui.require.preload({` && |\n| &&
@@ -11793,7 +12264,7 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `  });` && |\n| &&
              `})();` && |\n| &&
              `(function(){"use strict";var bundleScript=document.currentScript;var bundleUrl=bundleScript&&bundleScript.src||"";sap.ui.define("z2ui5/embed",function(){var installation={componentName:"z2ui5.embed.fr` &&
-             `ontend",ccBundle:"2f97d11ed365fa9a",bundleUrl,componentData:{nodePath:"@z2ui5-node-path@",ccResourceRoot:"/sap/bc/ui5_ui5/sap/z2ui5_cci",cccResourceRoot:"/sap/bc/ui5_ui5/sap/z2ui5_ccc"},create:functio` &&
+             `ontend",ccBundle:"fe3bb6640b1293ab",bundleUrl,componentData:{nodePath:"@z2ui5-node-path@",ccResourceRoot:"/sap/bc/ui5_ui5/sap/z2ui5_cci",cccResourceRoot:"/sap/bc/ui5_ui5/sap/z2ui5_ccc"},create:functio` &&
              `n(settings){return new Promise(function(resolve,reject){sap.ui.require(["z2ui5/core/Embed"],function(Embed){try{resolve(Embed.create(settings,installation))}catch(e){reject(e)}},reject)})}};return ins` &&
              `tallation})})();` && |\n| &&
              `` && |\n|.
@@ -12293,6 +12764,13 @@ DATA lt_name TYPE temp6.
     SPLIT names AT ` ` INTO TABLE lt_name.
     DATA temp22 TYPE string.
     CLEAR temp22.
+    DATA temp23 TYPE string.
+    READ TABLE lt_name INTO temp23 INDEX subrc.
+    IF sy-subrc = 0.
+      temp22 = temp23.
+    ELSE.
+      temp22 = `OTHERS`.
+    ENDIF.
     result = temp22.
 
   ENDMETHOD.
@@ -12541,30 +13019,30 @@ DATA lt_name TYPE temp6.
           r_http_destination = result.
     ELSEIF is_req-destination CS `/`.
       SPLIT is_req-destination AT `/` INTO TABLE lt_part.
-      DATA temp23 LIKE lv_scenario.
-      CLEAR temp23.
-      DATA temp24 TYPE string.
-      READ TABLE lt_part INTO temp24 INDEX 1.
+      DATA temp24 LIKE lv_scenario.
+      CLEAR temp24.
+      DATA temp25 TYPE string.
+      READ TABLE lt_part INTO temp25 INDEX 1.
       IF sy-subrc = 0.
-        temp23 = temp24.
+        temp24 = temp25.
       ENDIF.
-      lv_scenario   = temp23.
-      DATA temp25 LIKE lv_service_id.
-      CLEAR temp25.
-      DATA temp26 TYPE string.
-      READ TABLE lt_part INTO temp26 INDEX 2.
+      lv_scenario   = temp24.
+      DATA temp26 LIKE lv_service_id.
+      CLEAR temp26.
+      DATA temp27 TYPE string.
+      READ TABLE lt_part INTO temp27 INDEX 2.
       IF sy-subrc = 0.
-        temp25 = temp26.
+        temp26 = temp27.
       ENDIF.
-      lv_service_id = temp25.
-      DATA temp27 LIKE lv_system_id.
-      CLEAR temp27.
-      DATA temp28 TYPE string.
-      READ TABLE lt_part INTO temp28 INDEX 3.
+      lv_service_id = temp26.
+      DATA temp28 LIKE lv_system_id.
+      CLEAR temp28.
+      DATA temp29 TYPE string.
+      READ TABLE lt_part INTO temp29 INDEX 3.
       IF sy-subrc = 0.
-        temp27 = temp28.
+        temp28 = temp29.
       ENDIF.
-      lv_system_id  = temp27.
+      lv_system_id  = temp28.
       CALL METHOD (lv_provider)=>create_by_comm_arrangement
         EXPORTING
           comm_scenario      = lv_scenario
@@ -12744,10 +13222,10 @@ DATA lt_name TYPE temp6.
     lv_destination = destination.
 
     result-url = url.
-    DATA temp29 TYPE string.
-    temp29 = query.
-    DATA lv_query LIKE temp29.
-    lv_query = temp29.
+    DATA temp30 TYPE string.
+    temp30 = query.
+    DATA lv_query LIKE temp30.
+    lv_query = temp30.
     lv_query = shift_left( val = lv_query
                            sub = `?` ).
 
@@ -12755,7 +13233,13 @@ DATA lt_name TYPE temp6.
     " passes none), and the query follows that path
     IF lv_destination IS NOT INITIAL AND lv_destination <> `NONE`.
       result-request_uri = url.
-      IF lv_query IS NOT INITIAL.
+      IF lv_query IS INITIAL.
+        RETURN.
+      ELSEIF result-request_uri CS `?`.
+        " a path that holds a query already takes the next one with an
+        " ampersand, as a URL does below
+        result-request_uri = |{ result-request_uri }&{ lv_query }|.
+      ELSE.
         result-request_uri = |{ result-request_uri }?{ lv_query }|.
       ENDIF.
       RETURN.
@@ -12773,10 +13257,10 @@ DATA lt_name TYPE temp6.
 
   METHOD delete_response_cookie.
 
-    DATA temp30 TYPE string.
-    temp30 = val.
-    DATA lv_val LIKE temp30.
-    lv_val = temp30.
+    DATA temp31 TYPE string.
+    temp31 = val.
+    DATA lv_val LIKE temp31.
+    lv_val = temp31.
 
     IF mo_server_onprem IS BOUND.
 
@@ -12793,10 +13277,10 @@ DATA lt_name TYPE temp6.
 
   METHOD get_response_cookie.
 
-    DATA temp31 TYPE string.
-    temp31 = val.
-    DATA lv_val LIKE temp31.
-    lv_val = temp31.
+    DATA temp32 TYPE string.
+    temp32 = val.
+    DATA lv_val LIKE temp32.
+    lv_val = temp32.
 
     IF mo_server_onprem IS BOUND.
 
@@ -12815,10 +13299,10 @@ DATA lt_name TYPE temp6.
 
   METHOD get_header_field.
 
-    DATA temp32 TYPE string.
-    temp32 = val.
-    DATA lv_val LIKE temp32.
-    lv_val = temp32.
+    DATA temp33 TYPE string.
+    temp33 = val.
+    DATA lv_val LIKE temp33.
+    lv_val = temp33.
 
     IF mo_server_onprem IS BOUND.
 
@@ -12845,14 +13329,14 @@ DATA lt_name TYPE temp6.
 
   METHOD set_header_field.
 
-    DATA temp33 TYPE string.
-    temp33 = n.
-    DATA lv_n LIKE temp33.
-    lv_n = temp33.
     DATA temp34 TYPE string.
-    temp34 = v.
-    DATA lv_v LIKE temp34.
-    lv_v = temp34.
+    temp34 = n.
+    DATA lv_n LIKE temp34.
+    lv_n = temp34.
+    DATA temp35 TYPE string.
+    temp35 = v.
+    DATA lv_v LIKE temp35.
+    lv_v = temp35.
 
     " strip CR/LF from both halves before they reach the stack: header names
     " and values are exit-suppliable (t_security_header), and an exit that
@@ -12862,14 +13346,14 @@ DATA lt_name TYPE temp6.
     " may reject embedded CRLF itself, but nothing here should depend on it
     IF lv_n CA z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf
         OR lv_v CA z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf.
-      DATA temp35 TYPE string.
-      temp35 = z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf(1).
-      DATA lv_cr LIKE temp35.
-      lv_cr = temp35.
       DATA temp36 TYPE string.
-      temp36 = z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf+1(1).
-      DATA lv_lf LIKE temp36.
-      lv_lf = temp36.
+      temp36 = z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf(1).
+      DATA lv_cr LIKE temp36.
+      lv_cr = temp36.
+      DATA temp37 TYPE string.
+      temp37 = z2ui5_cl_ui5_util_context=>cv_char_util_cr_lf+1(1).
+      DATA lv_lf LIKE temp37.
+      lv_lf = temp37.
       lv_n = replace( val  = lv_n
                       sub  = lv_cr
                       with = ``
@@ -12974,10 +13458,10 @@ DATA lt_name TYPE temp6.
     " call would have converted. Converted ONCE, above the branch, so both
     " halves get a string - passing the generic value through makes a CHAR
     " caller work on-prem and fail on cloud only
-    DATA temp37 TYPE string.
-    temp37 = val.
-    DATA lv_data LIKE temp37.
-    lv_data = temp37.
+    DATA temp38 TYPE string.
+    temp38 = val.
+    DATA lv_data LIKE temp38.
+    lv_data = temp38.
 
     IF mo_server_onprem IS BOUND.
 
@@ -13000,10 +13484,10 @@ DATA lt_name TYPE temp6.
 
   METHOD set_status.
 
-    DATA temp38 TYPE string.
-    temp38 = reason.
-    DATA lv_reason LIKE temp38.
-    lv_reason = temp38.
+    DATA temp39 TYPE string.
+    temp39 = reason.
+    DATA lv_reason LIKE temp39.
+    lv_reason = temp39.
 
     IF mo_server_onprem IS BOUND.
 
@@ -13288,11 +13772,11 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
 
-    DATA temp39 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_exists.
-    CLEAR temp39.
-    temp39-name = lv_name.
-    temp39-exists = result.
-    INSERT temp39 INTO TABLE gt_class_exists.
+    DATA temp40 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_exists.
+    CLEAR temp40.
+    temp40-name = lv_name.
+    temp40-exists = result.
+    INSERT temp40 INTO TABLE gt_class_exists.
 
   ENDMETHOD.
 
@@ -13328,11 +13812,11 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
           " what says "class", and a failed one is a plain abap_false
           lo_classdescr ?= lo_typedescr.
           " a handful of rows per class - the read is not the cost here
-          DATA temp40 LIKE sy-subrc.
+          DATA temp41 LIKE sy-subrc.
           READ TABLE lo_classdescr->interfaces WITH KEY name = lv_intf TRANSPORTING NO FIELDS.
-          temp40 = sy-subrc.
+          temp41 = sy-subrc.
           DATA temp6 TYPE xsdboolean.
-          temp6 = boolc( temp40 = 0 ).
+          temp6 = boolc( temp41 = 0 ).
           result = temp6. "#EC CI_SORTSEQ
         ENDIF.
 
@@ -13344,12 +13828,12 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
         RETURN.
     ENDTRY.
 
-    DATA temp41 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_impl_intf.
-    CLEAR temp41.
-    temp41-name = lv_class.
-    temp41-intf = lv_intf.
-    temp41-result = result.
-    INSERT temp41 INTO TABLE gt_class_impl_intf.
+    DATA temp42 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_impl_intf.
+    CLEAR temp42.
+    temp42-name = lv_class.
+    temp42-intf = lv_intf.
+    temp42-result = result.
+    INSERT temp42 INTO TABLE gt_class_impl_intf.
 
   ENDMETHOD.
 
@@ -13389,12 +13873,13 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
         " dereferences on a true answer (conv_copy_ref_data: `from->*`)
         " cannot do that to an object reference - nav_app_leave( r_data =
         " lo_object ) reached it. Only a reference to DATA answers true
-        DATA temp42 TYPE REF TO cl_abap_refdescr.
-        temp42 ?= lo_typdescr.
+        DATA temp43 TYPE REF TO cl_abap_refdescr.
+        temp43 ?= lo_typdescr.
         DATA lo_referenced TYPE REF TO cl_abap_typedescr.
-        lo_referenced = temp42->get_referenced_type( ).
+        lo_referenced = temp43->get_referenced_type( ).
         DATA temp7 TYPE xsdboolean.
-        temp7 = boolc( lo_referenced->kind <> cl_abap_typedescr=>kind_class AND lo_referenced->kind <> cl_abap_typedescr=>kind_intf ).
+        temp7 = boolc( lo_referenced->kind <> cl_abap_typedescr=>kind_class
+AND lo_referenced->kind <> cl_abap_typedescr=>kind_intf ).
         result = temp7.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
@@ -13466,12 +13951,11 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
 
   METHOD rtti_get_t_attri_by_include.
 
-    " `type` IS the include's descriptor - the component the caller took it
-    " from (as_include = abap_true) carries the structure descriptor, and
-    " RTTI descriptors are singletons. Re-describing it by name would be an
-    " RTTI lookup per include on the binding path that could only hand
-    " back the object already in hand - or fail for a local include type
-    " whose absolute name does not resolve, where the direct cast cannot
+    " the included view, not a walk of get_components( ) of its own: the
+    " view is the one place that resolves an include - its suffix, the
+    " include inside it - and the one rtti_get_flat_components, the
+    " namespace and wide number checks and ajson read. Two resolutions of
+    " the same structure are two chances to name a component differently
     DATA sdescr TYPE REF TO cl_abap_structdescr.
     TRY.
         sdescr ?= type.
@@ -13482,44 +13966,16 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
             val      = |Include type '{ type->absolute_name }' is not a structure|
             previous = lx_cast.
     ENDTRY.
-    result = expand_components( val   = sdescr->get_components( )
-                                depth = depth ).
-
-  ENDMETHOD.
-
-  METHOD expand_components.
-
-    " see the declaration: bounded so a cyclic include chain surfaces as a
-    " readable error instead of a stack-overflow dump. 16 nested include
-    " levels is far beyond any real DDIC structure
-    IF depth > 16.
-      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-        EXPORTING
-          val = `RTTI_INCLUDE_RECURSION - include expansion exceeded 16 levels (cyclic include?)`.
-    ENDIF.
-
-    DATA temp43 LIKE LINE OF val.
-    DATA lr_comp LIKE REF TO temp43.
-    LOOP AT val REFERENCE INTO lr_comp.
-      IF lr_comp->as_include = abap_true.
-        " INCLUDE ... RENAMING WITH SUFFIX: the structure's components are
-        " named <component><suffix>, and every nested level adds its own -
-        " the bare include names do not exist on the structure, so a
-        " binding path or ASSIGN COMPONENT built from them fails
-        DATA lt_include TYPE abap_component_tab.
-        lt_include = rtti_get_t_attri_by_include( type  = lr_comp->type
-                                                        depth = depth + 1 ).
-        IF lr_comp->suffix IS NOT INITIAL.
-          DATA temp44 LIKE LINE OF lt_include.
-          DATA lr_include LIKE REF TO temp44.
-          LOOP AT lt_include REFERENCE INTO lr_include.
-            lr_include->name = lr_include->name && lr_comp->suffix.
-          ENDLOOP.
-        ENDIF.
-        INSERT LINES OF lt_include INTO TABLE result.
-      ELSE.
-        INSERT lr_comp->* INTO TABLE result.
-      ENDIF.
+    DATA temp44 TYPE abap_component_view_tab.
+    temp44 = sdescr->get_included_view( ).
+    DATA temp1 LIKE LINE OF temp44.
+    DATA lr_view LIKE REF TO temp1.
+    LOOP AT temp44 REFERENCE INTO lr_view.
+      DATA temp45 TYPE abap_componentdescr.
+      CLEAR temp45.
+      temp45-name = lr_view->name.
+      temp45-type = lr_view->type.
+      INSERT temp45 INTO TABLE result.
     ENDLOOP.
 
   ENDMETHOD.
@@ -13540,9 +13996,9 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
         EXPORTING
           val = `RTTI_REFERENCE_IS_INITIAL`.
     ENDIF.
-    DATA temp45 TYPE REF TO cl_abap_classdescr.
-    temp45 ?= lo_descr.
-    result = temp45->attributes.
+    DATA temp46 TYPE REF TO cl_abap_classdescr.
+    temp46 ?= lo_descr.
+    result = temp46->attributes.
 
   ENDMETHOD.
 
@@ -13560,32 +14016,39 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     " type name
     lo_type = cl_abap_typedescr=>describe_by_data( val ).
     IF lo_type->kind = cl_abap_typedescr=>kind_ref.
-      " REFERENCE_IS_INITIAL - see rtti_get_t_attri_by_oref
-      cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                               RECEIVING p_descr_ref           = lo_type
-                                               EXCEPTIONS reference_is_initial = 1
-                                                          OTHERS               = 2 ).
-      IF sy-subrc <> 0.
+      lo_type = rtti_describe_by_data_ref( val ).
+      IF lo_type IS NOT BOUND.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING
             val = `RTTI_REFERENCE_IS_INITIAL`.
       ENDIF.
     ENDIF.
 
-    CASE lo_type->kind.
-      WHEN cl_abap_typedescr=>kind_struct.
-        DATA temp46 TYPE REF TO cl_abap_structdescr.
-        temp46 ?= lo_type.
-        lo_struct = temp46.
-      WHEN cl_abap_typedescr=>kind_table.
-        DATA temp47 TYPE REF TO cl_abap_structdescr.
-        DATA temp1 TYPE REF TO cl_abap_tabledescr.
-        temp1 ?= lo_type.
-        temp47 ?= temp1->get_table_line_type( ).
-        lo_struct = temp47.
-      WHEN OTHERS.
-        lo_struct ?= lo_type.
-    ENDCASE.
+    " a scalar, a table of scalars and a reference to one have no
+    " components: the failing cast leaves as the exception of this catalog,
+    " not as CX_SY_MOVE_CAST_ERROR
+    TRY.
+        CASE lo_type->kind.
+          WHEN cl_abap_typedescr=>kind_struct.
+            DATA temp47 TYPE REF TO cl_abap_structdescr.
+            temp47 ?= lo_type.
+            lo_struct = temp47.
+          WHEN cl_abap_typedescr=>kind_table.
+            DATA temp48 TYPE REF TO cl_abap_structdescr.
+            DATA temp2 TYPE REF TO cl_abap_tabledescr.
+            temp2 ?= lo_type.
+            temp48 ?= temp2->get_table_line_type( ).
+            lo_struct = temp48.
+          WHEN OTHERS.
+            lo_struct ?= lo_type.
+        ENDCASE.
+        DATA lx_cast TYPE REF TO cx_sy_move_cast_error.
+      CATCH cx_sy_move_cast_error INTO lx_cast.
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val      = `RTTI_GET_T_ATTRI_BY_ANY: val is no structure and no table of structures`
+            previous = lx_cast.
+    ENDTRY.
 
     " descriptor instances are singletons per type, so the identity check
     " guards against absolute names reused by other (local/anonymous) types
@@ -13598,18 +14061,18 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    result = expand_components( lo_struct->get_components( ) ).
+    result = rtti_get_t_attri_by_include( lo_struct ).
 
     IF lr_cache IS BOUND.
       lr_cache->o_struct = lo_struct.
       lr_cache->t_attri  = result.
     ELSE.
-      DATA temp48 TYPE z2ui5_cl_ui5_util_context=>ty_s_attri_cache.
-      CLEAR temp48.
-      temp48-absolute_name = lv_absolute_name.
-      temp48-o_struct = lo_struct.
-      temp48-t_attri = result.
-      INSERT temp48 INTO TABLE mt_attri_cache.
+      DATA temp49 TYPE z2ui5_cl_ui5_util_context=>ty_s_attri_cache.
+      CLEAR temp49.
+      temp49-absolute_name = lv_absolute_name.
+      temp49-o_struct = lo_struct.
+      temp49-t_attri = result.
+      INSERT temp49 INTO TABLE mt_attri_cache.
     ENDIF.
 
   ENDMETHOD.
@@ -13620,8 +14083,16 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
 
   METHOD time_subtract_seconds.
 
-    result = cl_abap_tstmp=>subtractsecs( tstmp = time
-                                          secs  = seconds ).
+    TRY.
+        result = cl_abap_tstmp=>subtractsecs( tstmp = time
+                                              secs  = seconds ).
+        DATA lx_root TYPE REF TO cx_root.
+      CATCH cx_root INTO lx_root.
+        " what the class raises for a time stamp that is none
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            previous = lx_root.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -13638,10 +14109,7 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     CONVERT TIME STAMP val TIME ZONE lc_utc
       INTO DATE lv_date TIME lv_time.
 
-    result = lv_date+0(4) && `-` && lv_date+4(2) && `-` && lv_date+6(2) &&
-             `T` &&
-             lv_time+0(2) && `:` && lv_time+2(2) && `:` && lv_time+4(2) &&
-             `Z`.
+    result = |{ lv_date+0(4) }-{ lv_date+4(2) }-{ lv_date+6(2) }T{ lv_time+0(2) }:{ lv_time+2(2) }:{ lv_time+4(2) }Z|.
 
   ENDMETHOD.
 
@@ -13669,11 +14137,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
       lv_frac = `0`.
     ENDIF.
 
-    result = lv_date+0(4) && `-` && lv_date+4(2) && `-` && lv_date+6(2) &&
-             `T` &&
-             lv_time+0(2) && `:` && lv_time+2(2) && `:` && lv_time+4(2) &&
-             `.` && lv_frac &&
-             `Z`.
+    result = |{ lv_date+0(4) }-{ lv_date+4(2) }-{ lv_date+6(2) }T{ lv_time+0(2) }:{ lv_time+2(2) }:{ lv_time+4(2) }| &&
+             |.{ lv_frac }Z|.
 
   ENDMETHOD.
 
@@ -13717,8 +14182,11 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     " read as days since 0001-01-01, not as YYYYMMDD
     lv_text = |{ time }|.
     SPLIT lv_text AT `.` INTO lv_text lv_frac.
-    IF strlen( lv_text ) <> 14.
-      RETURN.
+    " anything else is no YYYYMMDDhhmmss - 0 for it counted it from 1970
+    IF strlen( lv_text ) <> 14 OR lv_text CN `0123456789`.
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING
+          val = |TIME_DIFF_MILLISECONDS: { time } is no time stamp (YYYYMMDDhhmmss)|.
     ENDIF.
 
     lv_date = lv_text.
@@ -13786,14 +14254,14 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     lt_params = url_param_get_tab( url ).
     DATA lv_val TYPE string.
     lv_val = c_trim_lower( val ).
-    DATA temp49 TYPE string.
-    CLEAR temp49.
-    DATA temp50 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
-    READ TABLE lt_params INTO temp50 WITH KEY n = lv_val.
+    DATA temp50 TYPE string.
+    CLEAR temp50.
+    DATA temp51 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
+    READ TABLE lt_params INTO temp51 WITH KEY n = lv_val.
     IF sy-subrc = 0.
-      temp49 = temp50-v.
+      temp50 = temp51-v.
     ENDIF.
-    result = temp49. "#EC CI_SORTSEQ
+    result = temp50. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
@@ -13807,27 +14275,55 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
     " "fixed type STRING used for generic type CLIKE" in the extended check
     DATA lv_search TYPE string.
     lv_search = val.
-    IF lv_search CS `?`.
+    DATA lv_has_query TYPE abap_bool.
+    DATA temp8 TYPE xsdboolean.
+    temp8 = boolc( lv_search CS `?` ).
+    lv_has_query = temp8.
+    IF lv_has_query = abap_true.
       lv_search = substring_after( val = lv_search
                                    sub = `?` ).
+    ENDIF.
+    " the fragment behind the query is no part of it (RFC 3986) - it stayed
+    " in the value of the last parameter. Cut behind the `?`, not in front:
+    " a launchpad intent (`#Object-action?p=v`) carries its query in the hash
+    IF lv_search CS `#`.
+      lv_search = substring_before( val = lv_search
+                                    sub = `#` ).
+    ENDIF.
+    " without a `?` the text is a bare query - or a URL that has none. A
+    " slash in front of the first `=` or `&` tells the two apart: the name
+    " of a parameter has none. Read as a query, `http://host/path` was one
+    " parameter of that name, and url_param_set answered
+    " `http://host/path=&a=1`
+    IF lv_has_query = abap_false.
+      DATA lv_name_end TYPE i.
+      lv_name_end = find_any_of( val = lv_search
+                                       sub = `=&` ).
+      IF lv_name_end < 0.
+        lv_name_end = strlen( lv_search ).
+      ENDIF.
+      IF substring( val = lv_search
+                    len = lv_name_end ) CS `/`.
+        RETURN.
+      ENDIF.
     ENDIF.
 
     " The FLP packs the target's own parameters into ONE value,
     " sap-startup-params, with its `=` and `&` percent-encoded. Prepend &
     " before searching so it is also unwrapped when it is the first/only
     " query parameter (typical FLP target mapping). Only THAT value is
-    " decoded: decoding the whole query first would tear every legitimately
-    " encoded `&` or `=` in any other value apart (`a=x%26y` becomes the
-    " two parameters a=x and y=), and app_get_url would write the damage
-    " back into every generated link
+    " decoded: decoding the whole query first tore every legitimately
+    " encoded `&` or `=` in any other value apart (`a=x%26y` became the
+    " two parameters a=x and y=), and app_get_url wrote the damage back
+    " into every generated link
     DATA lv_startup TYPE string.
     lv_startup = substring_after( val = |&{ lv_search }|
                                         sub = `&sap-startup-params=` ).
     IF lv_startup IS NOT INITIAL.
       " what stands BEFORE the wrapper is as much a parameter as what follows
-      " it: `?app_start=x&sap-startup-params=...` must keep app_start, and
-      " a `sap-client` in front of the wrapper must survive in every link
-      " app_get_url rebuilds from this table. lv_before keeps the prepended
+      " it: `?app_start=x&sap-startup-params=...` used to lose app_start, and
+      " a `sap-client` in front of the wrapper was gone from every link
+      " app_get_url rebuilt from this table. lv_before keeps the prepended
       " `&`, so the empty first segment it produces below is skipped like a
       " trailing one
       DATA lv_before TYPE string.
@@ -13863,8 +14359,8 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
 DATA lt_param TYPE temp7.
     SPLIT lv_search AT `&` INTO TABLE lt_param.
 
-    DATA temp51 LIKE LINE OF lt_param.
-    DATA lr_param LIKE REF TO temp51.
+    DATA temp52 LIKE LINE OF lt_param.
+    DATA lr_param LIKE REF TO temp52.
     LOOP AT lt_param REFERENCE INTO lr_param.
       DATA lv_name TYPE string.
       DATA lv_value TYPE string.
@@ -13878,11 +14374,11 @@ DATA lt_param TYPE temp7.
       " normalize the name so lookups are case-insensitive on every input
       " shape (with or without a leading path/question mark) - the value
       " keeps its original case
-      DATA temp52 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
-      CLEAR temp52.
-      temp52-n = c_trim_lower( lv_name ).
-      temp52-v = lv_value.
-      INSERT temp52 INTO TABLE result.
+      DATA temp53 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
+      CLEAR temp53.
+      temp53-n = c_trim_lower( lv_name ).
+      temp53-v = lv_value.
+      INSERT temp53 INTO TABLE result.
     ENDLOOP.
 
   ENDMETHOD.
@@ -13918,14 +14414,14 @@ DATA lt_param TYPE temp7.
     " ZCL_SRTTI_TYPEDESCR is the stand-alone S-RTTI project, installed
     " separately or not at all - a name this repository does not own
     DATA lo_shipped TYPE REF TO z2ui5_cl_ui5_srt_type.
-    DATA temp53 TYPE string.
+    DATA temp54 TYPE string.
     IF rtti_check_class_exists( `ZCL_SRTTI_TYPEDESCR` ) = abap_true.
-      temp53 = `ZCL_SRTTI_TYPEDESCR`.
+      temp54 = `ZCL_SRTTI_TYPEDESCR`.
     ELSE.
-      temp53 = rtti_get_ref_type_name( lo_shipped ).
+      temp54 = rtti_get_ref_type_name( lo_shipped ).
     ENDIF.
-    DATA lv_classname LIKE temp53.
-    lv_classname = temp53.
+    DATA lv_classname LIKE temp54.
+    lv_classname = temp54.
     CALL METHOD (lv_classname)=>(`CREATE_BY_DATA_OBJECT`)
       EXPORTING
         data_object = data
@@ -13964,6 +14460,15 @@ DATA lt_param TYPE temp7.
     " of what did not fit (see xml_parse)
     TRY.
         CALL TRANSFORMATION id SOURCE XML iv_type RESULT srtti = srtti.
+
+        " a well-formed document without the type description is no error
+        " of the transformation: the reference stays initial, and the call
+        " below left as the runtime's error instead of the one promised
+        IF srtti IS NOT BOUND.
+          RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+            EXPORTING
+              val = `XML_PARSE_ERROR - the type document holds no type description`.
+        ENDIF.
 
         CALL METHOD srtti->(`GET_RTTI`)
           RECEIVING
@@ -14039,9 +14544,13 @@ DATA lt_param TYPE temp7.
 
     DATA lv_type_kind TYPE string.
     lv_type_kind = rtti_get_type_kind( val ).
-    DATA temp8 TYPE xsdboolean.
-    temp8 = boolc( lv_type_kind = cl_abap_datadescr=>typekind_hex OR rtti_check_typekind_number( lv_type_kind ) = abap_true ).
-    result = temp8.
+    " both byte-like kinds: an xstring renders as its hex digits exactly
+    " like a fixed-length x does
+    DATA temp9 TYPE xsdboolean.
+    temp9 = boolc( lv_type_kind = cl_abap_datadescr=>typekind_hex
+OR lv_type_kind = cl_abap_datadescr=>typekind_xstring
+OR rtti_check_typekind_number( lv_type_kind ) = abap_true ).
+    result = temp9.
 
   ENDMETHOD.
 
@@ -14131,8 +14640,8 @@ DATA lt_param TYPE temp7.
         RETURN.
     ENDTRY.
 
-    DATA temp54 LIKE LINE OF lt_attri.
-    DATA lr_attri LIKE REF TO temp54.
+    DATA temp55 LIKE LINE OF lt_attri.
+    DATA lr_attri LIKE REF TO temp55.
     LOOP AT lt_attri REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE visibility  = cv_objectdescr_public
            AND is_constant = abap_false
@@ -14161,11 +14670,11 @@ DATA lt_param TYPE temp7.
         CONTINUE.
       ENDIF.
 
-      DATA temp55 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
-      CLEAR temp55.
-      temp55-n = lv_name.
-      temp55-v = c_trim( |{ <comp> }| ).
-      INSERT temp55 INTO TABLE result.
+      DATA temp56 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
+      CLEAR temp56.
+      temp56-n = lv_name.
+      temp56-v = c_trim( |{ <comp> }| ).
+      INSERT temp56 INTO TABLE result.
     ENDLOOP.
 
   ENDMETHOD.
@@ -14173,8 +14682,14 @@ DATA lt_param TYPE temp7.
   METHOD ui5_get_msg_type.
 
     " A (abort) and X (exit) are the two SAP message types above E - a
-    " BAPIRET2 or SYMSG row of either is an error, never an information
-    CASE val.
+    " BAPIRET2 or SYMSG row of either is an error, never an information.
+    " Upper-cased and trimmed as msg_get_type_rank does: a lower case `e`
+    " was an information
+    DATA temp57 TYPE string.
+    temp57 = val.
+    DATA temp1 TYPE string.
+    temp1 = to_upper( c_trim( temp57 ) ).
+    CASE temp1.
       WHEN `E` OR `A` OR `X`.
         result = cs_ui5_msg_type-e.
       WHEN `S`.
@@ -14298,20 +14813,16 @@ DATA lt_param TYPE temp7.
       lv_off = lv_off + 1.
     ENDWHILE.
 
-    DATA temp9 TYPE xsdboolean.
-    temp9 = boolc( lv_depth = 0 AND lv_quote IS INITIAL ).
-    result = temp9.
+    DATA temp10 TYPE xsdboolean.
+    temp10 = boolc( lv_depth = 0 AND lv_quote IS INITIAL ).
+    result = temp10.
 
   ENDMETHOD.
 
   METHOD rtti_get_typedescr_by_data_ref.
 
-    " REFERENCE_IS_INITIAL - see rtti_get_t_attri_by_oref
-    cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                             RECEIVING p_descr_ref           = result
-                                             EXCEPTIONS reference_is_initial = 1
-                                                        OTHERS               = 2 ).
-    IF sy-subrc <> 0.
+    result = rtti_describe_by_data_ref( val ).
+    IF result IS NOT BOUND.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
           val = `RTTI_REFERENCE_IS_INITIAL`.
@@ -14319,27 +14830,50 @@ DATA lt_param TYPE temp7.
 
   ENDMETHOD.
 
-  METHOD rtti_check_table_standard.
+  METHOD rtti_describe_by_data_ref.
 
-    DATA lo_type TYPE REF TO cl_abap_typedescr.
-
-    " REFERENCE_IS_INITIAL is a classic exception, the CATCH below cannot see it
+    " see the declaration: the one place this call is written
     cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                             RECEIVING p_descr_ref           = lo_type
+                                             RECEIVING p_descr_ref           = result
                                              EXCEPTIONS reference_is_initial = 1
                                                         OTHERS               = 2 ).
     IF sy-subrc <> 0.
+      CLEAR result.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD rtti_check_same_type.
+
+    IF a IS NOT BOUND OR b IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    TRY.
+        DATA temp58 TYPE REF TO cl_abap_datadescr.
+        temp58 ?= rtti_describe_by_data_ref( a ).
+        result = temp58->applies_to_data_ref( b ).
+      CATCH cx_root.
+        result = abap_false.
+    ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD rtti_check_table_standard.
+
+    DATA lo_type TYPE REF TO cl_abap_typedescr.
+    lo_type = rtti_describe_by_data_ref( val ).
+    IF lo_type IS NOT BOUND.
       RETURN.
     ENDIF.
     TRY.
         IF lo_type->kind <> cl_abap_typedescr=>kind_table.
           RETURN.
         ENDIF.
-        DATA temp56 TYPE REF TO cl_abap_tabledescr.
-        temp56 ?= lo_type.
-        DATA temp10 TYPE xsdboolean.
-        temp10 = boolc( temp56->table_kind = cl_abap_tabledescr=>tablekind_std ).
-        result = temp10.
+        DATA temp59 TYPE REF TO cl_abap_tabledescr.
+        temp59 ?= lo_type.
+        DATA temp11 TYPE xsdboolean.
+        temp11 = boolc( temp59->table_kind = cl_abap_tabledescr=>tablekind_std ).
+        result = temp11.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
 
@@ -14348,12 +14882,8 @@ DATA lt_param TYPE temp7.
   METHOD rtti_check_namespaced.
 
     DATA lo_type TYPE REF TO cl_abap_typedescr.
-    " REFERENCE_IS_INITIAL is a classic exception, the CATCH below cannot see it
-    cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                             RECEIVING p_descr_ref           = lo_type
-                                             EXCEPTIONS reference_is_initial = 1
-                                                        OTHERS               = 2 ).
-    IF sy-subrc <> 0.
+    lo_type = rtti_describe_by_data_ref( val ).
+    IF lo_type IS NOT BOUND.
       RETURN.
     ENDIF.
     TRY.
@@ -14367,12 +14897,8 @@ DATA lt_param TYPE temp7.
   METHOD rtti_check_wide_numbers.
 
     DATA lo_type TYPE REF TO cl_abap_typedescr.
-    " REFERENCE_IS_INITIAL is a classic exception, the CATCH below cannot see it
-    cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                             RECEIVING p_descr_ref           = lo_type
-                                             EXCEPTIONS reference_is_initial = 1
-                                                        OTHERS               = 2 ).
-    IF sy-subrc <> 0.
+    lo_type = rtti_describe_by_data_ref( val ).
+    IF lo_type IS NOT BOUND.
       RETURN.
     ENDIF.
     TRY.
@@ -14391,25 +14917,25 @@ DATA lt_param TYPE temp7.
     DATA lo_type LIKE type.
     lo_type = type.
     IF lo_type->kind = cl_abap_typedescr=>kind_table.
-      DATA temp57 TYPE REF TO cl_abap_tabledescr.
-      temp57 ?= lo_type.
-      lo_type = temp57->get_table_line_type( ).
+      DATA temp60 TYPE REF TO cl_abap_tabledescr.
+      temp60 ?= lo_type.
+      lo_type = temp60->get_table_line_type( ).
     ENDIF.
     IF lo_type->kind = cl_abap_typedescr=>kind_elem.
-      DATA temp58 TYPE REF TO cl_abap_datadescr.
-      temp58 ?= lo_type.
-      result = rtti_check_wide_number( temp58 ).
+      DATA temp61 TYPE REF TO cl_abap_datadescr.
+      temp61 ?= lo_type.
+      result = rtti_check_wide_number( temp61 ).
       RETURN.
     ENDIF.
     IF lo_type->kind <> cl_abap_typedescr=>kind_struct.
       RETURN.
     ENDIF.
-    DATA temp59 TYPE REF TO cl_abap_structdescr.
-    temp59 ?= lo_type.
+    DATA temp62 TYPE REF TO cl_abap_structdescr.
+    temp62 ?= lo_type.
     DATA lt_comp TYPE abap_component_view_tab.
-    lt_comp = temp59->get_included_view( ).
-    DATA temp60 LIKE LINE OF lt_comp.
-    DATA lr_comp LIKE REF TO temp60.
+    lt_comp = temp62->get_included_view( ).
+    DATA temp63 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp63.
     LOOP AT lt_comp REFERENCE INTO lr_comp.
       IF lr_comp->type->kind <> cl_abap_typedescr=>kind_ref
           AND rtti_check_wide_numbers_type( type  = lr_comp->type
@@ -14428,9 +14954,10 @@ DATA lt_param TYPE temp7.
         " 2n - 1 digits in n bytes: 8 bytes hold 15, 9 bytes 17. A
         " timestamp is wide by length and travels as ISO text - by name, as
         " ajson tells it apart
-        DATA temp11 TYPE xsdboolean.
-        temp11 = boolc( val->length > 8 AND val->absolute_name <> `\TYPE=TIMESTAMPL` ).
-        result = temp11.
+        DATA temp12 TYPE xsdboolean.
+        temp12 = boolc( val->length > 8
+AND val->absolute_name <> `\TYPE=TIMESTAMPL` ).
+        result = temp12.
       WHEN cl_abap_typedescr=>typekind_decfloat16 OR cl_abap_typedescr=>typekind_decfloat34 OR `8`.
         " `8`: typekind_int8, a constant lower releases do not have
         result = abap_true.
@@ -14448,21 +14975,21 @@ DATA lt_param TYPE temp7.
     DATA lo_type LIKE type.
     lo_type = type.
     IF lo_type->kind = cl_abap_typedescr=>kind_table.
-      DATA temp61 TYPE REF TO cl_abap_tabledescr.
-      temp61 ?= lo_type.
-      lo_type = temp61->get_table_line_type( ).
+      DATA temp64 TYPE REF TO cl_abap_tabledescr.
+      temp64 ?= lo_type.
+      lo_type = temp64->get_table_line_type( ).
     ENDIF.
     IF lo_type->kind <> cl_abap_typedescr=>kind_struct.
       RETURN.
     ENDIF.
     " the included view, as rtti_get_flat_components reads it: the name of
     " an include's component is the one the structure addresses it by
-    DATA temp62 TYPE REF TO cl_abap_structdescr.
-    temp62 ?= lo_type.
+    DATA temp65 TYPE REF TO cl_abap_structdescr.
+    temp65 ?= lo_type.
     DATA lt_comp TYPE abap_component_view_tab.
-    lt_comp = temp62->get_included_view( ).
-    DATA temp63 LIKE LINE OF lt_comp.
-    DATA lr_comp LIKE REF TO temp63.
+    lt_comp = temp65->get_included_view( ).
+    DATA temp66 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp66.
     LOOP AT lt_comp REFERENCE INTO lr_comp.
       IF strlen( lr_comp->name ) > 1 AND lr_comp->name(1) = `/`.
         result = abap_true.
@@ -14482,24 +15009,22 @@ DATA lt_param TYPE temp7.
   METHOD rtti_get_flat_components.
 
     DATA lo_type TYPE REF TO cl_abap_typedescr.
-    " REFERENCE_IS_INITIAL is a classic exception, the CATCH below cannot see it
-    cl_abap_typedescr=>describe_by_data_ref( EXPORTING  p_data_ref           = val
-                                             RECEIVING p_descr_ref           = lo_type
-                                             EXCEPTIONS reference_is_initial = 1
-                                                        OTHERS               = 2 ).
-    IF sy-subrc <> 0.
+    lo_type = rtti_describe_by_data_ref( val ).
+    IF lo_type IS NOT BOUND.
       RETURN.
     ENDIF.
     TRY.
         IF lo_type->kind = cl_abap_typedescr=>kind_table.
-          DATA temp64 TYPE REF TO cl_abap_tabledescr.
-          temp64 ?= lo_type.
-          DATA lo_table LIKE temp64.
-          lo_table = temp64.
-          IF lo_table->table_kind <> cl_abap_tabledescr=>tablekind_std.
-            RETURN.
-          ENDIF.
-          lo_type = lo_table->get_table_line_type( ).
+          " a table of any kind: the row type is all that is asked here, and
+          " a sorted or a hashed table has the same one. The answer was
+          " empty for them until 2026-12, so a keyed table of thousands of
+          " rows took the general road of its caller, or the caller asked
+          " through a line of the table. What the answer does NOT say is
+          " the table kind - a caller that types a field symbol for a
+          " standard table asks rtti_check_table_standard
+          DATA temp67 TYPE REF TO cl_abap_tabledescr.
+          temp67 ?= lo_type.
+          lo_type = temp67->get_table_line_type( ).
         ENDIF.
         IF lo_type->kind <> cl_abap_typedescr=>kind_struct.
           RETURN.
@@ -14514,18 +15039,18 @@ DATA lt_param TYPE temp7.
         " so the names are ajson's on every release, by construction. A
         " NESTED structure stays one component of a structure kind and
         " ends the fast path below, as before
-        DATA temp65 TYPE REF TO cl_abap_structdescr.
-        temp65 ?= lo_type.
+        DATA temp68 TYPE REF TO cl_abap_structdescr.
+        temp68 ?= lo_type.
         DATA lt_comp TYPE abap_component_view_tab.
-        lt_comp = temp65->get_included_view( ).
-        DATA temp66 LIKE LINE OF lt_comp.
-        DATA lr_comp LIKE REF TO temp66.
+        lt_comp = temp68->get_included_view( ).
+        DATA temp69 LIKE LINE OF lt_comp.
+        DATA lr_comp LIKE REF TO temp69.
         LOOP AT lt_comp REFERENCE INTO lr_comp.
-          DATA temp67 TYPE ty_s_flat_comp.
-          CLEAR temp67.
-          temp67-name = lr_comp->name.
-          DATA ls_flat LIKE temp67.
-          ls_flat = temp67.
+          DATA temp70 TYPE ty_s_flat_comp.
+          CLEAR temp70.
+          temp70-name = lr_comp->name.
+          DATA ls_flat LIKE temp70.
+          ls_flat = temp70.
           IF lr_comp->type->kind <> cl_abap_typedescr=>kind_elem.
             CLEAR result.
             RETURN.
@@ -14574,13 +15099,13 @@ DATA lt_param TYPE temp7.
           OR cl_abap_typedescr=>typekind_packed OR cl_abap_typedescr=>typekind_decfloat16
           OR cl_abap_typedescr=>typekind_decfloat34 OR `8`.
         " `8`: typekind_int8, a constant lower releases do not have
-        DATA temp68 TYPE z2ui5_cl_ui5_util_context=>ty_s_flat_comp-json_kind.
+        DATA temp71 TYPE z2ui5_cl_ui5_util_context=>ty_s_flat_comp-json_kind.
         IF rtti_check_wide_number( val ) = abap_true.
-          temp68 = `P`.
+          temp71 = `P`.
         ELSE.
-          temp68 = `N`.
+          temp71 = `N`.
         ENDIF.
-        result = temp68.
+        result = temp71.
     ENDCASE.
 
   ENDMETHOD.
@@ -14683,15 +15208,16 @@ DATA lt_param TYPE temp7.
     LOOP AT <tab> ASSIGNING <row>.
       lv_no = lv_no + 1.
       IF lv_no > cv_data_max_rows.
-        DATA temp69 LIKE LINE OF lt_item.
-        temp69 = |<li><em>... { lines( <tab> ) - cv_data_max_rows } more entries</em></li>|.
-        INSERT temp69
+        DATA temp72 LIKE LINE OF lt_item.
+        temp72 = |<li><em>... { lines( <tab> ) - cv_data_max_rows } more entries</em></li>|.
+        INSERT temp72
                INTO TABLE lt_item.
         EXIT.
       ENDIF.
-      DATA temp70 LIKE LINE OF lt_item.
-      temp70 = |<li>{ data_render( val = <row> depth = depth + 1 ) }</li>|.
-      INSERT temp70 INTO TABLE lt_item.
+      DATA temp73 LIKE LINE OF lt_item.
+      temp73 = |<li>{ data_render( val = <row>
+depth = depth + 1 ) }</li>|.
+      INSERT temp73 INTO TABLE lt_item.
     ENDLOOP.
 
     result = html_get_list( items   = lt_item
@@ -14716,8 +15242,8 @@ DATA lt_param TYPE temp7.
         RETURN.
     ENDTRY.
 
-    DATA temp71 LIKE LINE OF lt_attri.
-    DATA lr_attri LIKE REF TO temp71.
+    DATA temp74 LIKE LINE OF lt_attri.
+    DATA lr_attri LIKE REF TO temp74.
     LOOP AT lt_attri REFERENCE INTO lr_attri.
       lv_name = lr_attri->name.
       ASSIGN COMPONENT lv_name OF STRUCTURE val TO <comp>.
@@ -14768,8 +15294,8 @@ DATA lt_param TYPE temp7.
 
     " the public state is what an object can show of itself; a constant is
     " the type's, not this instance's, and a class attribute is nobody's
-    DATA temp72 LIKE LINE OF lt_attri.
-    DATA lr_attri LIKE REF TO temp72.
+    DATA temp75 LIKE LINE OF lt_attri.
+    DATA lr_attri LIKE REF TO temp75.
     LOOP AT lt_attri REFERENCE INTO lr_attri                  "#EC CI_SORTSEQ
          WHERE visibility  = cv_objectdescr_public
            AND is_constant = abap_false
@@ -14905,9 +15431,9 @@ DATA lt_param TYPE temp7.
   METHOD data_get_exc_text.
 
     TRY.
-        DATA temp73 TYPE REF TO cx_root.
-        temp73 ?= val.
-        result = temp73->get_text( ).
+        DATA temp76 TYPE REF TO cx_root.
+        temp76 ?= val.
+        result = temp76->get_text( ).
       CATCH cx_root ##NO_HANDLER.
         " not an exception, or one that cannot render itself
     ENDTRY.
@@ -14921,9 +15447,9 @@ DATA lt_param TYPE temp7.
     ENDIF.
 
     IF ordered = abap_true.
-      result = `<ol>` && concat_lines_of( items ) && `</ol>`.
+      result = |<ol>{ concat_lines_of( items ) }</ol>|.
     ELSE.
-      result = `<ul>` && concat_lines_of( items ) && `</ul>`.
+      result = |<ul>{ concat_lines_of( items ) }</ul>|.
     ENDIF.
 
   ENDMETHOD.
@@ -15043,10 +15569,11 @@ DATA lt_param TYPE temp7.
       " legacy long text through a broken codepage conversion carries them,
       " and the XMLView parser refuses the whole document for one of them
       TRY.
-          DATA temp74 TYPE xstring.
-          temp74 = `000102030405060708` && `0B0C` && `0E0F101112131415161718191A1B1C1D1E1F` && `EFBFBE` && `EFBFBF`.
+          DATA temp77 TYPE xstring.
+          temp77 = `000102030405060708` && `0B0C` && `0E0F101112131415161718191A1B1C1D1E1F`
+&& `EFBFBE` && `EFBFBF`.
           gv_xml_escape_controls = conv_get_string_by_xstring(
-              temp74 ).
+              temp77 ).
         CATCH z2ui5_cx_ui5_util_error.
           " No codepage API here (UNSUPPORTED_CODEPAGE_API). Degrade instead of
           " failing: the set stays empty, the CA scan below then matches no
@@ -15058,11 +15585,8 @@ DATA lt_param TYPE temp7.
           " down every view on the first escape of the process.
           CLEAR gv_xml_escape_controls.
       ENDTRY.
-      gv_xml_escape_specials = `&<>"`
-          && cv_char_util_newline
-          && cv_char_util_cr_lf(1)
-          && cv_char_util_horizontal_tab
-          && gv_xml_escape_controls.
+      gv_xml_escape_specials = |&<>"{ cv_char_util_newline }{ cv_char_util_cr_lf(1) }{ cv_char_util_horizontal_tab }| &&
+          gv_xml_escape_controls.
     ENDIF.
     result = val.
     IF result NA gv_xml_escape_specials.
@@ -15153,14 +15677,14 @@ DATA lt_param TYPE temp7.
     " this strips are short, and the transpiled runtime knows no character
     " classes. Both operands as strings: a CO against a char field would
     " count its trailing blanks as allowed
-    DATA temp75 TYPE string.
-    temp75 = val.
-    DATA lv_val LIKE temp75.
-    lv_val = temp75.
-    DATA temp76 TYPE string.
-    temp76 = allowed.
-    DATA lv_allowed LIKE temp76.
-    lv_allowed = temp76.
+    DATA temp78 TYPE string.
+    temp78 = val.
+    DATA lv_val LIKE temp78.
+    lv_val = temp78.
+    DATA temp79 TYPE string.
+    temp79 = allowed.
+    DATA lv_allowed LIKE temp79.
+    lv_allowed = temp79.
     IF lv_val CO lv_allowed.
       result = lv_val.
       RETURN.
@@ -15183,15 +15707,15 @@ DATA lt_param TYPE temp7.
     " Only an absolute URL names a host: `https://host[:port]/...`, or the
     " protocol-relative `//host/...`. A relative one is the page's own
     " origin - nothing to answer
-    DATA temp77 TYPE string.
-    temp77 = val.
-    DATA lv_url LIKE temp77.
-    lv_url = temp77.
+    DATA temp80 TYPE string.
+    temp80 = val.
+    DATA lv_url LIKE temp80.
+    lv_url = temp80.
     DATA lv_scheme TYPE string.
     lv_scheme = ``.
     IF lv_url CP `http://*` OR lv_url CP `https://*`.
       SPLIT lv_url AT `//` INTO lv_scheme lv_url.
-      lv_scheme = to_lower( lv_scheme ) && `//`.
+      lv_scheme = |{ to_lower( lv_scheme ) }//|.
     ELSEIF lv_url CP `//*`.
       lv_url    = lv_url+2.
       lv_scheme = `//`.
@@ -15224,8 +15748,19 @@ DATA lt_param TYPE temp7.
 
     result = to_lower( val ).
 
-    " drop the scheme (e.g. `https://`)
-    IF result CS `://`.
+    " drop the two slashes of a protocol-relative value (`//host/path`, as
+    " url_get_origin reads it) - the split at the first slash below left
+    " nothing of it - or the scheme (e.g. `https://`)
+    " A scheme is letters, digits, `+`, `-` and `.` in front of the first
+    " `://`. Anything else in front of it is a host with its path, and the
+    " `://` belongs to a URL inside the query: `host/p?next=https://other`
+    " came back as `other`
+    DATA lv_scheme TYPE string.
+    lv_scheme = substring_before( val = result
+                                        sub = `://` ).
+    IF strlen( result ) > 2 AND result(2) = `//`.
+      result = result+2.
+    ELSEIF result CS `://` AND lv_scheme CO `abcdefghijklmnopqrstuvwxyz0123456789+-.`.
       result = substring_after( val = result
                                 sub = `://` ).
     ENDIF.
@@ -15273,20 +15808,27 @@ DATA lt_param TYPE temp7.
     " echo through untouched, so that suffix is accepted too. Exact string
     " equality answered none of the four, and behind such a proxy the
     " conditional GET quietly degraded to a full transfer on every reload
-    DATA temp78 TYPE string.
-    temp78 = etag.
-    DATA lv_etag LIKE temp78.
-    lv_etag = temp78.
-    DATA temp79 TYPE string.
-    temp79 = if_none_match.
-    DATA lv_header LIKE temp79.
-    lv_header = temp79.
+    DATA temp81 TYPE string.
+    temp81 = etag.
+    DATA lv_etag LIKE temp81.
+    lv_etag = temp81.
+    DATA temp82 TYPE string.
+    temp82 = if_none_match.
+    DATA lv_header LIKE temp82.
+    lv_header = temp82.
     IF lv_header IS INITIAL OR lv_etag IS INITIAL.
       RETURN.
     ENDIF.
+    " the comparison is weak on both sides: a current tag that is itself
+    " weak (W/"tag") matched nothing but `*`
+    IF strlen( lv_etag ) > 2 AND substring( val = lv_etag
+                                            len = 2 ) = `W/`.
+      lv_etag = substring( val = lv_etag
+                           off = 2 ).
+    ENDIF.
     DATA lv_gzip TYPE string.
-    lv_gzip = substring( val = lv_etag
-                               len = strlen( lv_etag ) - 1 ) && `-gzip"`.
+    lv_gzip = |{ substring( val = lv_etag
+                                  len = strlen( lv_etag ) - 1 ) }-gzip"|.
     TYPES temp8 TYPE STANDARD TABLE OF string WITH DEFAULT KEY.
 DATA lt_candidate TYPE temp8.
     SPLIT lv_header AT `,` INTO TABLE lt_candidate.
@@ -15317,9 +15859,9 @@ DATA lt_candidate TYPE temp8.
     " still no cryptographic claim
     DATA lv_xstr TYPE xstring.
     TRY.
-        DATA temp80 TYPE string.
-        temp80 = val.
-        lv_xstr = conv_get_xstring_by_string( temp80 ).
+        DATA temp83 TYPE string.
+        temp83 = val.
+        lv_xstr = conv_get_xstring_by_string( temp83 ).
       CATCH cx_root.
         RETURN.
     ENDTRY.
@@ -15346,11 +15888,16 @@ DATA lt_candidate TYPE temp8.
   METHOD html_check.
 
     " a closing tag is the one shape a business text does not produce by
-    " accident; the void elements are the ones that have none. CS ignores
-    " case, so `</DIV>` and `<BR/>` are covered with it
-    DATA temp12 TYPE xsdboolean.
-    temp12 = boolc( val CS `</` OR val CS `<br` OR val CS `<hr` OR val CS `<img` ).
-    result = temp12.
+    " accident; the void elements are the ones that have none. Each name
+    " ends at a tag boundary: a bare CS `<br` took `Betrag <Brutto> fehlt`
+    " (and `<hrs>`, `<image_id>`) for markup, and the box then cut the
+    " placeholder out of the text. Case ignored, so `</DIV>` and `<BR/>`
+    " count as well
+    DATA temp13 TYPE xsdboolean.
+    temp13 = boolc( find( val = val
+regex = `</[a-z]|<(br|hr|img)([\s/>]|$)`
+case = abap_false ) >= 0 ).
+    result = temp13 ##REGEX_POSIX.
 
   ENDMETHOD.
 
@@ -15373,8 +15920,8 @@ DATA lt_candidate TYPE temp8.
     lv_open = find( val   = result
                           regex = `<[a-zA-Z/!][^>]*$` ) ##REGEX_POSIX.
     IF lv_open >= 0.
-      result = substring( val = result
-                          len = lv_open ) && ` `.
+      result = |{ substring( val = result
+                             len = lv_open ) } |.
     ENDIF.
 
     " the entities the stripped text would otherwise show as written
@@ -15397,8 +15944,8 @@ DATA lt_candidate TYPE temp8.
     result = condense( result ).
 
     IF strlen( result ) > cv_data_max_text.
-      result = substring( val = result
-                          len = cv_data_max_text ) && `...`.
+      result = |{ substring( val = result
+                             len = cv_data_max_text ) }...|.
     ENDIF.
 
   ENDMETHOD.
@@ -15410,10 +15957,10 @@ DATA lt_candidate TYPE temp8.
       RETURN.
     ENDIF.
     TRY.
-        DATA temp81 TYPE REF TO if_serializable_object.
-        temp81 ?= val.
-        DATA lo_dummy LIKE temp81.
-        lo_dummy = temp81.
+        DATA temp84 TYPE REF TO if_serializable_object.
+        temp84 ?= val.
+        DATA lo_dummy LIKE temp84.
+        lo_dummy = temp84.
         result = abap_true.
       CATCH cx_root.
         result = abap_false.
@@ -15606,11 +16153,9 @@ DATA lt_candidate TYPE temp8.
   METHOD rtti_get_classes_impl_intf.
 
     IF check_abap_cloud( ) IS NOT INITIAL.
-      result = rtti_get_classes_intf_cloud( val              = val
-                                            read_description = read_description ).
+      result = rtti_get_classes_intf_cloud( val ).
     ELSE.
-      result = rtti_get_classes_intf_std( val              = val
-                                          read_description = read_description ).
+      result = rtti_get_classes_intf_std( val ).
     ENDIF.
 
   ENDMETHOD.
@@ -15630,11 +16175,21 @@ DATA lt_candidate TYPE temp8.
     ls_clskey-clsname = val.
 
     xco_cp_abap = `XCO_CP_ABAP`.
-    CALL METHOD (xco_cp_abap)=>interface
-      EXPORTING
-        iv_name      = ls_clskey-clsname
-      RECEIVING
-        ro_interface = obj.
+    " what XCO raises leaves as the exception of this catalog - and not as
+    " an empty list, which the caller reads as "nobody implements it"
+    TRY.
+        CALL METHOD (xco_cp_abap)=>interface
+          EXPORTING
+            iv_name      = ls_clskey-clsname
+          RECEIVING
+            ro_interface = obj.
+        DATA lx_error TYPE REF TO cx_root.
+      CATCH cx_root INTO lx_error.
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val      = |RTTI_GET_CLASSES_IMPL_INTF: { val } cannot be read|
+            previous = lx_error.
+    ENDTRY.
 
     " an XCO object without the attribute knows no implementations: the
     " answer is the empty list the on-prem twin gives for an interface
@@ -15659,23 +16214,21 @@ DATA lt_candidate TYPE temp8.
     ENDIF.
     obj = <any>.
 
-    CALL METHOD obj->(`IF_XCO_INTF_IMPLEMENTATIONS~GET_NAMES`)
-      RECEIVING
-        rt_names = lt_implementation_names.
+    TRY.
+        CALL METHOD obj->(`IF_XCO_INTF_IMPLEMENTATIONS~GET_NAMES`)
+          RECEIVING
+            rt_names = lt_implementation_names.
+      CATCH cx_root INTO lx_error.
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val      = |RTTI_GET_CLASSES_IMPL_INTF: { val } cannot be read|
+            previous = lx_error.
+    ENDTRY.
 
     LOOP AT lt_implementation_names INTO implementation_name.
 
       CLEAR ls_class.
       ls_class-classname = implementation_name.
-      IF read_description = abap_true.
-        " a class the XCO layer cannot describe (deleted mid-list, locked)
-        " keeps its slot with a blank description - one broken implementer
-        " must not hide every other one from the caller
-        TRY.
-            ls_class-description = rtti_get_class_descr_on_cloud( implementation_name ).
-          CATCH cx_root ##NO_HANDLER.
-        ENDTRY.
-      ENDIF.
       INSERT ls_class INTO TABLE result.
     ENDLOOP.
 
@@ -15698,93 +16251,53 @@ DATA lt_impl TYPE temp9.
     TYPES BEGIN OF ty_s_key.
     TYPES intkey TYPE c LENGTH 30.
     TYPES END OF ty_s_key.
-    DATA ls_key TYPE ty_s_key.
-    DATA BEGIN OF ls_clskey.
-    DATA clsname TYPE c LENGTH 30.
-    DATA END OF ls_clskey.
-    DATA class    TYPE REF TO data.
-    DATA type     TYPE c LENGTH 12.
-    FIELD-SYMBOLS <class> TYPE data.
+    DATA ls_key   TYPE ty_s_key.
     DATA lr_impl  TYPE REF TO ty_s_impl.
-    FIELD-SYMBOLS <description> TYPE any.
     DATA ls_class TYPE ty_s_class_descr.
     DATA lv_fm    TYPE string.
+    DATA lv_subrc TYPE i.
 
     ls_key-intkey = val.
 
+    " a lookup that fails leaves as the exception of this catalog, as on
+    " ABAP Cloud (rtti_get_classes_intf_cloud) - not as an empty list, which
+    " the caller reads as "nobody implements it": the user exit lookup of
+    " abap2UI5 then calls no exit, and nothing says why. NOT_EXISTING is
+    " the one answer that is no failure - an interface the repository does
+    " not know has no classes. A runtime without the function module
+    " (CX_SY_DYN_CALL_ILLEGAL_FUNC) is a lookup that failed
     lv_fm = `SEO_INTERFACE_IMPLEM_GET_ALL`.
-    CALL FUNCTION lv_fm
-      EXPORTING
-        intkey        = ls_key
-      IMPORTING
-        impkeys       = lt_impl
-      EXCEPTIONS
-        error_message = 1
-        OTHERS        = 2.
-    IF sy-subrc <> 0.
+    TRY.
+        CALL FUNCTION lv_fm
+          EXPORTING
+            intkey        = ls_key
+          IMPORTING
+            impkeys       = lt_impl
+          EXCEPTIONS
+            not_existing  = 1
+            error_message = 2
+            OTHERS        = 3.
+        lv_subrc = sy-subrc.
+        DATA lx_error TYPE REF TO cx_root.
+      CATCH cx_root INTO lx_error.
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val      = |RTTI_GET_CLASSES_IMPL_INTF: { val } cannot be read|
+            previous = lx_error.
+    ENDTRY.
+    IF lv_subrc = 1.
       RETURN.
+    ENDIF.
+    IF lv_subrc <> 0.
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING
+          val = |RTTI_GET_CLASSES_IMPL_INTF: { val } cannot be read (SEO_INTERFACE_IMPLEM_GET_ALL, sy-subrc { lv_subrc })|.
     ENDIF.
 
     LOOP AT lt_impl REFERENCE INTO lr_impl.
-
       CLEAR ls_class.
       ls_class-classname = lr_impl->clsname.
-
-      IF read_description = abap_true.
-
-        " the repository structure only when a description is asked for -
-        " the user-exit lookup (get_user_exit_class) never asks, and in a
-        " stateless ICF session it runs once per request, so the dynamic
-        " CREATE DATA of SEOC_CLASS_R would be paid on every request for nothing
-        IF class IS NOT BOUND.
-          type = `SEOC_CLASS_R`.
-          CREATE DATA class TYPE (type).
-          ASSIGN class->* TO <class>.
-        ENDIF.
-
-        CLEAR <class>.
-        ls_clskey-clsname = lr_impl->clsname.
-
-        lv_fm = `SEO_CLASS_READ`.
-        CALL FUNCTION lv_fm
-          EXPORTING
-            clskey        = ls_clskey
-          IMPORTING
-            class         = <class>
-          EXCEPTIONS
-            error_message = 1
-            OTHERS        = 2.
-        " a class the repository cannot read (deleted mid-list, inactive,
-        " locked) keeps its slot with a blank description. A RAISE here would
-        " turn ONE broken implementer into an empty result for the caller -
-        " and the framework caller swallows that into "no user exit
-        " configured anywhere", the #2564 damage picture, with no error to
-        " point at
-        IF sy-subrc = 0.
-          ASSIGN
-            COMPONENT `DESCRIPT`
-            OF STRUCTURE <class>
-            TO <description>.
-          " ...and the same for a structure that does not carry the
-          " component: skipped, blank description, not an ASSERT. An
-          " ASSERTION_FAILED is a short dump no TRY can take (the reasoning
-          " is written out at z2ui5_cl_ui5_view_builder=>a), so it would
-          " bypass the single top-level catch in
-          " z2ui5_cl_ui5_http_handler=>_main and answer the request with
-          " nothing at all - to report that one description is missing.
-          " sy-subrc is the right check HERE: ASSIGN COMPONENT sets it to
-          " tell "component not found" from "assigned", which is the one
-          " ASSIGN shape the #1937 rule does not cover (see unassign_data)
-          IF sy-subrc = 0.
-            ls_class-description = <description>.
-          ENDIF.
-        ENDIF.
-
-      ENDIF.
-
-      INSERT
-        ls_class
-        INTO TABLE result.
+      INSERT ls_class INTO TABLE result.
     ENDLOOP.
 
   ENDMETHOD.
@@ -15838,39 +16351,6 @@ DATA lt_impl TYPE temp9.
             val = lx_uuid.
     ENDTRY.
   ENDMETHOD.
-
-  METHOD rtti_get_class_descr_on_cloud.
-    TRY.
-
-        DATA obj          TYPE REF TO object.
-        DATA content      TYPE REF TO object.
-        DATA lv_classname   TYPE c LENGTH 30.
-        DATA xco_cp_abap    TYPE c LENGTH 11.
-        DATA lv_description TYPE c LENGTH 60.
-
-        lv_classname = classname.
-
-        xco_cp_abap = `XCO_CP_ABAP`.
-        CALL METHOD (xco_cp_abap)=>(`CLASS`)
-          EXPORTING
-            iv_name  = lv_classname
-          RECEIVING
-            ro_class = obj.
-
-        CALL METHOD obj->(`IF_XCO_AO_CLASS~CONTENT`)
-          RECEIVING
-            ro_content = content.
-
-        " sxco_ar_short_description, CHAR60 - typed exactly, for the same
-        " reason as the labels in rtti_get_dtel_texts_by_xco
-        CALL METHOD content->(`IF_XCO_CLAS_CONTENT~GET_SHORT_DESCRIPTION`)
-          RECEIVING
-            rv_short_description = lv_description.
-        result = lv_description.
-
-      CATCH cx_root ##NO_HANDLER.
-    ENDTRY.
-  ENDMETHOD.
   METHOD msg_get_internal.
 
     CASE rtti_get_type_kind( val ).
@@ -15901,12 +16381,12 @@ DATA lt_impl TYPE temp9.
         DATA lt_attri TYPE abap_component_tab.
         lt_attri = rtti_get_t_attri_by_any( val ).
 
-        DATA temp82 TYPE ty_s_msg.
-        CLEAR temp82.
-        DATA ls_result LIKE temp82.
-        ls_result = temp82.
-        DATA temp83 LIKE LINE OF lt_attri.
-        DATA ls_attri LIKE REF TO temp83.
+        DATA temp85 TYPE ty_s_msg.
+        CLEAR temp85.
+        DATA ls_result LIKE temp85.
+        ls_result = temp85.
+        DATA temp86 LIKE LINE OF lt_attri.
+        DATA ls_attri LIKE REF TO temp86.
         LOOP AT lt_attri REFERENCE INTO ls_attri.
           FIELD-SYMBOLS <comp> TYPE any.
           ASSIGN COMPONENT ls_attri->name OF STRUCTURE val TO <comp>.
@@ -15955,10 +16435,10 @@ DATA lt_impl TYPE temp9.
         " otherwise msg_get_t's val2 fallback can never take over and the
         " caller renders a message box with blank text
         IF rtti_check_clike( val ) IS NOT INITIAL AND val IS NOT INITIAL.
-          DATA temp84 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
-          CLEAR temp84.
-          temp84-text = val.
-          INSERT temp84 INTO TABLE result.
+          DATA temp87 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
+          CLEAR temp87.
+          temp87-text = val.
+          INSERT temp87 INTO TABLE result.
         ENDIF.
     ENDCASE.
 
@@ -15968,9 +16448,12 @@ DATA lt_impl TYPE temp9.
 
     DATA lv_kind TYPE string.
     lv_kind = rtti_get_type_kind( val ).
-    DATA temp13 TYPE xsdboolean.
-    temp13 = boolc( lv_kind = cl_abap_datadescr=>typekind_table OR lv_kind = cl_abap_datadescr=>typekind_struct1 OR lv_kind = cl_abap_datadescr=>typekind_struct2 OR lv_kind = cl_abap_datadescr=>typekind_oref ).
-    result = temp13.
+    DATA temp14 TYPE xsdboolean.
+    temp14 = boolc( lv_kind = cl_abap_datadescr=>typekind_table
+OR lv_kind = cl_abap_datadescr=>typekind_struct1
+OR lv_kind = cl_abap_datadescr=>typekind_struct2
+OR lv_kind = cl_abap_datadescr=>typekind_oref ).
+    result = temp14.
 
   ENDMETHOD.
 
@@ -15980,7 +16463,13 @@ DATA lt_impl TYPE temp9.
     " structured row and handed down, not asked of every row - the check
     " describes every table component of a row, which a business table of a
     " few thousand rows paid a few thousand times before the box even
-    " decided it carries no message at all
+    " decided it carries no message at all.
+    " And so is "can a row carry a message": a row type without any of the
+    " components msg_map looks for maps to an entry with nothing in it, row
+    " by row - thousands of empty entries for a business table handed to a
+    " message box, which every reader drops again before the data renderer
+    " shows the first hundred rows. Such a table has no messages, and says
+    " so before its first row is mapped
     DATA lv_rap LIKE abap_false.
     lv_rap = abap_false.
     DATA lv_first LIKE abap_true.
@@ -15994,6 +16483,9 @@ DATA lt_impl TYPE temp9.
         IF lv_row_kind = cl_abap_datadescr=>typekind_struct1
             OR lv_row_kind = cl_abap_datadescr=>typekind_struct2.
           lv_rap = check_is_rap_struct( <row> ).
+          IF lv_rap = abap_false AND msg_check_struct( <row> ) = abap_false.
+            RETURN.
+          ENDIF.
         ENDIF.
       ENDIF.
       IF lv_rap = abap_true AND <row> IS NOT INITIAL.
@@ -16016,16 +16508,16 @@ DATA lt_impl TYPE temp9.
 
     " 1. an exception: its text, and its public attributes over it
     TRY.
-        DATA temp85 TYPE REF TO cx_root.
-        temp85 ?= val.
-        DATA lx LIKE temp85.
-        lx = temp85.
-        DATA temp86 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
-        CLEAR temp86.
-        temp86-type = `E`.
-        temp86-text = lx->get_text( ).
+        DATA temp88 TYPE REF TO cx_root.
+        temp88 ?= val.
+        DATA lx LIKE temp88.
+        lx = temp88.
+        DATA temp89 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
+        CLEAR temp89.
+        temp89-type = `E`.
+        temp89-text = lx->get_text( ).
         INSERT msg_get_by_oref_attri( io_obj = lx
-                                      is_msg = temp86 ) INTO TABLE result.
+                                      is_msg = temp89 ) INTO TABLE result.
         RETURN.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
@@ -16060,10 +16552,10 @@ DATA lt_impl TYPE temp9.
     ENDTRY.
 
     " 4. any object: whatever public attributes carry a message part
-    DATA temp87 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
-    CLEAR temp87.
+    DATA temp90 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
+    CLEAR temp90.
     INSERT msg_get_by_oref_attri( io_obj = obj
-                                  is_msg = temp87 ) INTO TABLE result.
+                                  is_msg = temp90 ) INTO TABLE result.
 
   ENDMETHOD.
 
@@ -16074,8 +16566,8 @@ DATA lt_impl TYPE temp9.
     result = is_msg.
     DATA lt_attri_o TYPE abap_attrdescr_tab.
     lt_attri_o = rtti_get_t_attri_by_oref( io_obj ).
-    DATA temp88 LIKE LINE OF lt_attri_o.
-    DATA ls_attri_o LIKE REF TO temp88.
+    DATA temp91 LIKE LINE OF lt_attri_o.
+    DATA ls_attri_o LIKE REF TO temp91.
     LOOP AT lt_attri_o REFERENCE INTO ls_attri_o "#EC CI_SORTSEQ
          WHERE visibility = cv_objectdescr_public.
       " UNASSIGN + IS ASSIGNED, not sy-subrc - the loop-carried case (see
@@ -16085,6 +16577,15 @@ DATA lt_impl TYPE temp9.
       UNASSIGN <comp>.
       ASSIGN io_obj->(ls_attri_o->name) TO <comp>.
       IF <comp> IS NOT ASSIGNED.
+        CONTINUE.
+      ENDIF.
+      " an attribute that holds nothing says nothing: an exception class
+      " with a public attribute TEXT or TYPE it does not fill (the text
+      " comes from its T100 key or text id) lost the get_text( ) and the
+      " severity handed in with is_msg to that empty value - a message box
+      " with no text. A part nothing was handed in for stays initial either
+      " way
+      IF <comp> IS INITIAL.
         CONTINUE.
       ENDIF.
       result = msg_map( name = ls_attri_o->name
@@ -16097,6 +16598,14 @@ DATA lt_impl TYPE temp9.
   METHOD msg_map.
 
     result = msg.
+
+    " the name first: most components of a business structure are no
+    " message component, and the type of their value need not be asked
+    DATA lv_target TYPE string.
+    lv_target = msg_map_target( name ).
+    IF lv_target IS INITIAL.
+      RETURN.
+    ENDIF.
 
     " The value is a component of an ARBITRARY structure: msg_get_internal
     " walks whatever an app hands to message_box_display( ) and maps every
@@ -16118,24 +16627,24 @@ DATA lt_impl TYPE temp9.
       RETURN.
     ENDIF.
 
-    CASE name.
-      WHEN `ID` OR `MSGID` OR `ARBGB`.
+    CASE lv_target.
+      WHEN `ID`.
         result-id = val.
-      WHEN `NO` OR `NUMBER` OR `MSGNO` OR `TXTNR`.
+      WHEN `NO`.
         result-no = val.
-      WHEN `MESSAGE` OR `TEXT`.
+      WHEN `TEXT`.
         result-text = val.
-      WHEN `TYPE` OR `MSGTY` OR `M_SEVERITY`.
+      WHEN `TYPE`.
         result-type = val.
-      WHEN `MESSAGE_V1` OR `MSGV1` OR `V1`.
+      WHEN `V1`.
         result-v1 = val.
-      WHEN `MESSAGE_V2` OR `MSGV2` OR `V2`.
+      WHEN `V2`.
         result-v2 = val.
-      WHEN `MESSAGE_V3` OR `MSGV3` OR `V3`.
+      WHEN `V3`.
         result-v3 = val.
-      WHEN `MESSAGE_V4` OR `MSGV4` OR `V4`.
+      WHEN `V4`.
         result-v4 = val.
-      WHEN `TIME_STMP`.
+      WHEN `TIMESTAMPL`.
         " the one target that is not a string: a printable but non-numeric
         " value (`2026-09-16 10:00` in a char field of that name) converts
         " into the packed timestamp with CX_SY_CONVERSION_NO_NUMBER, which
@@ -16149,13 +16658,65 @@ DATA lt_impl TYPE temp9.
 
   ENDMETHOD.
 
+  METHOD msg_map_target.
+
+    CASE name.
+      WHEN `ID` OR `MSGID` OR `ARBGB`.
+        result = `ID`.
+      WHEN `NO` OR `NUMBER` OR `MSGNO` OR `TXTNR`.
+        result = `NO`.
+      WHEN `MESSAGE` OR `TEXT`.
+        result = `TEXT`.
+      WHEN `TYPE` OR `MSGTY` OR `M_SEVERITY`.
+        result = `TYPE`.
+      WHEN `MESSAGE_V1` OR `MSGV1` OR `V1`.
+        result = `V1`.
+      WHEN `MESSAGE_V2` OR `MSGV2` OR `V2`.
+        result = `V2`.
+      WHEN `MESSAGE_V3` OR `MSGV3` OR `V3`.
+        result = `V3`.
+      WHEN `MESSAGE_V4` OR `MSGV4` OR `V4`.
+        result = `V4`.
+      WHEN `TIME_STMP`.
+        result = `TIMESTAMPL`.
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD msg_check_struct.
+
+    " the questions msg_get_internal and msg_map ask of every component of
+    " every row, asked once of the components of one row: the name and the
+    " kind of a component are the same in every row of a table
+    DATA temp92 TYPE abap_component_tab.
+    temp92 = rtti_get_t_attri_by_any( val ).
+    DATA temp3 LIKE LINE OF temp92.
+    DATA lr_attri LIKE REF TO temp3.
+    LOOP AT temp92 REFERENCE INTO lr_attri.
+      FIELD-SYMBOLS <comp> TYPE any.
+      ASSIGN COMPONENT lr_attri->name OF STRUCTURE val TO <comp>.
+      IF sy-subrc <> 0.
+        CONTINUE.
+      ENDIF.
+      IF lr_attri->name = `ITEM` AND check_msg_container( <comp> ) = abap_true.
+        result = abap_true.
+        RETURN.
+      ENDIF.
+      IF msg_map_target( lr_attri->name ) IS NOT INITIAL AND rtti_check_printable( <comp> ) = abap_true.
+        result = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
   METHOD check_is_rap_struct.
 
     DATA lt_attri TYPE abap_component_tab.
     lt_attri = rtti_get_t_attri_by_any( val ).
 
-    DATA temp89 LIKE LINE OF lt_attri.
-    DATA ls_attri LIKE REF TO temp89.
+    DATA temp93 LIKE LINE OF lt_attri.
+    DATA ls_attri LIKE REF TO temp93.
     LOOP AT lt_attri REFERENCE INTO ls_attri.
       CASE ls_attri->name.
         WHEN `%MSG` OR `%FAIL` OR `%OTHER`.
@@ -16172,19 +16733,19 @@ DATA lt_impl TYPE temp9.
       ENDIF.
 
       TRY.
-          DATA temp90 TYPE REF TO cl_abap_tabledescr.
-          temp90 ?= ls_attri->type.
+          DATA temp94 TYPE REF TO cl_abap_tabledescr.
+          temp94 ?= ls_attri->type.
           DATA lo_line TYPE REF TO cl_abap_datadescr.
-          lo_line = temp90->get_table_line_type( ).
+          lo_line = temp94->get_table_line_type( ).
           IF lo_line->kind <> cl_abap_typedescr=>kind_struct.
             CONTINUE.
           ENDIF.
-          DATA temp91 TYPE REF TO cl_abap_structdescr.
-          temp91 ?= lo_line.
+          DATA temp95 TYPE REF TO cl_abap_structdescr.
+          temp95 ?= lo_line.
           DATA lt_comps TYPE abap_component_tab.
-          lt_comps = temp91->get_components( ).
-          DATA temp92 LIKE LINE OF lt_comps.
-          DATA ls_comp LIKE REF TO temp92.
+          lt_comps = temp95->get_components( ).
+          DATA temp96 LIKE LINE OF lt_comps.
+          DATA ls_comp LIKE REF TO temp96.
           LOOP AT lt_comps REFERENCE INTO ls_comp.
             IF ls_comp->name = `%MSG` OR ls_comp->name = `%FAIL`.
               result = abap_true.
@@ -16217,8 +16778,8 @@ DATA lt_impl TYPE temp9.
 
     DATA lt_attri TYPE abap_component_tab.
     lt_attri = rtti_get_t_attri_by_any( val ).
-    DATA temp93 LIKE LINE OF lt_attri.
-    DATA ls_attri LIKE REF TO temp93.
+    DATA temp97 LIKE LINE OF lt_attri.
+    DATA ls_attri LIKE REF TO temp97.
     LOOP AT lt_attri REFERENCE INTO ls_attri.
       FIELD-SYMBOLS <tab> TYPE any.
       ASSIGN COMPONENT ls_attri->name OF STRUCTURE val TO <tab>.
@@ -16242,10 +16803,10 @@ DATA lt_impl TYPE temp9.
 
       " the row kind is a property of the table TYPE - decided once per
       " table, not asked of every row (same idea as msg_get_internal_tab)
-      DATA temp94 TYPE REF TO cl_abap_tabledescr.
-      temp94 ?= ls_attri->type.
+      DATA temp98 TYPE REF TO cl_abap_tabledescr.
+      temp98 ?= ls_attri->type.
       DATA lo_line TYPE REF TO cl_abap_datadescr.
-      lo_line = temp94->get_table_line_type( ).
+      lo_line = temp98->get_table_line_type( ).
       FIELD-SYMBOLS <row> TYPE ANY.
       LOOP AT <ftab> ASSIGNING <row>.
         IF lo_line->type_kind = cl_abap_datadescr=>typekind_oref.
@@ -16311,12 +16872,12 @@ DATA lt_impl TYPE temp9.
         IF entity_name IS NOT INITIAL.
           lv_text = |{ entity_name }: { lv_text }|.
         ENDIF.
-        DATA temp95 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
-        CLEAR temp95.
-        temp95-type = `E`.
-        temp95-text = lv_text.
-        temp95-is_rap = abap_true.
-        INSERT temp95 INTO TABLE messages.
+        DATA temp99 TYPE z2ui5_cl_ui5_util_context=>ty_s_msg.
+        CLEAR temp99.
+        temp99-type = `E`.
+        temp99-text = lv_text.
+        temp99-is_rap = abap_true.
+        INSERT temp99 INTO TABLE messages.
       ENDIF.
     ENDIF.
 
@@ -16326,30 +16887,30 @@ DATA lt_impl TYPE temp9.
 
     " the base values of IF_ABAP_BEHV=>T_FAIL_CAUSE, read on an S/4HANA
     " system - HTTP-like codes, not a running number
-    DATA temp96 TYPE string.
+    DATA temp100 TYPE string.
     CASE cause.
       WHEN 0.
-        temp96 = `Operation failed`.
+        temp100 = `Operation failed`.
       WHEN 401.
-        temp96 = `Authorization failure`.
+        temp100 = `Authorization failure`.
       WHEN 404.
-        temp96 = `Entity not found`.
+        temp100 = `Entity not found`.
       WHEN 409.
-        temp96 = `Concurrent modification`.
+        temp100 = `Concurrent modification`.
       WHEN 423.
-        temp96 = `Entity is locked`.
+        temp100 = `Entity is locked`.
       WHEN 424.
-        temp96 = `Dependent operation failed`.
+        temp100 = `Dependent operation failed`.
       WHEN 501.
-        temp96 = `Operation not implemented`.
+        temp100 = `Operation not implemented`.
       WHEN 4221.
-        temp96 = `Operation disabled`.
+        temp100 = `Operation disabled`.
       WHEN 4222.
-        temp96 = `Entity is read-only`.
+        temp100 = `Entity is read-only`.
       WHEN OTHERS.
-        temp96 = |Operation failed (cause code { cause })|.
+        temp100 = |Operation failed (cause code { cause })|.
     ENDCASE.
-    result = temp96.
+    result = temp100.
 
   ENDMETHOD.
 
@@ -16361,30 +16922,30 @@ DATA lt_impl TYPE temp9.
     " in the 7.02 downport, which 7.02 does not take
     DATA lv_cause TYPE string.
     lv_cause = to_upper( name ).
-    DATA temp97 TYPE i.
+    DATA temp101 TYPE i.
     CASE lv_cause.
       WHEN `UNSPECIFIC`.
-        temp97 = 0.
+        temp101 = 0.
       WHEN `UNAUTHORIZED`.
-        temp97 = 401.
+        temp101 = 401.
       WHEN `NOT_FOUND`.
-        temp97 = 404.
+        temp101 = 404.
       WHEN `CONFLICT`.
-        temp97 = 409.
+        temp101 = 409.
       WHEN `LOCKED`.
-        temp97 = 423.
+        temp101 = 423.
       WHEN `DEPENDENCY`.
-        temp97 = 424.
+        temp101 = 424.
       WHEN `NOT_IMPLEMENTED`.
-        temp97 = 501.
+        temp101 = 501.
       WHEN `DISABLED`.
-        temp97 = 4221.
+        temp101 = 4221.
       WHEN `READONLY`.
-        temp97 = 4222.
+        temp101 = 4222.
       WHEN OTHERS.
-        temp97 = -1.
+        temp101 = -1.
     ENDCASE.
-    result = temp97.
+    result = temp101.
 
   ENDMETHOD.
 
@@ -16464,18 +17025,25 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     " itself, and dump on the first request. Installed as gi_me the
     " subclass's own redefinitions run, and everything else is the default
     DATA lo_shipped TYPE REF TO z2ui5_cl_ui5_user_exit.
+    DATA temp102 TYPE REF TO z2ui5_cl_ui5_user_exit.
+    DATA temp103 TYPE abap_bool.
     TRY.
-        lo_shipped ?= io_exit.
-      CATCH cx_sy_move_cast_error ##NO_HANDLER.
+        temp102 ?= io_exit.
+        temp103 = boolc( temp102 IS BOUND ).
+      CATCH cx_sy_move_cast_error.
+        temp103 = abap_false.
     ENDTRY.
+    IF temp103 = abap_true.
+      lo_shipped ?= io_exit.
+    ENDIF.
     IF lo_shipped IS BOUND.
       gi_me = io_exit.
       " the shipped class itself and not a subclass of it: the defaults
       " and nothing else (see go_shipped). Asked once, at installation
-      DATA lo_default TYPE REF TO z2ui5_cl_ui5_user_exit.
-      CREATE OBJECT lo_default TYPE z2ui5_cl_ui5_user_exit.
+      " - by the name of the reference's own type, no instance is created
+      " to read it from (exit_class_lookup names the class the same way)
       IF z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_shipped )
-          = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_default ).
+          = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( lo_shipped ).
         go_shipped = lo_shipped.
       ENDIF.
     ELSE.
@@ -16519,6 +17087,35 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
           EXPORTING
             val = lx.
     ENDTRY.
+
+    exit_install( ).
+
+  ENDMETHOD.
+
+  METHOD exit_install.
+
+    " The lookup names every class that implements the interface, and a
+    " subclass of this class implements it by inheritance - the shape an
+    " installation writes to "extend" the defaults. Bound as gi_user_exit
+    " it is the customer exit the shipped set_config_http_get/post dispatch
+    " to, and a method it does not redefine (or redefines with a super->
+    " call) IS that shipped body: it finds gi_user_exit bound, calls
+    " itself, and every request of the system ends in a stack overflow.
+    " set_instance( ) has always installed such an instance as gi_me; the
+    " lookup path does the same here. Its own redefinitions run, everything
+    " else is the default, and the class stays named as the exit installed
+    DATA temp104 TYPE REF TO z2ui5_cl_ui5_user_exit.
+    DATA temp105 TYPE abap_bool.
+    TRY.
+        temp104 ?= gi_user_exit.
+        temp105 = boolc( temp104 IS BOUND ).
+      CATCH cx_sy_move_cast_error.
+        temp105 = abap_false.
+    ENDTRY.
+    IF temp105 = abap_true.
+      gi_me = gi_user_exit.
+      CLEAR gi_user_exit.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -16575,10 +17172,8 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
       " another host adds it - to the one directive that needs it.
       DATA lv_ui5_hosts TYPE string.
       lv_ui5_hosts =
-        `ui5.sap.com *.ui5.sap.com ` &&
-        `sapui5.hana.ondemand.com *.sapui5.hana.ondemand.com ` &&
-        `openui5.hana.ondemand.com *.openui5.hana.ondemand.com ` &&
-        `sdk.openui5.org *.sdk.openui5.org`.
+        |ui5.sap.com *.ui5.sap.com sapui5.hana.ondemand.com *.sapui5.hana.ondemand.com | &&
+        |openui5.hana.ondemand.com *.openui5.hana.ondemand.com sdk.openui5.org *.sdk.openui5.org|.
 
       " NO 'unsafe-eval': nothing abap2UI5 ships evaluates code, and UI5 from
       " 1.84 on runs without it as long as it loads asynchronously from its
@@ -16693,32 +17288,31 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     " the reasoning for what is NOT in this table - cache-control, HSTS,
     " Cross-Origin-Opener-Policy - is where it is assigned
     " (set_config_http_get)
-    DATA temp98 TYPE z2ui5_if_client=>ty_t_name_value.
-    CLEAR temp98.
-    DATA temp99 LIKE LINE OF temp98.
-    temp99-n = `X-Content-Type-Options`.
-    temp99-v = `nosniff`.
-    INSERT temp99 INTO TABLE temp98.
-    temp99-n = `X-Frame-Options`.
-    temp99-v = `SAMEORIGIN`.
-    INSERT temp99 INTO TABLE temp98.
-    temp99-n = `Referrer-Policy`.
-    temp99-v = `strict-origin-when-cross-origin`.
-    INSERT temp99 INTO TABLE temp98.
-    temp99-n = `Permissions-Policy`.
-    temp99-v = `geolocation=(self), microphone=(self), camera=(self), payment=(), usb=()`.
-    INSERT temp99 INTO TABLE temp98.
-    temp99-n = `Cross-Origin-Resource-Policy`.
-    temp99-v = `same-origin`.
-    INSERT temp99 INTO TABLE temp98.
-    result = temp98.
+    DATA temp106 TYPE z2ui5_if_client=>ty_t_name_value.
+    CLEAR temp106.
+    DATA temp107 LIKE LINE OF temp106.
+    temp107-n = `X-Content-Type-Options`.
+    temp107-v = `nosniff`.
+    INSERT temp107 INTO TABLE temp106.
+    temp107-n = `X-Frame-Options`.
+    temp107-v = `SAMEORIGIN`.
+    INSERT temp107 INTO TABLE temp106.
+    temp107-n = `Referrer-Policy`.
+    temp107-v = `strict-origin-when-cross-origin`.
+    INSERT temp107 INTO TABLE temp106.
+    temp107-n = `Permissions-Policy`.
+    temp107-v = `geolocation=(self), microphone=(self), camera=(self), payment=(), usb=()`.
+    INSERT temp107 INTO TABLE temp106.
+    temp107-n = `Cross-Origin-Resource-Policy`.
+    temp107-v = `same-origin`.
+    INSERT temp107 INTO TABLE temp106.
+    result = temp106.
 
   ENDMETHOD.
 
   METHOD security_headers.
 
-    DATA li_exit TYPE REF TO z2ui5_if_ui5_exit.
-    li_exit = get_instance( ).
+    get_instance( ).
 
     " no customer code anywhere: no exit behind the shipped one, and the
     " shipped one is the instance this class created of itself. The rows
@@ -16730,8 +17324,17 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     ENDIF.
 
     DATA ls_config TYPE z2ui5_if_ui5_exit=>ty_s_http_config.
-    li_exit->set_config_http_get( CHANGING cs_config = ls_config ).
+    config_http_get( CHANGING cs_config = ls_config ).
     result = ls_config-t_security_header.
+
+  ENDMETHOD.
+
+  METHOD config_http_get.
+
+    DATA li_exit TYPE REF TO z2ui5_if_ui5_exit.
+    li_exit = get_instance( ).
+    li_exit->set_config_http_get( EXPORTING is_context = gs_context
+                                  CHANGING  cs_config  = cs_config ).
 
   ENDMETHOD.
 
@@ -16747,7 +17350,8 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     " documentation)
     DATA li_exit TYPE REF TO z2ui5_if_ui5_exit.
     li_exit = get_instance( ).
-    li_exit->set_config_http_post( CHANGING cs_config = cs_config ).
+    li_exit->set_config_http_post( EXPORTING is_context = gs_context
+                                   CHANGING  cs_config  = cs_config ).
 
     " reached only when the exit returned - and kept only for a request
     IF gv_context_open = abap_true.
@@ -16837,15 +17441,15 @@ CLASS z2ui5_cl_ui5_user_exit IMPLEMENTATION.
     " URI) and when the app is named by the hash route, which never reaches
     " the server - a hint for the page request, not the authority on what
     " runs (see the interface doc)
-    DATA temp100 TYPE z2ui5_if_client=>ty_s_name_value-v.
-    CLEAR temp100.
-    DATA temp101 TYPE z2ui5_if_client=>ty_s_name_value.
-    READ TABLE http_info-t_params INTO temp101 WITH KEY n = `app_start`.
+    DATA temp108 TYPE z2ui5_if_client=>ty_s_name_value-v.
+    CLEAR temp108.
+    DATA temp109 TYPE z2ui5_if_client=>ty_s_name_value.
+    READ TABLE http_info-t_params INTO temp109 WITH KEY n = `app_start`.
     IF sy-subrc = 0.
-      temp100 = temp101-v.
+      temp108 = temp109-v.
     ENDIF.
     gs_context-app_start = z2ui5_cl_ui5_handler=>app_start_normalize(
-        temp100 ). "#EC CI_SORTSEQ
+        temp108 ). "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
@@ -16898,9 +17502,15 @@ CLASS z2ui5_cl_ui5_srv_monitor IMPLEMENTATION.
         RETURN.
     ENDTRY.
 
-    IF lv_class_name IS NOT INITIAL.
+    result = cache_lookup( lv_class_name ).
+
+  ENDMETHOD.
+
+  METHOD cache_lookup.
+
+    IF iv_class IS NOT INITIAL.
       TRY.
-          CREATE OBJECT gi_monitor TYPE (lv_class_name).
+          CREATE OBJECT gi_monitor TYPE (iv_class).
         CATCH cx_root.
           CLEAR gi_monitor.
           RETURN.
@@ -16915,9 +17525,9 @@ CLASS z2ui5_cl_ui5_srv_monitor IMPLEMENTATION.
   METHOD set_monitor.
 
     gi_monitor = monitor.
-    DATA temp14 TYPE xsdboolean.
-    temp14 = boolc( monitor IS BOUND ).
-    gv_installed = temp14.
+    DATA temp15 TYPE xsdboolean.
+    temp15 = boolc( monitor IS BOUND ).
+    gv_installed = temp15.
     gv_known = gv_installed.
 
   ENDMETHOD.
@@ -16960,14 +17570,14 @@ CLASS z2ui5_cl_ui5_srv_monitor IMPLEMENTATION.
     " one after a transport or a system copy
     SORT lt_classes BY classname.
 
-    DATA temp102 TYPE string.
-    CLEAR temp102.
-    DATA temp103 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_descr.
-    READ TABLE lt_classes INTO temp103 INDEX 1.
+    DATA temp110 TYPE string.
+    CLEAR temp110.
+    DATA temp111 TYPE z2ui5_cl_ui5_util_context=>ty_s_class_descr.
+    READ TABLE lt_classes INTO temp111 INDEX 1.
     IF sy-subrc = 0.
-      temp102 = temp103-classname.
+      temp110 = temp111-classname.
     ENDIF.
-    result = temp102.
+    result = temp110.
 
   ENDMETHOD.
 
@@ -16984,8 +17594,8 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
 
   METHOD main_json_to_attri.
 
-    DATA temp104 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp104.
+    DATA temp112 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp112.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri
          WHERE bind = abap_true.                        "#EC CI_SORTSEQ
 
@@ -17053,10 +17663,13 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     FIELD-SYMBOLS <keyed> TYPE ANY TABLE.
     FIELD-SYMBOLS <new>   TYPE ANY TABLE.
     FIELD-SYMBOLS <std>   TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <back>  TYPE ANY TABLE.
     FIELD-SYMBOLS <line>  TYPE any.
-    DATA lr_line TYPE REF TO data.
-    DATA lr_std  TYPE REF TO data.
-    DATA lr_new  TYPE REF TO data.
+    DATA lr_line  TYPE REF TO data.
+    DATA lr_std   TYPE REF TO data.
+    DATA lr_new   TYPE REF TO data.
+    DATA lr_back  TYPE REF TO data.
+    DATA lr_check TYPE REF TO data.
 
     " a __delta on what is no table at all (a malformed request, a cell
     " of another kind) - traced like a row no table can take
@@ -17081,6 +17694,12 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " LOOP order - the order the array was written in, row for row
     <std> = <keyed>.
 
+    " what the trace held before this delta: on a duplicate key below the
+    " whole delta is traced again, and a cell delta_apply_nodes already
+    " refused (a PRICE `abc` next to the duplicate KEY) stood in it twice
+    DATA lv_skipped_before TYPE i.
+    lv_skipped_before = lines( mo_model->mt_skipped ).
+
     delta_apply_nodes( EXPORTING io_delta      = io_delta
                                  iv_base       = iv_base
                                  iv_table      = iv_table
@@ -17092,17 +17711,86 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " (ITAB_DUPLICATE_KEY) - a single-row INSERT answers sy-subrc 4. An
     " edited key that another row already has: the table stays as it was,
     " and the edit is traced like any other refused cell
-    LOOP AT <std> ASSIGNING <line>.
+    IF delta_keyed_rebuild( it_std = <std>
+                            ir_new = lr_new ) = abap_false.
+      IF lines( mo_model->mt_skipped ) > lv_skipped_before.
+        DELETE mo_model->mt_skipped FROM lv_skipped_before + 1.
+      ENDIF.
+      delta_skip_nodes( io_delta      = io_delta
+                        iv_base       = iv_base
+                        iv_table      = iv_table
+                        iv_row_parent = iv_row_parent ).
+      RETURN.
+    ENDIF.
+
+    " the client holds the rows in the order of <std> and addresses the
+    " next delta by that position. The rebuilt table may disagree:
+    " - rows that share a NON-UNIQUE sorted key: an INSERT INTO TABLE puts
+    "   a row BEFORE the rows that already have its key, so the forward
+    "   rebuild turned every such group round - on every delta, whether or
+    "   not it touched a key. Rebuilt last row first, the group keeps its
+    "   order (a hashed table, whose order is the insert order, never gets
+    "   here: forward is already right for it)
+    " - an edit that changed a sort key: the row moved, by design of the
+    "   table. Nothing can keep the position, so the client is told - the
+    "   model goes out with this response, in the new order. Without it the
+    "   next edit of "row 1" landed in whatever row is first now
+    CREATE DATA lr_check LIKE <std>.
+    FIELD-SYMBOLS <check> TYPE data.
+    ASSIGN lr_check->* TO <check>.
+    <check> = <new>.
+    IF <check> <> <std>.
+      " Unique sort keys fix the order regardless of insertion direction.
+      DATA temp113 TYPE REF TO cl_abap_tabledescr.
+      temp113 ?= z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_tab ).
+      DATA lo_tab LIKE temp113.
+      lo_tab = temp113.
+      IF lo_tab->has_unique_key = abap_false.
+        CREATE DATA lr_back LIKE <keyed>.
+        ASSIGN lr_back->* TO <back>.
+        IF delta_keyed_rebuild( it_std      = <std>
+                                ir_new      = lr_back
+                                iv_backward = abap_true ) = abap_true.
+          <new>   = <back>.
+          <check> = <new>.
+        ENDIF.
+      ENDIF.
+      IF <check> <> <std>.
+        mo_model->mv_client_stale = abap_true.
+      ENDIF.
+    ENDIF.
+    <keyed> = <new>.
+
+  ENDMETHOD.
+
+  METHOD delta_keyed_rebuild.
+
+    FIELD-SYMBOLS <new>  TYPE ANY TABLE.
+    FIELD-SYMBOLS <line> TYPE any.
+    ASSIGN ir_new->* TO <new>.
+
+    IF iv_backward = abap_false.
+      LOOP AT it_std ASSIGNING <line>.
+        INSERT <line> INTO TABLE <new>.
+        IF sy-subrc <> 0.
+          RETURN.
+        ENDIF.
+      ENDLOOP.
+      result = abap_true.
+      RETURN.
+    ENDIF.
+
+    DATA lv_index TYPE i.
+    lv_index = lines( it_std ).
+    WHILE lv_index > 0.
+      READ TABLE it_std INDEX lv_index ASSIGNING <line>.
       INSERT <line> INTO TABLE <new>.
       IF sy-subrc <> 0.
-        delta_skip_nodes( io_delta      = io_delta
-                          iv_base       = iv_base
-                          iv_table      = iv_table
-                          iv_row_parent = iv_row_parent ).
         RETURN.
       ENDIF.
-    ENDLOOP.
-    <keyed> = <new>.
+      lv_index = lv_index - 1.
+    ENDWHILE.
+    result = abap_true.
 
   ENDMETHOD.
 
@@ -17184,10 +17872,14 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " a table of REFERENCES to rows (STANDARD TABLE OF REF TO struc): ajson
     " writes the row each one points to, so that is what the client shows
     " and edits - the cells go into the target (delta_row_target)
+    " The kind of the line, asked once: every row of the table has it, so
+    " delta_row_target asks again only for the row a reference points to
+    DATA lv_line_kind TYPE string.
+    lv_line_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <work_row> ).
     DATA lv_ref_rows TYPE abap_bool.
-    DATA temp15 TYPE xsdboolean.
-    temp15 = boolc( z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <work_row> ) = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref ).
-    lv_ref_rows = temp15.
+    DATA temp16 TYPE xsdboolean.
+    temp16 = boolc( lv_line_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref ).
+    lv_ref_rows = temp16.
 
     DATA lt_idx TYPE string_table.
     lt_idx = io_delta->members( iv_base ).
@@ -17210,10 +17902,10 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
       CLEAR lr_target.
       READ TABLE ct_tab INDEX lv_tabix ASSIGNING <delta_row>.
       IF <delta_row> IS ASSIGNED.
-        DATA temp105 TYPE REF TO data.
-GET REFERENCE OF <delta_row> INTO temp105.
-lr_target = delta_row_target( ir_row      = temp105
-                                      iv_ref_rows = lv_ref_rows ).
+        DATA temp114 TYPE REF TO data.
+GET REFERENCE OF <delta_row> INTO temp114.
+lr_target = delta_row_target( ir_row       = temp114
+                                      iv_line_kind = lv_line_kind ).
       ENDIF.
       IF lr_target IS NOT BOUND.
         " an index past the table's end - the client edited a row the
@@ -17244,14 +17936,14 @@ lr_target = delta_row_target( ir_row      = temp105
           lo_prev_type = lo_row_type.
         ENDIF.
       ENDIF.
-      DATA temp106 TYPE REF TO data.
-GET REFERENCE OF <delta_row> INTO temp106.
+      DATA temp115 TYPE REF TO data.
+GET REFERENCE OF <delta_row> INTO temp115.
 delta_apply_row( EXPORTING io_delta      = io_delta
                                  iv_row_path   = lv_row_path
                                  iv_table      = iv_table
                                  iv_row        = lv_tabix
                                  iv_row_parent = iv_row_parent
-                                 ir_row        = temp106
+                                 ir_row        = temp115
                                  ir_work_row   = lr_work_row
                        CHANGING  ct_col_kind   = lt_col_kind ).
     ENDLOOP.
@@ -17271,10 +17963,9 @@ delta_apply_row( EXPORTING io_delta      = io_delta
     DATA lv_fld LIKE LINE OF lt_fld.
     LOOP AT lt_fld INTO lv_fld.
       FIELD-SYMBOLS <comp> TYPE any.
-      " a component is addressed by NAME: a digit-only key addresses it
-      " by position on a system (and `0` the whole row), which is nothing
-      " the frontend ever sends - skipped like an unknown name
-      IF lv_fld CO `0123456789`.
+      " a component is addressed by NAME, and by nothing else a text can
+      " carry (check_member_name) - skipped like an unknown name
+      IF check_member_name( lv_fld ) = abap_false.
         CONTINUE.
       ENDIF.
       " a namespace of the row's columns (`CWM` for `/CWM/XCWMAT`) - the
@@ -17282,19 +17973,26 @@ delta_apply_row( EXPORTING io_delta      = io_delta
       " a relative binding `{CWM/XCWMAT}` edits. Asked first: a column
       " named `CWM` next to them is not in the model (it gave way to the
       " namespace object), so the object is never its value
-      DATA lv_ns_taken TYPE abap_bool.
-      delta_apply_ns( EXPORTING io_delta      = io_delta
-                                iv_row_path   = iv_row_path
-                                iv_fld        = lv_fld
-                                iv_table      = iv_table
-                                iv_row        = iv_row
-                                iv_row_parent = iv_row_parent
-                                ir_row        = ir_row
-                                ir_work_row   = ir_work_row
-                      IMPORTING ev_taken      = lv_ns_taken
-                      CHANGING  ct_col_kind   = ct_col_kind ).
-      IF lv_ns_taken = abap_true.
-        CONTINUE.
+      " ... and asked only of a member that IS an object: nearly every
+      " cell is a scalar, and this loop runs once per changed cell of a
+      " mass edit - the path is built once for both roads
+      DATA lv_cell_path TYPE string.
+      lv_cell_path = |{ iv_row_path }/{ lv_fld }|.
+      IF io_delta->get_node_type( lv_cell_path ) = z2ui5_if_ui5_ajs_types=>node_type-object.
+        DATA lv_ns_taken TYPE abap_bool.
+        delta_apply_ns( EXPORTING io_delta      = io_delta
+                                  iv_path       = lv_cell_path
+                                  iv_fld        = lv_fld
+                                  iv_table      = iv_table
+                                  iv_row        = iv_row
+                                  iv_row_parent = iv_row_parent
+                                  ir_row        = ir_row
+                                  ir_work_row   = ir_work_row
+                        IMPORTING ev_taken      = lv_ns_taken
+                        CHANGING  ct_col_kind   = ct_col_kind ).
+        IF lv_ns_taken = abap_true.
+          CONTINUE.
+        ENDIF.
       ENDIF.
       " a member that names no column is passed over: no edit of a bound
       " value writes one, so it is nothing the user typed
@@ -17306,10 +18004,10 @@ delta_apply_row( EXPORTING io_delta      = io_delta
       IF sy-subrc <> 0.
         CONTINUE.
       ENDIF.
-      DATA temp107 TYPE REF TO data.
-GET REFERENCE OF <before> INTO temp107.
-DATA temp2 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp2.
+      DATA temp116 TYPE REF TO data.
+GET REFERENCE OF <before> INTO temp116.
+DATA temp4 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp4.
 DATA temp1 TYPE z2ui5_if_client=>ty_s_model_skip.
 CLEAR temp1.
 temp1-name = iv_table.
@@ -17317,12 +18015,24 @@ temp1-row = iv_row.
 temp1-field = lv_fld.
 temp1-row_parent = iv_row_parent.
 delta_apply_field( EXPORTING io_delta    = io_delta
-                                   iv_path     = |{ iv_row_path }/{ lv_fld }|
+                                   iv_path     = lv_cell_path
                                    is_cell     = temp1
-                                   ir_comp     = temp2
-                                   ir_before   = temp107
+                                   ir_comp     = temp4
+                                   ir_before   = temp116
                          CHANGING  ct_col_kind = ct_col_kind ).
     ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD check_member_name.
+
+    " digits only: a position. The rest: the selectors and the offset a
+    " dynamic component name may carry - no column has one in its name
+    DATA temp17 TYPE xsdboolean.
+    temp17 = boolc( iv_name IS NOT INITIAL
+AND iv_name CN `0123456789`
+AND iv_name NA `-+(>` ).
+    result = temp17.
 
   ENDMETHOD.
 
@@ -17333,7 +18043,9 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     DATA lr_target TYPE REF TO data.
 
     result = ir_row.
-    IF iv_ref_rows = abap_true.
+    DATA lv_kind LIKE iv_line_kind.
+    lv_kind = iv_line_kind.
+    IF iv_line_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
       ASSIGN ir_row->* TO <row>.
       lr_target = <row>.
       IF lr_target IS NOT BOUND.
@@ -17341,10 +18053,9 @@ delta_apply_field( EXPORTING io_delta    = io_delta
         RETURN.
       ENDIF.
       result = lr_target.
+      ASSIGN result->* TO <target>.
+      lv_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <target> ).
     ENDIF.
-    ASSIGN result->* TO <target>.
-    DATA lv_kind TYPE string.
-    lv_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <target> ).
     IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
         AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
       CLEAR result.
@@ -17360,20 +18071,18 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     FIELD-SYMBOLS <before> TYPE any.
 
     ev_taken = abap_false.
-    DATA lv_path TYPE string.
-    lv_path = |{ iv_row_path }/{ iv_fld }|.
-    IF io_delta->get_node_type( lv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-object.
-      RETURN.
-    ENDIF.
     ASSIGN ir_row->* TO <row>.
     ASSIGN ir_work_row->* TO <work>.
 
     " the member is a namespace when at least one of its members names a
     " component `/<member>/<name>` - only then is the object taken here
     DATA lt_sub TYPE string_table.
-    lt_sub = io_delta->members( lv_path ).
+    lt_sub = io_delta->members( iv_path ).
     DATA lv_sub LIKE LINE OF lt_sub.
     LOOP AT lt_sub INTO lv_sub.
+      IF check_member_name( lv_sub ) = abap_false.
+        CONTINUE.
+      ENDIF.
       DATA lv_name TYPE string.
       lv_name = |/{ iv_fld }/{ lv_sub }|.
       ASSIGN COMPONENT lv_name OF STRUCTURE <row> TO <comp>.
@@ -17386,10 +18095,10 @@ delta_apply_field( EXPORTING io_delta    = io_delta
       ENDIF.
       ev_taken = abap_true.
       " the cell under the component's own name - in t_model_skipped too
-      DATA temp108 TYPE REF TO data.
-GET REFERENCE OF <before> INTO temp108.
-DATA temp3 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp3.
+      DATA temp117 TYPE REF TO data.
+GET REFERENCE OF <before> INTO temp117.
+DATA temp5 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp5.
 DATA temp2 TYPE z2ui5_if_client=>ty_s_model_skip.
 CLEAR temp2.
 temp2-name = iv_table.
@@ -17397,10 +18106,10 @@ temp2-row = iv_row.
 temp2-field = lv_name.
 temp2-row_parent = iv_row_parent.
 delta_apply_field( EXPORTING io_delta    = io_delta
-                                   iv_path     = |{ lv_path }/{ lv_sub }|
+                                   iv_path     = |{ iv_path }/{ lv_sub }|
                                    is_cell     = temp2
-                                   ir_comp     = temp3
-                                   ir_before   = temp108
+                                   ir_comp     = temp5
+                                   ir_before   = temp117
                          CHANGING  ct_col_kind = ct_col_kind ).
     ENDLOOP.
 
@@ -17432,15 +18141,15 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     lt_fld = io_delta->members( iv_row_path ).
     DATA lv_fld LIKE LINE OF lt_fld.
     LOOP AT lt_fld INTO lv_fld.
-      DATA temp109 TYPE z2ui5_if_client=>ty_s_model_skip.
-      CLEAR temp109.
-      temp109-name = iv_table.
-      temp109-row = iv_row.
-      temp109-field = lv_fld.
-      temp109-row_parent = iv_row_parent.
+      DATA temp118 TYPE z2ui5_if_client=>ty_s_model_skip.
+      CLEAR temp118.
+      temp118-name = iv_table.
+      temp118-row = iv_row.
+      temp118-field = lv_fld.
+      temp118-row_parent = iv_row_parent.
       delta_trace_skipped( io_delta = io_delta
                            iv_path  = |{ iv_row_path }/{ lv_fld }|
-                           is_cell  = temp109 ).
+                           is_cell  = temp118 ).
     ENDLOOP.
 
   ENDMETHOD.
@@ -17459,9 +18168,9 @@ delta_apply_field( EXPORTING io_delta    = io_delta
       RETURN.
     ENDIF.
     TRY.
-        DATA temp110 TYPE i.
-        temp110 = iv_key.
-        result = temp110 + 1.
+        DATA temp119 TYPE i.
+        temp119 = iv_key.
+        result = temp119 + 1.
       CATCH cx_root.
         " more digits than an integer holds
         result = 0.
@@ -17554,32 +18263,109 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     ENDCASE.
 
     <comp> = lv_value.
+    IF iv_type_kind = c_type_kind_char.
+      delta_check_fits( iv_value = lv_value
+                        iv_comp  = <comp> ).
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD delta_check_fits.
+
+    " what the field holds, read back: shorter than what arrived when the
+    " assignment cut it. Trailing blanks are no characters of a
+    " fixed-length text, so losing them is no loss
+    DATA lv_held TYPE string.
+    lv_held = iv_comp.
+    DATA lv_len TYPE i.
+    lv_len = strlen( lv_held ).
+    IF strlen( iv_value ) <= lv_len.
+      RETURN.
+    ENDIF.
+    DATA lv_rest TYPE string.
+    lv_rest = substring( val = iv_value
+                               off = lv_len ).
+    IF lv_rest CO ` `.
+      RETURN.
+    ENDIF.
+    RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+      EXPORTING
+        val = |MODEL_VALUE_REFUSED - '{ iv_value }' has more characters than this field holds|.
 
   ENDMETHOD.
 
   METHOD date_time_digits.
 
-    " blanks and the separators of the ISO form, and nothing else - which
-    " the empty text is too
-    IF iv_value CO ` -:`.
+    " Only an empty field or its blank wire representation clears a
+    " value. A stray separator is an invalid edit, not a request to clear.
+    IF iv_value IS INITIAL OR iv_value CO ` `
+        OR ( iv_type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_date AND iv_value = `    -  -  ` )
+        OR ( iv_type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_time AND iv_value = `  :  :  ` ).
       RETURN.
     ENDIF.
     result = iv_value.
     IF iv_type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_date.
-      IF strlen( result ) >= 10 AND result+4(1) = `-` AND result+7(1) = `-`.
+      " Match ajson's end-of-value or T boundary before slicing. Otherwise
+      " the slice silently accepts any suffix after a valid ISO prefix.
+      IF strlen( result ) >= 10 AND result+4(1) = `-` AND result+7(1) = `-`
+          AND ( strlen( result ) = 10 OR result+10(1) = `T` ).
         result = result(4) && result+5(2) && result+8(2).
       ENDIF.
       delta_check_digits( iv_value  = result
                           iv_length = 8
                           iv_kind   = `date` ).
+      check_calendar_date( result ).
       RETURN.
     ENDIF.
-    IF strlen( result ) >= 8 AND result+2(1) = `:` AND result+5(1) = `:`.
+    IF strlen( result ) >= 8 AND result+2(1) = `:` AND result+5(1) = `:`
+        AND ( strlen( result ) = 8 OR result+8(1) = `T` ).
       result = result(2) && result+3(2) && result+6(2).
     ENDIF.
     delta_check_digits( iv_value  = result
                         iv_length = 6
                         iv_kind   = `time` ).
+    IF result(2) > `23` OR result+2(2) > `59` OR result+4(2) > `59`.
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING val = |MODEL_VALUE_REFUSED - '{ iv_value }' is no valid time|.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD check_calendar_date.
+
+    " DATS initial is a valid wire value. Check the eight digits before
+    " assignment: assigning to D does not validate the calendar on SAP.
+    IF iv_digits = `00000000`.
+      RETURN.
+    ENDIF.
+    DATA temp120 TYPE i.
+    temp120 = iv_digits(4).
+    DATA lv_year LIKE temp120.
+    lv_year = temp120.
+    DATA temp121 TYPE i.
+    temp121 = iv_digits+4(2).
+    DATA lv_month LIKE temp121.
+    lv_month = temp121.
+    DATA temp122 TYPE i.
+    temp122 = iv_digits+6(2).
+    DATA lv_day LIKE temp122.
+    lv_day = temp122.
+    DATA lv_last TYPE i.
+    CASE lv_month.
+      WHEN 2.
+        lv_last = 28.
+        IF lv_year MOD 400 = 0 OR ( lv_year MOD 4 = 0 AND lv_year MOD 100 <> 0 ).
+          lv_last = 29.
+        ENDIF.
+      WHEN 4 OR 6 OR 9 OR 11.
+        lv_last = 30.
+      WHEN OTHERS.
+        lv_last = 31.
+    ENDCASE.
+    IF lv_year = 0 OR lv_month < 1 OR lv_month > 12 OR lv_day < 1 OR lv_day > lv_last.
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING val = |MODEL_VALUE_REFUSED - '{ iv_digits }' is no valid calendar date|.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -17758,12 +18544,12 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     ENDIF.
 
     ASSIGN ir_comp->* TO <comp>.
-    DATA temp111 TYPE ty_s_col_kind.
-    CLEAR temp111.
-    temp111-field = is_cell-field.
-    temp111-type_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <comp> ).
-    DATA ls_col_kind LIKE temp111.
-    ls_col_kind = temp111.
+    DATA temp123 TYPE ty_s_col_kind.
+    CLEAR temp123.
+    temp123-field = is_cell-field.
+    temp123-type_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <comp> ).
+    DATA ls_col_kind LIKE temp123.
+    ls_col_kind = temp123.
     " the table kind only where there is a table: rtti_check_table_standard on
     " a REF TO data sees the reference itself and answers no - which is
     " what keeps a delta from being followed through such a column
@@ -17790,9 +18576,10 @@ delta_apply_field( EXPORTING io_delta    = io_delta
        AND iv_type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
       RETURN.
     ENDIF.
-    DATA temp16 TYPE xsdboolean.
-    temp16 = boolc( iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-object AND iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-array ).
-    result = temp16.
+    DATA temp18 TYPE xsdboolean.
+    temp18 = boolc( iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-object
+AND iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-array ).
+    result = temp18.
 
   ENDMETHOD.
 
@@ -17900,6 +18687,14 @@ delta_apply_field( EXPORTING io_delta    = io_delta
         IF lo_val_front IS BOUND.
           json_to_abap( io_json = lo_val_front
                         ir_ref  = lr_ref ).
+          " a whole ARRAY into a SORTED table: the rows are where the key
+          " puts them, not where the client's array has them, and the
+          " client addresses its next cell edit by position - it is told,
+          " as after an edit that changed a sort key (delta_apply_keyed)
+          IF lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-array
+              AND check_table_sorted( lr_ref ) = abap_true.
+            mo_model->mv_client_stale = abap_true.
+          ENDIF.
         ELSE.
           scalar_apply( io_model     = io_model
                         iv_path      = iv_path
@@ -17930,8 +18725,8 @@ delta_apply_field( EXPORTING io_delta    = io_delta
     io_json->to_abap( EXPORTING iv_corresponding = abap_true
                       IMPORTING ev_container     = <val> ).
     " the references to_abap( ) cleared with the rest of the target
-    DATA temp112 LIKE LINE OF lt_keep.
-    DATA lr_keep LIKE REF TO temp112.
+    DATA temp124 LIKE LINE OF lt_keep.
+    DATA lr_keep LIKE REF TO temp124.
     LOOP AT lt_keep REFERENCE INTO lr_keep.
       ASSIGN lr_keep->comp->* TO <comp>.
       ASSIGN lr_keep->value->* TO <kept>.
@@ -17994,25 +18789,29 @@ delta_apply_field( EXPORTING io_delta    = io_delta
         LOOP AT lt_member INTO lv_member.
           " matched the way to_abap( ) matches it - by the upper-case name
           lv_name = to_upper( lv_member ).
+          " ...and what to_abap( ) finds no component for it leaves alone
+          IF check_member_name( lv_name ) = abap_false.
+            CONTINUE.
+          ENDIF.
           ASSIGN COMPONENT lv_name OF STRUCTURE <val> TO <comp>.
           IF sy-subrc <> 0.
             CONTINUE.
           ENDIF.
-          DATA temp113 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp113.
-DATA temp4 TYPE z2ui5_if_client=>ty_s_model_skip.
-CLEAR temp4.
-temp4-field = lv_name.
+          DATA temp125 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp125.
+DATA temp6 TYPE z2ui5_if_client=>ty_s_model_skip.
+CLEAR temp6.
+temp6-field = lv_name.
 DATA lr_col_kind TYPE REF TO z2ui5_cl_ui5_srv_model_in=>ty_s_col_kind.
-delta_col_kind( EXPORTING is_cell     = temp4
-                                    ir_comp     = temp113
+delta_col_kind( EXPORTING is_cell     = temp6
+                                    ir_comp     = temp125
                           IMPORTING er_col_kind = lr_col_kind
                           CHANGING  ct_col_kind = ct_col_kind ).
-          DATA temp114 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp114.
+          DATA temp126 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp126.
 json_to_abap_member( io_json      = io_json
                                iv_path      = |{ iv_path }/{ lv_member }|
-                               ir_comp      = temp114
+                               ir_comp      = temp126
                                iv_type_kind = lr_col_kind->type_kind
                                iv_keep      = iv_keep ).
         ENDLOOP.
@@ -18042,8 +18841,14 @@ json_to_abap_member( io_json      = io_json
     "    system is a date of eight blanks - not initial, and shipped back as
     "    `    -  -  `, which it then refuses, and every later edit of the
     "    structure with it (the transpiled runtime gives an initial date
-    "    there, which is why the suite does not show it). What is neither is
-    "    left as it came: to_abap( ) refuses it
+    "    there, which is why the suite does not show it). Refuse invalid
+    "    edits here: to_abap accepts even impossible calendar dates
+    "  - a text for a CHARACTER field that is longer than the field is
+    "    refused (delta_check_fits), as it is in a cell
+    "  - a text for a NUMERIC TEXT field that is no number it can hold is
+    "    refused (delta_check_numc), as it is in a cell: an Input bound to
+    "    a member of a structure sends the structure whole, so this is the
+    "    road a form field takes
     "  - a STRUCTURE or a TABLE is walked into
     CASE iv_type_kind.
 
@@ -18058,13 +18863,9 @@ json_to_abap_member( io_json      = io_json
         IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-string.
           RETURN.
         ENDIF.
-        TRY.
-            DATA lv_digits TYPE string.
-            lv_digits = date_time_digits( iv_value     = io_json->get_string( iv_path )
-                                                iv_type_kind = iv_type_kind ).
-          CATCH z2ui5_cx_ui5_util_error.
-            RETURN.
-        ENDTRY.
+        DATA lv_digits TYPE string.
+        lv_digits = date_time_digits( iv_value     = io_json->get_string( iv_path )
+                                            iv_type_kind = iv_type_kind ).
         IF lv_digits IS INITIAL.
           " to_abap( ) cleared the target first - a member that is not
           " there leaves the component initial
@@ -18077,6 +18878,13 @@ json_to_abap_member( io_json      = io_json
                                iv_val  = |{ lv_digits(2) }:{ lv_digits+2(2) }:{ lv_digits+4(2) }| ).
         ENDIF.
 
+      WHEN c_type_kind_char
+          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
+        json_to_abap_text( io_json      = io_json
+                           iv_path      = iv_path
+                           ir_comp      = ir_comp
+                           iv_type_kind = iv_type_kind ).
+
       WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
@@ -18088,6 +18896,64 @@ json_to_abap_member( io_json      = io_json
                               CHANGING  ct_col_kind = lt_col_kind ).
 
     ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD check_table_sorted.
+
+    DATA lo_type TYPE REF TO cl_abap_typedescr.
+    lo_type = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_ref ).
+    IF lo_type->kind <> cl_abap_typedescr=>kind_table.
+      RETURN.
+    ENDIF.
+    DATA temp127 TYPE REF TO cl_abap_tabledescr.
+    temp127 ?= lo_type.
+    DATA temp19 TYPE xsdboolean.
+    temp19 = boolc( temp127->table_kind = cl_abap_tabledescr=>tablekind_sorted ).
+    result = temp19.
+
+  ENDMETHOD.
+
+  METHOD json_to_abap_text.
+
+    " a text or a number is what a cell of these kinds takes
+    " (delta_apply_scalar); anything else is to_abap( )'s to judge
+    DATA lv_node_type TYPE z2ui5_if_ui5_ajs_types=>ty_node_type.
+    lv_node_type = io_json->get_node_type( iv_path ).
+    IF lv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-string
+        AND lv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-number.
+      RETURN.
+    ENDIF.
+    FIELD-SYMBOLS <comp> TYPE any.
+    ASSIGN ir_comp->* TO <comp>.
+    DATA lv_text TYPE string.
+    lv_text = io_json->get_string( iv_path ).
+
+    IF iv_type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
+      " to_abap( ) assigns the text as it comes, and the field keeps the
+      " front of it. Assigned here first - into the target to_abap( ) is
+      " about to fill anyway, or into the scratch line of a table - and
+      " refused with the whole value when it does not fit
+      <comp> = lv_text.
+      delta_check_fits( iv_value = lv_text
+                        iv_comp  = <comp> ).
+      RETURN.
+    ENDIF.
+
+    " A numeric text: to_abap( ) assigns it unchecked too - on a system
+    " `12a45` loses the letter and `123456` its first digit, without a word.
+    " What the field already holds is no edit and is not judged (a field
+    " that came from the database with something else than digits in it
+    " would otherwise refuse every edit of its siblings), and neither is a
+    " text of blanks, which is how such a field ships when it is unfilled
+    DATA lv_held TYPE string.
+    lv_held = <comp>.
+    IF lv_text = lv_held OR lv_text CO ` `.
+      RETURN.
+    ENDIF.
+    <comp> = lv_text.
+    delta_check_numc( iv_value = lv_text
+                      iv_comp  = <comp> ).
 
   ENDMETHOD.
 
@@ -18107,8 +18973,8 @@ json_to_abap_member( io_json      = io_json
     ENDIF.
     DATA lt_comp TYPE abap_component_tab.
     lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
-    DATA temp115 LIKE LINE OF lt_comp.
-    DATA lr_attri LIKE REF TO temp115.
+    DATA temp128 LIKE LINE OF lt_comp.
+    DATA lr_attri LIKE REF TO temp128.
     LOOP AT lt_comp REFERENCE INTO lr_attri.
       ASSIGN COMPONENT lr_attri->name OF STRUCTURE <val> TO <comp>.
       IF sy-subrc <> 0.
@@ -18120,18 +18986,18 @@ json_to_abap_member( io_json      = io_json
           CREATE DATA lr_value LIKE <comp>.
           ASSIGN lr_value->* TO <value>.
           <value> = <comp>.
-          DATA temp116 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp116.
-DATA temp5 TYPE z2ui5_cl_ui5_srv_model_in=>ty_s_keep.
-CLEAR temp5.
-temp5-comp = temp116.
-temp5-value = lr_value.
-INSERT temp5 INTO TABLE ct_keep.
+          DATA temp129 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp129.
+DATA temp7 TYPE z2ui5_cl_ui5_srv_model_in=>ty_s_keep.
+CLEAR temp7.
+temp7-comp = temp129.
+temp7-value = lr_value.
+INSERT temp7 INTO TABLE ct_keep.
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
             OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
-          DATA temp117 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp117.
-json_to_abap_keep( EXPORTING ir_ref  = temp117
+          DATA temp130 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp130.
+json_to_abap_keep( EXPORTING ir_ref  = temp130
                              CHANGING  ct_keep = ct_keep ).
       ENDCASE.
     ENDLOOP.
@@ -18171,11 +19037,11 @@ json_to_abap_keep( EXPORTING ir_ref  = temp117
     FIELD-SYMBOLS <row> TYPE ANY.
     LOOP AT <tab> ASSIGNING <row>.
       " ajson numbers the items of an array from 1
-      DATA temp118 TYPE REF TO data.
-GET REFERENCE OF <row> INTO temp118.
+      DATA temp131 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp131.
 json_ns_to_abap( io_json = io_json
                        iv_path = |{ iv_path }/{ sy-tabix }|
-                       ir_ref  = temp118 ).
+                       ir_ref  = temp131 ).
     ENDLOOP.
 
   ENDMETHOD.
@@ -18183,25 +19049,38 @@ json_ns_to_abap( io_json = io_json
   METHOD json_ns_to_abap_keyed.
 
     FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
-    FIELD-SYMBOLS <line> TYPE any.
+    FIELD-SYMBOLS <rows> TYPE STANDARD TABLE.
     DATA lr_line TYPE REF TO data.
+    DATA lr_rows TYPE REF TO data.
 
     IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-array.
       RETURN.
     ENDIF.
     ASSIGN ir_ref->* TO <tab>.
-    " by index, not by members( ): ajson sorts those as text (`10` before
-    " `2`), and a hashed table keeps the order it is filled in
-    DATA lv_count TYPE i.
-    lv_count = lines( io_json->members( iv_path ) ).
+    CREATE DATA lr_line LIKE LINE OF <tab>.
+    FIELD-SYMBOLS <line> TYPE data.
+    ASSIGN lr_line->* TO <line>.
+    CREATE DATA lr_rows LIKE STANDARD TABLE OF <line>.
+    ASSIGN lr_rows->* TO <rows>.
+
+    " The outer json_to_abap already prepared the values. Convert the
+    " array in input order once: slice per row scans the entire JSON tree.
+    DATA li_array LIKE io_json.
+    li_array = io_json.
+    IF iv_path IS NOT INITIAL.
+      li_array = io_json->slice( iv_path ).
+    ENDIF.
+    li_array->to_abap( EXPORTING iv_corresponding = abap_true
+                       IMPORTING ev_container     = <rows> ).
+    json_ns_to_abap( io_json = li_array
+                     iv_path = ``
+                     ir_ref  = lr_rows ).
+
     CLEAR <tab>.
-    DO lv_count TIMES.
-      CREATE DATA lr_line LIKE LINE OF <tab>.
-      ASSIGN lr_line->* TO <line>.
-      json_to_abap( io_json = io_json->slice( |{ iv_path }/{ sy-index }| )
-                    ir_ref  = lr_line ).
-      INSERT <line> INTO TABLE <tab>.
-    ENDDO.
+    FIELD-SYMBOLS <row> TYPE ANY.
+    LOOP AT <rows> ASSIGNING <row>.
+      INSERT <row> INTO TABLE <tab>.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -18213,8 +19092,8 @@ json_ns_to_abap( io_json = io_json
 
     DATA lt_comp TYPE abap_component_tab.
     lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
-    DATA temp119 LIKE LINE OF lt_comp.
-    DATA lr_comp LIKE REF TO temp119.
+    DATA temp132 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp132.
     LOOP AT lt_comp REFERENCE INTO lr_comp.
       ASSIGN COMPONENT lr_comp->name OF STRUCTURE <val> TO <comp>.
       IF sy-subrc <> 0.
@@ -18230,17 +19109,17 @@ json_ns_to_abap( io_json = io_json
         " namespaced one further down
         DATA lv_sub TYPE string.
         lv_sub = |{ iv_path }/{ lr_comp->name }|.
-        DATA temp120 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp120.
+        DATA temp133 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp133.
 IF lr_comp->type->kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem
             AND lr_comp->type->kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_ref
             AND io_json->exists( lv_sub ) = abap_true
-            AND z2ui5_cl_ui5_util_context=>rtti_check_namespaced( temp120 ) = abap_true.
-          DATA temp121 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp121.
+            AND z2ui5_cl_ui5_util_context=>rtti_check_namespaced( temp133 ) = abap_true.
+          DATA temp134 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp134.
 json_ns_to_abap( io_json = io_json
                            iv_path = lv_sub
-                           ir_ref  = temp121 ).
+                           ir_ref  = temp134 ).
         ENDIF.
         CONTINUE.
       ENDIF.
@@ -18258,17 +19137,17 @@ json_ns_to_abap( io_json = io_json
       " component the object does not carry
       IF lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-object
           OR lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-array.
-        DATA temp122 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp122.
+        DATA temp135 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp135.
 json_to_abap( io_json = io_json->slice( lv_sub )
-                      ir_ref  = temp122 ).
+                      ir_ref  = temp135 ).
       ELSEIF lv_node_type IS NOT INITIAL.
-        DATA temp123 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp123.
+        DATA temp136 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp136.
 scalar_apply( io_model     = io_json
                       iv_path      = lv_sub
                       iv_node_type = lv_node_type
-                      ir_ref       = temp123 ).
+                      ir_ref       = temp136 ).
       ENDIF.
     ENDLOOP.
 
@@ -18288,11 +19167,11 @@ scalar_apply( io_model     = io_json
     " delta_apply_field). The refused value is quoted when the node carries
     " one - a scalar does; an object, an array and the table node of a
     " delta path do not, so the entry names the attribute alone there
-    DATA temp124 TYPE z2ui5_if_client=>ty_s_model_skip.
-    CLEAR temp124.
-    temp124-name = iv_name.
-    DATA ls_skip LIKE temp124.
-    ls_skip = temp124.
+    DATA temp137 TYPE z2ui5_if_client=>ty_s_model_skip.
+    CLEAR temp137.
+    temp137-name = iv_name.
+    DATA ls_skip LIKE temp137.
+    ls_skip = temp137.
     TRY.
         ls_skip-value = io_model->get_string( iv_path ).
       CATCH cx_root ##NO_HANDLER.
@@ -18316,8 +19195,8 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
 
     main_attri_db_load_resolve( ).
 
-    DATA temp125 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp125.
+    DATA temp138 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp138.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS NOT INITIAL.
       CASE lr_attri->type_kind.
@@ -18338,8 +19217,8 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " (attri_get_val_ref). Visiting every row without an owner would cost
     " a dynamic ASSIGN and an RTTI call each, only to rebuild a descriptor
     " the prefilter does not read.
-    DATA temp126 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp126.
+    DATA temp139 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp139.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS INITIAL
                AND srtti_data IS NOT INITIAL.
@@ -18510,8 +19389,8 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " every bound row, and the chain of parents above it: the method used
     " to look one level down only, while its promise (and the restore that
     " decides on it) is about every dissolved child
-    DATA temp127 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp127.
+    DATA temp140 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp140.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE bind = abap_true.
       DATA lv_name LIKE lr_attri->name.
@@ -18653,8 +19532,8 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     FIELD-SYMBOLS <dref>      TYPE any.
     FIELD-SYMBOLS <val_deref> TYPE any.
 
-    DATA temp128 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp128.
+    DATA temp141 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp141.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
 
@@ -18674,13 +19553,13 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       IF <dref> = mt_attri.
         CONTINUE.
       ENDIF.
-      DATA temp129 TYPE REF TO data.
-GET REFERENCE OF <dref> INTO temp129.
-DATA temp6 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
-CLEAR temp6.
-temp6-name = lr_attri->name.
-temp6-ref = temp129.
-INSERT temp6 INTO TABLE lt_dref.
+      DATA temp142 TYPE REF TO data.
+GET REFERENCE OF <dref> INTO temp142.
+DATA temp8 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
+CLEAR temp8.
+temp8-name = lr_attri->name.
+temp8-ref = temp142.
+INSERT temp8 INTO TABLE lt_dref.
 
       IF dref_check_payload( ir_attri = lr_attri
                              iv_dref  = <dref> ) = abap_false.
@@ -18745,19 +19624,19 @@ INSERT temp6 INTO TABLE lt_dref.
     " and clearing the target itself is unnecessary. The reference is kept
     " aside for main_attri_reattach - the live instance gets the same
     " object back instead of a parsed copy
-    DATA temp130 LIKE LINE OF lt_dref.
-    DATA lr_dref LIKE REF TO temp130.
+    DATA temp143 LIKE LINE OF lt_dref.
+    DATA lr_dref LIKE REF TO temp143.
     LOOP AT lt_dref REFERENCE INTO lr_dref.
       ASSIGN lr_dref->ref->* TO <dref>.
       " only a bound reference is written: an initial one has nothing to
       " detach, and a READ-ONLY one that check_raise_read_only let through
       " for being initial must not be written at all
       IF <dref> IS BOUND.
-        DATA temp131 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
-        CLEAR temp131.
-        temp131-name = lr_dref->name.
-        temp131-ref = <dref>.
-        INSERT temp131 INTO TABLE mo_model->mt_detached.
+        DATA temp144 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
+        CLEAR temp144.
+        temp144-name = lr_dref->name.
+        temp144-ref = <dref>.
+        INSERT temp144 INTO TABLE mo_model->mt_detached.
         CLEAR <dref>.
       ENDIF.
     ENDLOOP.
@@ -18798,16 +19677,16 @@ INSERT temp6 INTO TABLE lt_dref.
     " load cannot use - dissolve_run resolves the descriptor of a row
     " afresh from the live attribute when it needs one, and everything the
     " search compares travels as text (type_name, type_kind, kind)
-    DATA temp132 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp132.
+    DATA temp145 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp145.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri.
       IF check_attri_stored( lr_attri ) = abap_false.
         CONTINUE.
       ENDIF.
-      DATA ls_row TYPE z2ui5_if_ui5_types=>ty_s_attri.
-      ls_row = lr_attri->*.
-      CLEAR ls_row-o_typedescr.
-      INSERT ls_row INTO TABLE result.
+      " one copy per row, cleared where it lands (o_typedescr is in no key)
+      DATA lr_row TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri.
+      INSERT lr_attri->* INTO TABLE result REFERENCE INTO lr_row.
+      CLEAR lr_row->o_typedescr.
     ENDLOOP.
 
   ENDMETHOD.
@@ -18845,8 +19724,8 @@ INSERT temp6 INTO TABLE lt_dref.
 
     FIELD-SYMBOLS <dref> TYPE any.
 
-    DATA temp133 LIKE LINE OF mo_model->mt_detached.
-    DATA lr_detached LIKE REF TO temp133.
+    DATA temp146 LIKE LINE OF mo_model->mt_detached.
+    DATA lr_detached LIKE REF TO temp146.
     LOOP AT mo_model->mt_detached REFERENCE INTO lr_detached.
       DATA lv_path TYPE string.
       lv_path = |MO_APP->{ lr_detached->name }|.
@@ -18870,8 +19749,8 @@ INSERT temp6 INTO TABLE lt_dref.
 
     " the payloads served their purpose in the draft; on the live rows they
     " would only be stale by the next save, which writes them again
-    DATA temp134 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp134.
+    DATA temp147 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp147.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE srtti_data IS NOT INITIAL.
       CLEAR: lr_attri->srtti_data, lr_attri->srtti_type.
@@ -18908,17 +19787,17 @@ INSERT temp6 INTO TABLE lt_dref.
 
     " a payload only for a reference that OWNS its target - an alias
     " (name_ref) is pointed at its owner again on the load
-    DATA temp17 TYPE xsdboolean.
-    temp17 = boolc( ir_attri->name_ref IS INITIAL ).
-    result = temp17.
+    DATA temp20 TYPE xsdboolean.
+    temp20 = boolc( ir_attri->name_ref IS INITIAL ).
+    result = temp20.
 
   ENDMETHOD.
 
   METHOD check_raise_read_only.
 
     FIELD-SYMBOLS <dref> TYPE any.
-    DATA temp135 LIKE LINE OF it_dref.
-    DATA lr_dref LIKE REF TO temp135.
+    DATA temp148 LIKE LINE OF it_dref.
+    DATA lr_dref LIKE REF TO temp148.
     LOOP AT it_dref REFERENCE INTO lr_dref.
       " an initial reference is not written by the detach's CLEAR either
       " (the reattach has nothing to put back) - an app with a READ-ONLY
@@ -18973,11 +19852,11 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     IF sy-subrc = 0.
       lr_idx->ref = ir_ref.
     ELSE.
-      DATA temp136 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
-      CLEAR temp136.
-      temp136-name = iv_name.
-      temp136-ref = ir_ref.
-      INSERT temp136 INTO TABLE mt_ref_idx.
+      DATA temp149 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
+      CLEAR temp149.
+      temp149-name = iv_name.
+      temp149-ref = ir_ref.
+      INSERT temp149 INTO TABLE mt_ref_idx.
     ENDIF.
 
   ENDMETHOD.
@@ -19086,8 +19965,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
         OR lo_datadescr->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_oref.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `NO DATA REFERENCES FOR BINDING ALLOWED: DEREFERENCE YOUR DATA FIRST - _bind( ) was handed a reference. ` &&
-                `Bind the data itself: _bind( lr_data->* ) for a data reference, the PUBLIC attributes of an object for an object`.
+          val = |NO DATA REFERENCES FOR BINDING ALLOWED: DEREFERENCE YOUR DATA FIRST - _bind( ) was handed a reference. | &&
+                |Bind the data itself: _bind( lr_data->* ) for a data reference, the PUBLIC attributes of an object for an object|.
     ENDIF.
 
     " first the index: a row this instance resolved before that pointed at
@@ -19095,8 +19974,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     " app that re-pointed the reference since is caught here, and the scan
     " below then decides as if there had been no index. A sequential scan
     " on purpose - see ty_t_ref_idx for the key the runtime refuses
-    DATA temp137 LIKE LINE OF mt_ref_idx.
-    DATA lr_idx LIKE REF TO temp137.
+    DATA temp150 LIKE LINE OF mt_ref_idx.
+    DATA lr_idx LIKE REF TO temp150.
     LOOP AT mt_ref_idx REFERENCE INTO lr_idx WHERE ref = val. "#EC CI_SORTSEQ
       DATA lr_hit TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri.
       READ TABLE mt_attri->* REFERENCE INTO lr_hit
@@ -19144,8 +20023,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
     DATA lv_name_val LIKE io_descr->absolute_name.
     lv_name_val = io_descr->absolute_name.
-    DATA temp138 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp138.
+    DATA temp151 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp151.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS INITIAL
                AND type_kind = io_descr->type_kind
@@ -19153,9 +20032,9 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
       " which rows this pass visits - see attri_search
       READ TABLE mt_ref_idx WITH TABLE KEY name = lr_attri->name TRANSPORTING NO FIELDS.
-      DATA temp18 TYPE xsdboolean.
-      temp18 = boolc( sy-subrc = 0 ).
-      IF temp18 <> iv_indexed.
+      DATA temp21 TYPE xsdboolean.
+      temp21 = boolc( sy-subrc = 0 ).
+      IF temp21 <> iv_indexed.
         CONTINUE.
       ENDIF.
 
@@ -19202,14 +20081,14 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
                  ir_ref  = lr_ref ).
     DATA lo_descr TYPE REF TO cl_abap_typedescr.
     lo_descr = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( lr_ref ).
-    DATA temp139 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-    CLEAR temp139.
-    temp139-name = name.
-    temp139-o_typedescr = lo_descr.
-    temp139-type_name = lo_descr->absolute_name.
-    temp139-type_kind = lo_descr->type_kind.
-    temp139-kind = lo_descr->kind.
-    result = temp139.
+    DATA temp152 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+    CLEAR temp152.
+    temp152-name = name.
+    temp152-o_typedescr = lo_descr.
+    temp152-type_name = lo_descr->absolute_name.
+    temp152-type_kind = lo_descr->type_kind.
+    temp152-kind = lo_descr->kind.
+    result = temp152.
 
   ENDMETHOD.
 
@@ -19238,15 +20117,15 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
       WHEN OTHERS.
 
-        DATA temp140 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-        CLEAR temp140.
-        temp140-name = |{ ir_attri->name }->*|.
-        temp140-name_parent = ir_attri->name.
-        temp140-o_typedescr = lo_descr.
-        temp140-type_name = lo_descr->absolute_name.
-        temp140-type_kind = lo_descr->type_kind.
-        temp140-kind = lo_descr->kind.
-        INSERT temp140 INTO TABLE result.
+        DATA temp153 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+        CLEAR temp153.
+        temp153-name = |{ ir_attri->name }->*|.
+        temp153-name_parent = ir_attri->name.
+        temp153-o_typedescr = lo_descr.
+        temp153-type_name = lo_descr->absolute_name.
+        temp153-type_kind = lo_descr->type_kind.
+        temp153-kind = lo_descr->kind.
+        INSERT temp153 INTO TABLE result.
 
     ENDCASE.
 
@@ -19288,17 +20167,17 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     DATA lt_attri TYPE abap_attrdescr_tab.
     lt_attri = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_oref( lr_ref ).
 
-    DATA temp141 TYPE string.
+    DATA temp154 TYPE string.
     IF ir_attri->name IS NOT INITIAL.
-      temp141 = |{ ir_attri->name }->|.
+      temp154 = |{ ir_attri->name }->|.
     ELSE.
-      CLEAR temp141.
+      CLEAR temp154.
     ENDIF.
-    DATA lv_prefix LIKE temp141.
-    lv_prefix = temp141.
+    DATA lv_prefix LIKE temp154.
+    lv_prefix = temp154.
 
-    DATA temp142 LIKE LINE OF lt_attri.
-    DATA lr_attri LIKE REF TO temp142.
+    DATA temp155 LIKE LINE OF lt_attri.
+    DATA lr_attri LIKE REF TO temp155.
     LOOP AT lt_attri REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE visibility   = z2ui5_cl_ui5_util_context=>cv_objectdescr_public
                AND is_interface = abap_false
@@ -19338,8 +20217,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     TYPES temp10 TYPE STANDARD TABLE OF REF TO data WITH DEFAULT KEY.
 DATA lt_refs TYPE temp10.
 
-    DATA temp143 LIKE LINE OF ct_result.
-    DATA lr_row LIKE REF TO temp143.
+    DATA temp156 LIKE LINE OF ct_result.
+    DATA lr_row LIKE REF TO temp156.
     LOOP AT ct_result REFERENCE INTO lr_row.
       TRY.
           INSERT attri_get_val_ref( lr_row->name ) INTO TABLE lt_refs.
@@ -19347,8 +20226,8 @@ DATA lt_refs TYPE temp10.
       ENDTRY.
     ENDLOOP.
 
-    DATA temp144 LIKE LINE OF it_attri.
-    DATA lr_attri LIKE REF TO temp144.
+    DATA temp157 LIKE LINE OF it_attri.
+    DATA lr_attri LIKE REF TO temp157.
     LOOP AT it_attri REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE visibility   = z2ui5_cl_ui5_util_context=>cv_objectdescr_public
                AND is_interface = abap_true
@@ -19359,10 +20238,10 @@ DATA lt_refs TYPE temp10.
           ls_new = attri_create_new( iv_prefix && lr_attri->name ).
           DATA lr_ref TYPE REF TO data.
           lr_ref = attri_get_val_ref( ls_new-name ).
-          DATA temp145 LIKE sy-subrc.
+          DATA temp158 LIKE sy-subrc.
           READ TABLE lt_refs WITH KEY table_line = lr_ref TRANSPORTING NO FIELDS.
-          temp145 = sy-subrc.
-          IF temp145 = 0. "#EC CI_SORTSEQ
+          temp158 = sy-subrc.
+          IF temp158 = 0. "#EC CI_SORTSEQ
             CONTINUE.
           ENDIF.
           ls_new-name_parent = iv_parent.
@@ -19395,8 +20274,8 @@ DATA lt_refs TYPE temp10.
 
     DATA lt_attri TYPE abap_component_tab.
     lt_attri = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( lr_ref ).
-    DATA temp146 LIKE LINE OF lt_attri.
-    DATA lr_comp LIKE REF TO temp146.
+    DATA temp159 LIKE LINE OF lt_attri.
+    DATA lr_comp LIKE REF TO temp159.
     LOOP AT lt_attri REFERENCE INTO lr_comp.
       DATA ls_new TYPE z2ui5_if_ui5_types=>ty_s_attri.
       ls_new = attri_create_new( lv_name && lr_comp->name ).
@@ -19424,11 +20303,13 @@ DATA lt_refs TYPE temp10.
       " EXIT, not RETURN - attri_update_entry_refs must still run for the
       " already dissolved rows, otherwise name_ref stays empty and the
       " serialize/deserialize ref de-duplication silently breaks
-      DATA temp147 LIKE sy-subrc.
-      READ TABLE mt_attri->* WITH KEY check_dissolved = abap_false TRANSPORTING NO FIELDS.
-      temp147 = sy-subrc.
+      DATA temp160 LIKE sy-subrc.
+      IF mt_attri->* IS NOT INITIAL.
+        READ TABLE mt_attri->* WITH KEY check_dissolved = abap_false TRANSPORTING NO FIELDS.
+        temp160 = sy-subrc.
+      ENDIF.
       IF mt_attri->* IS NOT INITIAL
-          AND NOT temp147 = 0. "#EC CI_SORTSEQ
+          AND NOT temp160 = 0. "#EC CI_SORTSEQ
         EXIT.
       ENDIF.
 
@@ -19464,10 +20345,11 @@ DATA lt_refs TYPE temp10.
     " elementary children carry is written and dropped with the parent
     " (attri_update_refs_children, entry_refs_recheck)
     DATA lt_resolved TYPE ty_t_resolved.
+    DATA lt_structs  TYPE ty_t_resolved.
     FIELD-SYMBOLS <ref> TYPE any.
 
-    DATA temp148 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp148.
+    DATA temp161 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp161.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE check_dissolved = abap_true
                AND (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
@@ -19482,14 +20364,14 @@ DATA lt_refs TYPE temp10.
       ENDTRY.
       ref_idx_put( iv_name = lr_attri->name
                    ir_ref  = lr_ref ).
-      DATA temp149 TYPE ty_s_resolved.
-      CLEAR temp149.
-      temp149-name = lr_attri->name.
-      temp149-type_kind = lr_attri->type_kind.
-      temp149-attri = lr_attri.
-      temp149-ref = lr_ref.
-      DATA ls_resolved LIKE temp149.
-      ls_resolved = temp149.
+      DATA temp162 TYPE ty_s_resolved.
+      CLEAR temp162.
+      temp162-name = lr_attri->name.
+      temp162-type_kind = lr_attri->type_kind.
+      temp162-attri = lr_attri.
+      temp162-ref = lr_ref.
+      DATA ls_resolved LIKE temp162.
+      ls_resolved = temp162.
       IF lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
         ASSIGN lr_ref->* TO <ref>.
         ls_resolved-deref = <ref>.
@@ -19499,9 +20381,15 @@ DATA lt_refs TYPE temp10.
 
     " the aliases already known come first: one that no longer holds is
     " dropped here and paired again below
-    DATA temp150 LIKE LINE OF lt_resolved.
-    DATA lr_res LIKE REF TO temp150.
+    DATA temp163 LIKE LINE OF lt_resolved.
+    DATA lr_res LIKE REF TO temp163.
     LOOP AT lt_resolved REFERENCE INTO lr_res.
+      " Only structures can own a dereferenced value. Keep name order for
+      " equal-length ties and the live attribute references for rechecks.
+      IF lr_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+          OR lr_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+        INSERT lr_res->* INTO TABLE lt_structs.
+      ENDIF.
       IF lr_res->attri->name_ref IS NOT INITIAL.
         entry_refs_recheck( ir_res      = lr_res
                             it_resolved = lt_resolved ).
@@ -19517,8 +20405,10 @@ DATA lt_refs TYPE temp10.
           entry_refs_pair_table( ir_res      = lr_res
                                  it_resolved = lt_resolved ).
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-          entry_refs_pair_dref( ir_res      = lr_res
-                                it_resolved = lt_resolved ).
+          IF lt_structs IS NOT INITIAL.
+            entry_refs_pair_dref( ir_res      = lr_res
+                                  it_resolved = lt_structs ).
+          ENDIF.
       ENDCASE.
     ENDLOOP.
 
@@ -19530,8 +20420,8 @@ DATA lt_refs TYPE temp10.
       RETURN.
     ENDIF.
 
-    DATA temp151 LIKE LINE OF it_resolved.
-    DATA lr_other LIKE REF TO temp151.
+    DATA temp164 LIKE LINE OF it_resolved.
+    DATA lr_other LIKE REF TO temp164.
     LOOP AT it_resolved REFERENCE INTO lr_other "#EC CI_SORTSEQ
          WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
                AND ref = ir_res->ref
@@ -19566,13 +20456,13 @@ DATA lt_refs TYPE temp10.
       " a table row points at the owner's object; a data reference (the
       " struct alias) dereferences to it
       IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-        DATA temp19 TYPE xsdboolean.
-        temp19 = boolc( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
-        lv_holds = temp19.
+        DATA temp22 TYPE xsdboolean.
+        temp22 = boolc( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
+        lv_holds = temp22.
       ELSE.
-        DATA temp20 TYPE xsdboolean.
-        temp20 = boolc( ir_res->ref = lr_owner->ref ).
-        lv_holds = temp20.
+        DATA temp23 TYPE xsdboolean.
+        temp23 = boolc( ir_res->ref = lr_owner->ref ).
+        lv_holds = temp23.
       ENDIF.
     ENDIF.
     IF lv_holds = abap_true.
@@ -19604,9 +20494,9 @@ DATA lt_refs TYPE temp10.
     lv_tail = substring( val = iv_name
                                off = lv_off
                                len = 3 ).
-    DATA temp21 TYPE xsdboolean.
-    temp21 = boolc( lv_tail = `->*` ).
-    result = temp21.
+    DATA temp24 TYPE xsdboolean.
+    temp24 = boolc( lv_tail = `->*` ).
+    result = temp24.
 
   ENDMETHOD.
 
@@ -19616,12 +20506,10 @@ DATA lt_refs TYPE temp10.
       RETURN.
     ENDIF.
 
-    DATA temp152 LIKE LINE OF it_resolved.
-    DATA lr_other LIKE REF TO temp152.
+    DATA temp165 LIKE LINE OF it_resolved.
+    DATA lr_other LIKE REF TO temp165.
     LOOP AT it_resolved REFERENCE INTO lr_other "#EC CI_SORTSEQ
-         WHERE (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
-                 OR type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2 )
-               AND ref = ir_res->deref
+         WHERE ref = ir_res->deref
                AND name <> ir_res->name.
       IF lr_other->attri->name_ref IS NOT INITIAL.
         CONTINUE.
@@ -19656,15 +20544,25 @@ DATA lt_refs TYPE temp10.
 
   METHOD refs_below_set.
 
-    DATA temp153 LIKE LINE OF mt_attri->*.
-    DATA lr_child LIKE REF TO temp153.
+    DATA temp166 LIKE LINE OF mt_attri->*.
+    DATA lr_child LIKE REF TO temp166.
     LOOP AT mt_attri->* REFERENCE INTO lr_child USING KEY parent
          WHERE name_parent = iv_parent.
       IF iv_to IS INITIAL.
         CLEAR lr_child->name_ref.
       ELSE.
-        lr_child->name_ref = iv_to && shift_left( val = lr_child->name
-                                                  sub = iv_from ).
+        " the prefix ONCE: shift_left( sub ) takes every repetition of it
+        " off, and a name can repeat it - an object whose reference
+        " attribute is named like the one that holds it (a linked node,
+        " MO_NEXT->MO_NEXT->MV_X) lost a level of its path
+        DATA lv_tail LIKE lr_child->name.
+        lv_tail = lr_child->name.
+        IF find( val = lv_tail
+                 sub = iv_from ) = 0.
+          lv_tail = substring( val = lv_tail
+                               off = strlen( iv_from ) ).
+        ENDIF.
+        lr_child->name_ref = iv_to && lv_tail.
       ENDIF.
       refs_below_set( iv_parent = lr_child->name
                       iv_from   = iv_from
@@ -19676,24 +20574,24 @@ DATA lt_refs TYPE temp10.
   METHOD dissolve_run.
 
     IF mt_attri->* IS INITIAL.
-      DATA temp154 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-      CLEAR temp154.
-      DATA ls_attri LIKE temp154.
-      ls_attri = temp154.
-      DATA temp155 LIKE REF TO ls_attri.
-      GET REFERENCE OF ls_attri INTO temp155.
+      DATA temp167 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+      CLEAR temp167.
+      DATA ls_attri LIKE temp167.
+      ls_attri = temp167.
+      DATA temp168 LIKE REF TO ls_attri.
+      GET REFERENCE OF ls_attri INTO temp168.
 DATA lt_init TYPE z2ui5_if_ui5_types=>ty_t_attri.
-lt_init = diss_oref( temp155 ).
+lt_init = diss_oref( temp168 ).
       INSERT LINES OF lt_init INTO TABLE mt_attri->*.
     ENDIF.
 
-    DATA temp156 TYPE z2ui5_if_ui5_types=>ty_t_attri.
-    CLEAR temp156.
-    DATA lt_attri_new LIKE temp156.
-    lt_attri_new = temp156.
+    DATA temp169 TYPE z2ui5_if_ui5_types=>ty_t_attri.
+    CLEAR temp169.
+    DATA lt_attri_new LIKE temp169.
+    lt_attri_new = temp169.
 
-    DATA temp157 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp157.
+    DATA temp170 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp170.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE check_dissolved = abap_false.
 
@@ -19754,8 +20652,8 @@ lt_init = diss_oref( temp155 ).
     " instead of the whole table copied and then the unbound majority
     " deleted from the copy again
     DATA lt_attri TYPE z2ui5_if_ui5_types=>ty_t_attri.
-    DATA temp158 LIKE LINE OF mt_attri->*.
-    DATA lr_bound LIKE REF TO temp158.
+    DATA temp171 LIKE LINE OF mt_attri->*.
+    DATA lr_bound LIKE REF TO temp171.
     LOOP AT mt_attri->* REFERENCE INTO lr_bound   "#EC CI_SORTSEQ
          WHERE bind = abap_true.
       INSERT lr_bound->* INTO TABLE lt_attri.
@@ -19769,8 +20667,8 @@ lt_init = diss_oref( temp155 ).
 
     dissolve( ).
 
-    DATA temp159 LIKE LINE OF lt_attri.
-    DATA lr_old LIKE REF TO temp159.
+    DATA temp172 LIKE LINE OF lt_attri.
+    DATA lr_old LIKE REF TO temp172.
     LOOP AT lt_attri REFERENCE INTO lr_old.
       DATA lr_attri TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri.
       READ TABLE mt_attri->* REFERENCE INTO lr_attri WITH TABLE KEY name = lr_old->name.
@@ -19792,10 +20690,10 @@ lt_init = diss_oref( temp155 ).
     DATA lo_owner TYPE REF TO object.
     FIELD-SYMBOLS <owner> TYPE any.
 
-    DATA temp160 TYPE string.
-    temp160 = iv_name.
-    DATA lv_name LIKE temp160.
-    lv_name = temp160.
+    DATA temp173 TYPE string.
+    temp173 = iv_name.
+    DATA lv_name LIKE temp173.
+    lv_name = temp173.
     DATA lv_owner TYPE string.
     lv_owner = ``.
     DATA lv_cut TYPE i.
@@ -19818,10 +20716,10 @@ lt_init = diss_oref( temp155 ).
     FIELD-SYMBOLS <known> TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
     READ TABLE mt_read_only WITH KEY owner = lv_owner ASSIGNING <known>. "#EC CI_SORTSEQ
     IF <known> IS NOT ASSIGNED.
-      DATA temp161 TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
-      CLEAR temp161.
-      temp161-owner = lv_owner.
-      INSERT temp161 INTO TABLE mt_read_only ASSIGNING <known>.
+      DATA temp174 TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
+      CLEAR temp174.
+      temp174-owner = lv_owner.
+      INSERT temp174 INTO TABLE mt_read_only ASSIGNING <known>.
       TRY.
           IF lv_owner IS INITIAL.
             lo_owner = mo_app.
@@ -19843,9 +20741,9 @@ lt_init = diss_oref( temp155 ).
             DATA ls_attri LIKE LINE OF lt_attri.
             LOOP AT lt_attri INTO ls_attri.
               IF ls_attri-is_read_only = abap_true.
-                DATA temp162 LIKE LINE OF <known>-names.
-                temp162 = ls_attri-name.
-                INSERT temp162 INTO TABLE <known>-names.
+                DATA temp175 LIKE LINE OF <known>-names.
+                temp175 = ls_attri-name.
+                INSERT temp175 INTO TABLE <known>-names.
               ENDIF.
             ENDLOOP.
           ENDIF.
@@ -19854,14 +20752,14 @@ lt_init = diss_oref( temp155 ).
       ENDTRY.
     ENDIF.
 
-    DATA temp163 TYPE string.
-    temp163 = to_upper( lv_name ).
-    DATA temp7 LIKE sy-subrc.
-    READ TABLE <known>-names WITH KEY table_line = temp163 TRANSPORTING NO FIELDS.
-    temp7 = sy-subrc.
-    DATA temp22 TYPE xsdboolean.
-    temp22 = boolc( temp7 = 0 ).
-    result = temp22. "#EC CI_SORTSEQ
+    DATA temp176 TYPE string.
+    temp176 = to_upper( lv_name ).
+    DATA temp9 LIKE sy-subrc.
+    READ TABLE <known>-names WITH KEY table_line = temp176 TRANSPORTING NO FIELDS.
+    temp9 = sy-subrc.
+    DATA temp25 TYPE xsdboolean.
+    temp25 = boolc( temp9 = 0 ).
+    result = temp25. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
@@ -19888,10 +20786,10 @@ DATA lt_hop TYPE temp11.
         lv_name = |LO_OBJ->{ lv_hop }|.
         ASSIGN (lv_name) TO <cur>.
       ELSE.
-        DATA temp164 TYPE REF TO data.
-GET REFERENCE OF <cur> INTO temp164.
+        DATA temp177 TYPE REF TO data.
+GET REFERENCE OF <cur> INTO temp177.
 DATA lr_next TYPE REF TO data.
-lr_next = attri_step_hop( ir_cur = temp164
+lr_next = attri_step_hop( ir_cur = temp177
                                         iv_hop = lv_hop ).
         UNASSIGN <cur>.
         IF lr_next IS BOUND.
@@ -19970,16 +20868,16 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
   METHOD box_resolve.
 
     IF ct_box_type IS INITIAL.
-      DATA temp165 TYPE string_table.
-      CLEAR temp165.
-      INSERT `show` INTO TABLE temp165.
-      INSERT `alert` INTO TABLE temp165.
-      INSERT `confirm` INTO TABLE temp165.
-      INSERT `information` INTO TABLE temp165.
-      INSERT `warning` INTO TABLE temp165.
-      INSERT `error` INTO TABLE temp165.
-      INSERT `success` INTO TABLE temp165.
-      ct_box_type = temp165.
+      DATA temp178 TYPE string_table.
+      CLEAR temp178.
+      INSERT `show` INTO TABLE temp178.
+      INSERT `alert` INTO TABLE temp178.
+      INSERT `confirm` INTO TABLE temp178.
+      INSERT `information` INTO TABLE temp178.
+      INSERT `warning` INTO TABLE temp178.
+      INSERT `error` INTO TABLE temp178.
+      INSERT `success` INTO TABLE temp178.
+      ct_box_type = temp178.
     ENDIF.
 
     " MESSAGES FIRST. A BAPIRET2 table, a RAP response, a log object, an
@@ -19992,9 +20890,9 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     lv_is_msg = abap_false.
     IF z2ui5_cl_ui5_util_context=>rtti_check_clike( text ) = abap_false.
       result = box_format_msg( text ).
-      DATA temp23 TYPE xsdboolean.
-      temp23 = boolc( result-skip = abap_false ).
-      lv_is_msg = temp23.
+      DATA temp26 TYPE xsdboolean.
+      temp26 = boolc( result-skip = abap_false ).
+      lv_is_msg = temp26.
     ENDIF.
 
     IF lv_is_msg = abap_true.
@@ -20049,10 +20947,10 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     " that is no MessageBox display method would be rejected there and the box
     " would not appear at all - a requested box is never dropped silently, it
     " falls back to a plain show( )
-    DATA temp167 LIKE sy-subrc.
+    DATA temp180 LIKE sy-subrc.
     READ TABLE ct_box_type WITH KEY table_line = result-type TRANSPORTING NO FIELDS.
-    temp167 = sy-subrc.
-    IF NOT temp167 = 0. "#EC CI_SORTSEQ
+    temp180 = sy-subrc.
+    IF NOT temp180 = 0. "#EC CI_SORTSEQ
       result-type = `show`.
     ENDIF.
 
@@ -20065,8 +20963,8 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
 
     " an error that names itself as a message and still has no text gets
     " the standard one - before the entries without a text are dropped
-    DATA temp168 LIKE LINE OF lt_msg.
-    DATA lr_text LIKE REF TO temp168.
+    DATA temp181 LIKE LINE OF lt_msg.
+    DATA lr_text LIKE REF TO temp181.
     LOOP AT lt_msg REFERENCE INTO lr_text WHERE text IS INITIAL. "#EC CI_SORTSEQ
       lr_text->text = text_default( lr_text->* ).
     ENDLOOP.
@@ -20095,21 +20993,21 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     lv_type = ``.
     DATA lv_rank TYPE i.
     lv_rank = -1.
-    DATA temp169 LIKE LINE OF lt_msg.
-    DATA lr_type LIKE REF TO temp169.
+    DATA temp182 LIKE LINE OF lt_msg.
+    DATA lr_type LIKE REF TO temp182.
     LOOP AT lt_msg REFERENCE INTO lr_type.
       DATA lv_type_row TYPE string.
       lv_type_row = z2ui5_cl_ui5_util_context=>ui5_get_msg_type( lr_type->type ).
-      DATA temp170 TYPE i.
+      DATA temp183 TYPE i.
       IF lv_type_row = z2ui5_cl_ui5_util_context=>cs_ui5_msg_type-e.
-        temp170 = 2.
+        temp183 = 2.
       ELSEIF lv_type_row = z2ui5_cl_ui5_util_context=>cs_ui5_msg_type-w.
-        temp170 = 1.
+        temp183 = 1.
       ELSE.
-        temp170 = 0.
+        temp183 = 0.
       ENDIF.
-      DATA lv_rank_row LIKE temp170.
-      lv_rank_row = temp170.
+      DATA lv_rank_row LIKE temp183.
+      lv_rank_row = temp183.
       IF lv_rank_row > lv_rank.
         lv_rank = lv_rank_row.
         lv_type = lv_type_row.
@@ -20119,15 +21017,15 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     result-type  = to_lower( lv_type ).
 
     IF lv_lines = 1.
-      FIELD-SYMBOLS <temp171> LIKE LINE OF lt_msg.
-      DATA temp172 LIKE sy-tabix.
-      temp172 = sy-tabix.
-      READ TABLE lt_msg INDEX 1 ASSIGNING <temp171>.
-      sy-tabix = temp172.
+      FIELD-SYMBOLS <temp184> LIKE LINE OF lt_msg.
+      DATA temp185 LIKE sy-tabix.
+      temp185 = sy-tabix.
+      READ TABLE lt_msg INDEX 1 ASSIGNING <temp184>.
+      sy-tabix = temp185.
       IF sy-subrc <> 0.
         ASSERT 1 = 0.
       ENDIF.
-      result-text = <temp171>-text.
+      result-text = <temp184>-text.
       RETURN.
     ENDIF.
 
@@ -20138,14 +21036,14 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     " the texts are data inside markup, escaped like every sibling renderer
     " escapes its values: unescaped, `Enter a value for <MATNR>` would lose its
     " token to the frontend sanitizer, which drops an unknown element
-    DATA temp173 LIKE LINE OF lt_msg.
-    DATA lr_msg LIKE REF TO temp173.
+    DATA temp186 LIKE LINE OF lt_msg.
+    DATA lr_msg LIKE REF TO temp186.
     LOOP AT lt_msg REFERENCE INTO lr_msg.
-      DATA temp174 LIKE LINE OF lt_detail_items.
-      temp174 = |<li>{ z2ui5_cl_ui5_util_context=>c_escape_html( lr_msg->text ) }</li>|.
-      INSERT temp174 INTO TABLE lt_detail_items.
+      DATA temp187 LIKE LINE OF lt_detail_items.
+      temp187 = |<li>{ z2ui5_cl_ui5_util_context=>c_escape_html( lr_msg->text ) }</li>|.
+      INSERT temp187 INTO TABLE lt_detail_items.
     ENDLOOP.
-    result-details = `<ul>` && concat_lines_of( lt_detail_items ) && `</ul>`.
+    result-details = |<ul>{ concat_lines_of( lt_detail_items ) }</ul>|.
 
   ENDMETHOD.
 
@@ -20185,13 +21083,102 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD flat_components.
+
+    DATA lo_type TYPE REF TO cl_abap_typedescr.
+    lo_type = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( ir_ref ).
+    IF lo_type IS BOUND.
+      DATA lr_hit TYPE REF TO z2ui5_cl_ui5_srv_mdl_out=>ty_s_flat_cache.
+      READ TABLE gt_flat_cache REFERENCE INTO lr_hit WITH KEY o_type = lo_type. "#EC CI_SORTSEQ
+      IF sy-subrc = 0.
+        result = lr_hit->t_comp.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    result = z2ui5_cl_ui5_util_context=>rtti_get_flat_components( ir_ref ).
+    IF lo_type IS BOUND AND result IS NOT INITIAL.
+      " the oldest goes when the handful is full
+      IF lines( gt_flat_cache ) >= c_flat_cache_max.
+        DELETE gt_flat_cache INDEX 1.
+      ENDIF.
+      DATA temp188 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_flat_cache.
+      CLEAR temp188.
+      temp188-o_type = lo_type.
+      temp188-t_comp = result.
+      INSERT temp188 INTO TABLE gt_flat_cache.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD values_differ.
+
+    FIELD-SYMBOLS <old> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <new> TYPE STANDARD TABLE.
+    " A value behind a data reference can come back with ANOTHER type: the
+    " app created the reference anew (a table built at runtime, one column
+    " more). The two are then not compared as values - tables of different
+    " line types do not compare at all, which is a runtime error no CATCH
+    " reaches, and two elementary types are converted first and can come
+    " out equal. Another type is a change. Asked only where the type can
+    " move at all: a reference in the attribute's path
+    IF iv_name CS `->`
+        AND z2ui5_cl_ui5_util_context=>rtti_check_same_type( a = ir_before
+                                                             b = ir_after ) = abap_false.
+      result = abap_true.
+      RETURN.
+    ENDIF.
+    " A late edit otherwise compares the entire unchanged prefix twice,
+    " first here and then to collect cells. Keep native equality for
+    " shared, unchanged tables and for changes away from the last row.
+    IF iv_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+        AND z2ui5_cl_ui5_util_context=>rtti_check_table_standard( ir_after ) = abap_true.
+      ASSIGN ir_before->* TO <old>.
+      ASSIGN ir_after->* TO <new>.
+      DATA lv_count TYPE i.
+      lv_count = lines( <new> ).
+      FIELD-SYMBOLS <temp189> TYPE any.
+      DATA temp190 LIKE sy-tabix.
+      IF NOT ( lines( <old> ) <> lv_count ) AND lv_count >= 8.
+        temp190 = sy-tabix.
+        READ TABLE <old> INDEX lv_count ASSIGNING <temp189>.
+        sy-tabix = temp190.
+        IF sy-subrc <> 0.
+          ASSERT 1 = 0.
+        ENDIF.
+      ENDIF.
+      FIELD-SYMBOLS <temp10> TYPE any.
+      DATA temp11 LIKE sy-tabix.
+      IF NOT ( lines( <old> ) <> lv_count ) AND lv_count >= 8.
+        temp11 = sy-tabix.
+        READ TABLE <new> INDEX lv_count ASSIGNING <temp10>.
+        sy-tabix = temp11.
+        IF sy-subrc <> 0.
+          ASSERT 1 = 0.
+        ENDIF.
+      ENDIF.
+      IF lines( <old> ) <> lv_count OR ( lv_count >= 8 AND <temp189> <> <temp10> ).
+        result = abap_true.
+        RETURN.
+      ENDIF.
+    ENDIF.
+    FIELD-SYMBOLS <before> TYPE data.
+    ASSIGN ir_before->* TO <before>.
+    FIELD-SYMBOLS <after> TYPE data.
+    ASSIGN ir_after->* TO <after>.
+    DATA temp27 TYPE xsdboolean.
+    temp27 = boolc( <before> <> <after> ).
+    result = temp27.
+
+  ENDMETHOD.
+
   METHOD main_snapshot.
 
     FIELD-SYMBOLS <val>  TYPE any.
     FIELD-SYMBOLS <copy> TYPE any.
+    DATA ls_snapshot TYPE ty_s_snapshot.
 
-    DATA temp175 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp175.
+    DATA temp191 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp191.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE bind = abap_true
                AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
@@ -20204,16 +21191,24 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
           CONTINUE.
       ENDTRY.
 
+      CLEAR ls_snapshot.
+      ls_snapshot-name = lr_attri->name.
+
       ASSIGN lr_ref->* TO <val>.
-      DATA lr_copy TYPE REF TO data.
-      CREATE DATA lr_copy LIKE <val>.
-      ASSIGN lr_copy->* TO <copy>.
+      CREATE DATA ls_snapshot-o_data LIKE <val>.
+      ASSIGN ls_snapshot-o_data->* TO <copy>.
       <copy> = <val>.
-      DATA temp176 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_snapshot.
-      CLEAR temp176.
-      temp176-name = lr_attri->name.
-      temp176-o_data = lr_copy.
-      INSERT temp176 INTO TABLE result.
+
+      " a value that holds data references: what they point to - see
+      " ty_s_snapshot
+      " Scalar bindings and flat structures cannot contain references.
+      IF ( lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2
+          OR lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+          OR lr_attri->type_kind IS INITIAL ) AND check_holds_reference( lr_ref ) = abap_true.
+        snapshot_refs_collect( EXPORTING ir_val = lr_ref
+                               CHANGING  ct_ref = ls_snapshot-t_ref ).
+      ENDIF.
+      INSERT ls_snapshot INTO TABLE result.
 
     ENDLOOP.
 
@@ -20221,41 +21216,419 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
   METHOD main_snapshot_changed.
 
-    FIELD-SYMBOLS <val>  TYPE any.
-    FIELD-SYMBOLS <copy> TYPE any.
+    result = main_changes( snapshot )-changed.
 
-    DATA temp177 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp177.
+  ENDMETHOD.
+
+  METHOD main_changes.
+
+    DATA lv_collect LIKE iv_collect.
+    lv_collect = iv_collect.
+    DATA lt_cells TYPE string_table.
+
+    DATA temp192 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp192.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE bind = abap_true
                AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
                AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_oref.
 
-      " resolved first: a row whose path does not resolve has no value -
-      " main_snapshot leaves it out, and asking the snapshot about it first
-      " would read as "bound anew" and push the whole model on every roundtrip
+      " A skipped root must not share a path with another binding.
+      " Filters, embedded JSON and aliases can depend on other values.
+      IF lv_collect = abap_true AND ( lr_attri->name_client <> |/{ lr_attri->name }|
+          OR lr_attri->name CS `/` OR lr_attri->custom_filter IS BOUND
+          OR lr_attri->check_json = abap_true OR lr_attri->name_ref IS NOT INITIAL ).
+        lv_collect = abap_false.
+        CLEAR result-skip.
+      ENDIF.
+      DATA lr_snap TYPE REF TO z2ui5_cl_ui5_srv_mdl_out=>ty_s_snapshot.
+      READ TABLE snapshot REFERENCE INTO lr_snap WITH TABLE KEY name = lr_attri->name.
+      DATA lv_in_snapshot TYPE abap_bool.
+      DATA temp28 TYPE xsdboolean.
+      temp28 = boolc( sy-subrc = 0 ).
+      lv_in_snapshot = temp28.
       TRY.
           DATA lr_ref TYPE REF TO data.
           lr_ref = mo_model->attri_get_val_ref( lr_attri->name ).
         CATCH cx_root.
+          " A value that disappeared cannot be expressed as a SET.
+          CLEAR result-skip.
+          lv_collect = abap_false.
+          IF lv_in_snapshot = abap_true.
+            result-changed = abap_true.
+            RETURN.
+          ENDIF.
           CONTINUE.
       ENDTRY.
+      IF lv_in_snapshot = abap_false.
+        CLEAR result-skip.
+        result-changed = abap_true.
+        RETURN.
+      ENDIF.
 
-      " bound by this main( ): the client holds no value for it yet
-      DATA lr_snap TYPE REF TO z2ui5_cl_ui5_srv_mdl_out=>ty_s_snapshot.
-      READ TABLE snapshot REFERENCE INTO lr_snap WITH TABLE KEY name = lr_attri->name.
+      IF values_differ( ir_before = lr_snap->o_data
+                        ir_after  = lr_ref
+                        iv_kind   = lr_attri->type_kind
+                        iv_name   = lr_attri->name ) = abap_true OR ( lr_snap->t_ref IS NOT INITIAL
+          AND snapshot_refs_changed( lr_snap->t_ref ) = abap_true ).
+        result-changed = abap_true.
+        IF lv_collect = abap_false.
+          RETURN.
+        ENDIF.
+        " A submitted table may contain conversions made before the snapshot.
+        " Echo that root in full, even if main changed a different column.
+        DATA temp193 LIKE sy-subrc.
+        DATA temp194 LIKE sy-subrc.
+        IF iv_cells = abap_true AND lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
+          temp194 = sy-subrc.
+          READ TABLE it_submitted WITH KEY table_line = lr_attri->name TRANSPORTING NO FIELDS.
+          temp193 = sy-subrc.
+          sy-subrc = temp194.
+        ENDIF.
+        IF iv_cells = abap_true AND lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+            AND NOT temp193 = 0. "#EC CI_SORTSEQ
+          DATA lv_delta TYPE string.
+          lv_delta = json_cells( ir_before = lr_snap->o_data
+                                       ir_after  = lr_ref ).
+          IF lv_delta IS NOT INITIAL.
+            INSERT lr_attri->name INTO TABLE result-skip.
+            DATA temp195 LIKE LINE OF lt_cells.
+            temp195 = |"{ lr_attri->name }":{ lv_delta }|.
+            INSERT temp195 INTO TABLE lt_cells.
+          ENDIF.
+        ENDIF.
+      ELSEIF lv_collect = abap_true.
+        INSERT lr_attri->name INTO TABLE result-skip.
+      ENDIF.
+    ENDLOOP.
+    " A later binding can still invalidate the entire partial update.
+    DATA temp196 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_changes-cells.
+    IF lv_collect = abap_true.
+      temp196 = concat_lines_of( table = lt_cells
+sep = `,` ).
+    ELSE.
+      CLEAR temp196.
+    ENDIF.
+    result-cells = temp196.
+  ENDMETHOD.
+
+  METHOD json_cells.
+
+    " Only an index-stable shape with the same renderer as a full push.
+    FIELD-SYMBOLS <old> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <new> TYPE STANDARD TABLE.
+    DATA lt_set TYPE string_table.
+
+    IF z2ui5_cl_ui5_util_context=>rtti_check_table_standard( ir_after ) = abap_false.
+      RETURN.
+    ENDIF.
+    ASSIGN ir_before->* TO <old>.
+    ASSIGN ir_after->* TO <new>.
+    IF lines( <new> ) <> lines( <old> ) OR lines( <new> ) < 8.
+      RETURN.
+    ENDIF.
+    DATA lt_comp TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp.
+    lt_comp = flat_components( ir_after ).
+    IF lt_comp IS INITIAL.
+      RETURN.
+    ENDIF.
+    DATA temp197 LIKE LINE OF lt_comp.
+    DATA lr_field LIKE REF TO temp197.
+    LOOP AT lt_comp REFERENCE INTO lr_field.
+      IF lr_field->name CS `/`.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    DATA lv_limit TYPE i.
+    lv_limit = lines( <new> ) DIV 4.
+    FIELD-SYMBOLS <row> TYPE ANY.
+    LOOP AT <new> ASSIGNING <row>.
+      " A successful indexed read leaves sy-tabix at that very index.
+      FIELD-SYMBOLS <prior> TYPE data.
+      READ TABLE <old> INDEX sy-tabix ASSIGNING <prior>.
       IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+      IF <prior> = <row>.
+        CONTINUE.
+      ENDIF.
+      DATA lv_index LIKE sy-tabix.
+      lv_index = sy-tabix.
+      DATA lv_ok TYPE abap_bool.
+      json_changed_row( EXPORTING is_before = <prior>
+                                  is_after  = <row>
+                                  iv_index  = lv_index
+                                  iv_limit  = lv_limit
+                                  it_comp   = lt_comp
+                        IMPORTING ev_ok     = lv_ok
+                        CHANGING  ct_set    = lt_set ).
+      IF lv_ok = abap_false.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    IF lt_set IS NOT INITIAL.
+      DATA lv_set TYPE string.
+      lv_set = concat_lines_of( table = lt_set
+                                      sep   = `,` ).
+      result = |\{"LENGTH":{ lines( <new> ) },"SET":[{ lv_set }]\}|.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD json_changed_row.
+
+    FIELD-SYMBOLS <before> TYPE any.
+    FIELD-SYMBOLS <after> TYPE any.
+
+    ev_ok = abap_false.
+    DATA temp198 LIKE LINE OF it_comp.
+    DATA lr_field LIKE REF TO temp198.
+    LOOP AT it_comp REFERENCE INTO lr_field.
+      ASSIGN COMPONENT lr_field->name OF STRUCTURE is_before TO <before>.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+      ASSIGN COMPONENT lr_field->name OF STRUCTURE is_after TO <after>.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+      IF <before> = <after>.
+        CONTINUE.
+      ENDIF.
+      " Bound the extra work on bulk updates and reorders.
+      IF lines( ct_set ) >= iv_limit OR lines( ct_set ) >= 128.
+        RETURN.
+      ENDIF.
+      DATA lv_value TYPE string.
+      lv_value = json_cell( iv_cell = <after>
+                                  iv_kind = lr_field->json_kind ).
+      DATA temp199 LIKE LINE OF ct_set.
+      temp199 = |[{ iv_index - 1 },"{ lr_field->name }",{ lv_value }]|.
+      INSERT temp199 INTO TABLE ct_set.
+    ENDLOOP.
+    ev_ok = abap_true.
+  ENDMETHOD.
+
+  METHOD check_holds_reference.
+
+    FIELD-SYMBOLS <val>  TYPE any.
+    FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
+    FIELD-SYMBOLS <comp> TYPE any.
+    DATA lr_line TYPE REF TO data.
+
+    " the depth is a guard, not a limit anyone meets: every level is a
+    " nested table or structure of the TYPE, and a type has no cycles
+    ASSIGN ir_val->* TO <val>.
+    IF <val> IS NOT ASSIGNED OR iv_depth > 32.
+      RETURN.
+    ENDIF.
+
+    CASE z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> ).
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+        result = abap_true.
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
+        " Reuse the flat schema for snapshot, cell and whole-table paths.
+        IF flat_components( ir_val ) IS NOT INITIAL.
+          RETURN.
+        ENDIF.
+        " the line type, through an initial line - the rows are not read
+        ASSIGN ir_val->* TO <tab>.
+        CREATE DATA lr_line LIKE LINE OF <tab>.
+        result = check_holds_reference( ir_val   = lr_line
+                                        iv_depth = iv_depth + 1 ).
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+        " a DEEP structure - a flat one (struct1) holds no reference. Only
+        " the components that can hold one are looked into
+        TRY.
+            DATA lt_comp TYPE abap_component_tab.
+            lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
+          CATCH cx_root.
+            RETURN.
+        ENDTRY.
+        DATA temp200 LIKE LINE OF lt_comp.
+        DATA lr_comp LIKE REF TO temp200.
+        LOOP AT lt_comp REFERENCE INTO lr_comp.
+          CASE lr_comp->type->type_kind.
+            WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+              result = abap_true.
+              RETURN.
+            WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+                OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+              UNASSIGN <comp>.
+              ASSIGN COMPONENT lr_comp->name OF STRUCTURE <val> TO <comp>.
+              IF <comp> IS NOT ASSIGNED.
+                CONTINUE.
+              ENDIF.
+              DATA temp201 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp201.
+result = check_holds_reference( ir_val   = temp201
+                                              iv_depth = iv_depth + 1 ).
+              IF result = abap_true.
+                RETURN.
+              ENDIF.
+          ENDCASE.
+        ENDLOOP.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD snapshot_ref_components.
+
+    FIELD-SYMBOLS <struct> TYPE any.
+    FIELD-SYMBOLS <comp>   TYPE any.
+
+    ASSIGN ir_struct->* TO <struct>.
+    IF <struct> IS NOT ASSIGNED
+        OR z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <struct> )
+           <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        DATA lt_comp TYPE abap_component_tab.
+        lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <struct> ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    DATA temp202 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp202.
+    LOOP AT lt_comp REFERENCE INTO lr_comp.
+      UNASSIGN <comp>.
+      ASSIGN COMPONENT lr_comp->name OF STRUCTURE <struct> TO <comp>.
+      IF <comp> IS NOT ASSIGNED.
+        CONTINUE.
+      ENDIF.
+      DATA temp203 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp203.
+IF check_holds_reference( temp203 ) = abap_true.
+        INSERT lr_comp->name INTO TABLE result.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD snapshot_refs_collect.
+
+    FIELD-SYMBOLS <val>    TYPE any.
+    FIELD-SYMBOLS <tab>    TYPE ANY TABLE.
+    FIELD-SYMBOLS <row>    TYPE any.
+    FIELD-SYMBOLS <target> TYPE any.
+    FIELD-SYMBOLS <copy>   TYPE any.
+    DATA lr_line   TYPE REF TO data.
+    DATA ls_behind TYPE ty_s_snapshot_ref.
+
+    ASSIGN ir_val->* TO <val>.
+    IF <val> IS NOT ASSIGNED OR iv_depth > 32.
+      RETURN.
+    ENDIF.
+
+    CASE z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> ).
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+        ls_behind-o_ref = <val>.
+        ASSIGN ls_behind-o_ref->* TO <target>.
+        IF <target> IS NOT ASSIGNED.
+          " initial, or pointing at what is gone: nothing behind it
+          RETURN.
+        ENDIF.
+        CREATE DATA ls_behind-o_data LIKE <target>.
+        ASSIGN ls_behind-o_data->* TO <copy>.
+        <copy> = <target>.
+        INSERT ls_behind INTO TABLE ct_ref.
+        " ... and what the target holds in turn, after it
+        IF check_holds_reference( ls_behind-o_ref ) = abap_true.
+          snapshot_refs_collect( EXPORTING ir_val   = ls_behind-o_ref
+                                           iv_depth = iv_depth + 1
+                                 CHANGING  ct_ref   = ct_ref ).
+        ENDIF.
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
+        " which components of a row can hold a reference is asked once,
+        " on an initial line - the rows are read for those only
+        ASSIGN ir_val->* TO <tab>.
+        CREATE DATA lr_line LIKE LINE OF <tab>.
+        IF check_holds_reference( lr_line ) = abap_false.
+          RETURN.
+        ENDIF.
+        DATA lt_name TYPE string_table.
+        lt_name = snapshot_ref_components( lr_line ).
+        LOOP AT <tab> ASSIGNING <row>.
+          IF lt_name IS INITIAL.
+            " the line itself is the reference, or a table of them
+            DATA temp204 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp204.
+snapshot_refs_collect( EXPORTING ir_val   = temp204
+                                             iv_depth = iv_depth + 1
+                                   CHANGING  ct_ref   = ct_ref ).
+          ELSE.
+            DATA temp205 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp205.
+snapshot_refs_struct( EXPORTING ir_struct = temp205
+                                            it_name   = lt_name
+                                            iv_depth  = iv_depth + 1
+                                  CHANGING  ct_ref    = ct_ref ).
+          ENDIF.
+        ENDLOOP.
+
+      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+        snapshot_refs_struct( EXPORTING ir_struct = ir_val
+                                        it_name   = snapshot_ref_components( ir_val )
+                                        iv_depth  = iv_depth + 1
+                              CHANGING  ct_ref    = ct_ref ).
+
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD snapshot_refs_struct.
+
+    FIELD-SYMBOLS <struct> TYPE any.
+    FIELD-SYMBOLS <comp>   TYPE any.
+
+    ASSIGN ir_struct->* TO <struct>.
+    IF <struct> IS NOT ASSIGNED.
+      RETURN.
+    ENDIF.
+
+    DATA lv_name LIKE LINE OF it_name.
+    LOOP AT it_name INTO lv_name.
+      UNASSIGN <comp>.
+      ASSIGN COMPONENT lv_name OF STRUCTURE <struct> TO <comp>.
+      IF <comp> IS NOT ASSIGNED.
+        CONTINUE.
+      ENDIF.
+      DATA temp206 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp206.
+snapshot_refs_collect( EXPORTING ir_val   = temp206
+                                       iv_depth = iv_depth
+                             CHANGING  ct_ref   = ct_ref ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD snapshot_refs_changed.
+
+    FIELD-SYMBOLS <target> TYPE any.
+    FIELD-SYMBOLS <copy>   TYPE any.
+
+    DATA temp207 LIKE LINE OF it_ref.
+    DATA lr_behind LIKE REF TO temp207.
+    LOOP AT it_ref REFERENCE INTO lr_behind.
+      UNASSIGN <target>.
+      ASSIGN lr_behind->o_ref->* TO <target>.
+      IF <target> IS NOT ASSIGNED.
+        " what the reference pointed to is gone (a deleted table line)
         result = abap_true.
         RETURN.
       ENDIF.
-
-      ASSIGN lr_ref->* TO <val>.
-      ASSIGN lr_snap->o_data->* TO <copy>.
-      IF <val> <> <copy>.
+      ASSIGN lr_behind->o_data->* TO <copy>.
+      IF <target> <> <copy>.
         result = abap_true.
         RETURN.
       ENDIF.
-
     ENDLOOP.
 
   ENDMETHOD.
@@ -20271,10 +21644,10 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
         " same either way; the path leaf (name_client) is upper case by
         " construction (attribute names come from RTTI), so the mapping is
         " a no-op on it
-        DATA temp178 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp178 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-        DATA li_ajson_result LIKE temp178.
-        li_ajson_result = temp178.
+        DATA temp208 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp208 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+        DATA li_ajson_result LIKE temp208.
+        li_ajson_result = temp208.
         " the scratch instance for a filtered attribute - created when the
         " first such attribute asks for it
         DATA li_ajson_default TYPE REF TO z2ui5_if_ui5_ajs.
@@ -20283,14 +21656,24 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
         " written as text directly and spliced into the stringified tree
         " afterwards - its tokens and their JSON live here
         DATA ls_fast TYPE ty_s_fast_state.
+        DATA lt_json_path TYPE string_table.
+        lt_json_path = json_bound_paths( ).
 
-        DATA temp179 LIKE LINE OF mt_attri->*.
-        DATA lr_attri LIKE REF TO temp179.
+        DATA temp209 LIKE LINE OF mt_attri->*.
+        DATA lr_attri LIKE REF TO temp209.
         LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
              WHERE bind = abap_true
                    AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
                    AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_oref.
 
+          DATA temp210 LIKE sy-subrc.
+          IF it_skip IS NOT INITIAL.
+            READ TABLE it_skip WITH KEY table_line = lr_attri->name TRANSPORTING NO FIELDS.
+            temp210 = sy-subrc.
+          ENDIF.
+          IF it_skip IS NOT INITIAL AND temp210 = 0. "#EC CI_SORTSEQ
+            CONTINUE.
+          ENDIF.
           TRY.
               DATA lr_ref TYPE REF TO data.
               lr_ref = mo_model->attri_get_val_ref( lr_attri->name ).
@@ -20334,7 +21717,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
           ENDIF.
 
           " the two token roads - the fast path, then the namespaced one
-          IF check_json_token_path( lr_attri ) = abap_true.
+          IF check_json_token_path( ir_attri     = lr_attri
+                                    it_json_path = lt_json_path ) = abap_true.
             DATA lv_taken TYPE abap_bool.
             json_fast_set( EXPORTING ir_ref    = lr_ref
                                      ir_attri  = lr_attri
@@ -20425,6 +21809,14 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
   METHOD check_json_token_path.
 
+    " the kind first: asked for every bound attribute of every document,
+    " and most of them are elementary - no text has to be searched and no
+    " path built to say no to those
+    IF ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
+        AND ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+        AND ir_attri->type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+      RETURN.
+    ENDIF.
     " a path with an empty segment (`/MS_ROW//ABC/FIELD`, the client name
     " a namespaced component had before z2ui5_cl_ui5_srv_bind=>get_client_name
     " collapsed it - a draft of a session started then still carries it):
@@ -20435,12 +21827,36 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
              sub = `//` ) >= 0.
       RETURN.
     ENDIF.
-    CASE ir_attri->type_kind.
-      WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
-          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
-          OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
-        result = abap_true.
-    ENDCASE.
+    " an attribute bound with json = abap_true BELOW this one - a component
+    " of the structure, bound on its own - is set into the tree after it,
+    " as a parsed node under this one's path. A token there is a string
+    " node, which has no place for a member: the stringify writes the token
+    " alone, the splice the structure's own JSON, and the component arrives
+    " as the quoted string that binding exists to avoid. On the general
+    " road the structure is an object and the later set replaces its member
+    IF it_json_path IS NOT INITIAL.
+      DATA lv_below TYPE string.
+      lv_below = |{ ir_attri->name_client }/|.
+      DATA lv_json_path LIKE LINE OF it_json_path.
+      LOOP AT it_json_path INTO lv_json_path.
+        IF find( val = lv_json_path
+                 sub = lv_below ) = 0.
+          RETURN.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+    result = abap_true.
+
+  ENDMETHOD.
+
+  METHOD json_bound_paths.
+
+    DATA temp211 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp211.
+    LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
+         WHERE bind = abap_true AND check_json = abap_true.
+      INSERT lr_attri->name_client INTO TABLE result.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -20472,13 +21888,13 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     IF cs_fast-uuid IS INITIAL.
       cs_fast-uuid = z2ui5_cl_ui5_util_context=>uuid_get_c32( ).
     ENDIF.
-    DATA temp180 TYPE ty_s_fast.
-    CLEAR temp180.
-    temp180-token = |z2ui5-fast-{ cs_fast-uuid }-{ lines( cs_fast-t_token ) + 1 }|.
-    temp180-json = iv_json.
-    temp180-path = iv_path.
-    DATA ls_token LIKE temp180.
-    ls_token = temp180.
+    DATA temp212 TYPE ty_s_fast.
+    CLEAR temp212.
+    temp212-token = |z2ui5-fast-{ cs_fast-uuid }-{ lines( cs_fast-t_token ) + 1 }|.
+    temp212-json = iv_json.
+    temp212-path = iv_path.
+    DATA ls_token LIKE temp212.
+    ls_token = temp212.
     INSERT ls_token INTO TABLE cs_fast-t_token.
     io_result->set( iv_path = iv_path
                     iv_val  = ls_token-token ).
@@ -20499,10 +21915,10 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     ASSIGN ir_ref->* TO <val>.
     " the scratch is the result's twin - the same mapping, the same
     " options - so every node is the one the result would have held
-    DATA temp181 TYPE REF TO z2ui5_if_ui5_ajs.
-    temp181 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-    DATA li_scratch LIKE temp181.
-    li_scratch = temp181.
+    DATA temp213 TYPE REF TO z2ui5_if_ui5_ajs.
+    temp213 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+    DATA li_scratch LIKE temp213.
+    li_scratch = temp213.
     li_scratch->set( iv_ignore_empty = abap_false
                      iv_path         = `/`
                      iv_val          = <val> ).
@@ -20542,7 +21958,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
         INSERT `[` INTO TABLE ct_buffer.
         DATA lv_path TYPE string.
-        lv_path = is_node-path && is_node-name && `/`.
+        lv_path = |{ is_node-path }{ is_node-name }/|.
         DATA lv_first LIKE abap_true.
         lv_first = abap_true.
         DATA ls_item LIKE LINE OF it_tree.
@@ -20559,13 +21975,13 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-object.
         INSERT `{` INTO TABLE ct_buffer.
         json_ns_object( EXPORTING it_tree   = it_tree
-                                  iv_path   = is_node-path && is_node-name && `/`
+                                  iv_path   = |{ is_node-path }{ is_node-name }/|
                         CHANGING  ct_buffer = ct_buffer ).
         INSERT `}` INTO TABLE ct_buffer.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-string.
-        DATA temp182 LIKE LINE OF ct_buffer.
-        temp182 = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( is_node-value ) }"|.
-        INSERT temp182 INTO TABLE ct_buffer.
+        DATA temp214 LIKE LINE OF ct_buffer.
+        temp214 = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( is_node-value ) }"|.
+        INSERT temp214 INTO TABLE ct_buffer.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-null.
         INSERT `null` INTO TABLE ct_buffer.
       WHEN OTHERS.
@@ -20583,8 +21999,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     DATA lt_member TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_t_ns_member.
     lt_member = json_ns_object_members( it_tree = it_tree
                                               iv_path = iv_path ).
-    DATA temp183 LIKE LINE OF lt_member.
-    DATA lr_member LIKE REF TO temp183.
+    DATA temp215 LIKE LINE OF lt_member.
+    DATA lr_member LIKE REF TO temp215.
     LOOP AT lt_member REFERENCE INTO lr_member.
       " the members are sorted by key and sub, so a namespace's members
       " follow each other and its object closes at the first other key
@@ -20597,18 +22013,18 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       ENDIF.
       lv_first = abap_false.
       IF lr_member->sub IS INITIAL.
-        DATA temp184 LIKE LINE OF ct_buffer.
-        temp184 = |"{ lr_member->key }":|.
-        INSERT temp184 INTO TABLE ct_buffer.
+        DATA temp216 LIKE LINE OF ct_buffer.
+        temp216 = |"{ lr_member->key }":|.
+        INSERT temp216 INTO TABLE ct_buffer.
       ELSEIF lr_member->key = lv_group.
-        DATA temp185 LIKE LINE OF ct_buffer.
-        temp185 = |"{ lr_member->sub }":|.
-        INSERT temp185 INTO TABLE ct_buffer.
+        DATA temp217 LIKE LINE OF ct_buffer.
+        temp217 = |"{ lr_member->sub }":|.
+        INSERT temp217 INTO TABLE ct_buffer.
       ELSE.
         lv_group = lr_member->key.
-        DATA temp186 LIKE LINE OF ct_buffer.
-        temp186 = |"{ lr_member->key }":\{"{ lr_member->sub }":|.
-        INSERT temp186 INTO TABLE ct_buffer.
+        DATA temp218 LIKE LINE OF ct_buffer.
+        temp218 = |"{ lr_member->key }":\{"{ lr_member->sub }":|.
+        INSERT temp218 INTO TABLE ct_buffer.
       ENDIF.
       json_ns_node( EXPORTING it_tree   = it_tree
                               is_node   = lr_member->node
@@ -20654,10 +22070,13 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
   METHOD ns_members_order.
 
-    DATA lt_ns TYPE string_table.
+    " Each namespace can shadow just one plain member. Delete it once
+    " even when many columns belong to the same namespace.
+    TYPES temp13 TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+DATA lt_ns TYPE temp13.
 
-    DATA temp187 LIKE LINE OF ct_member.
-    DATA lr_member LIKE REF TO temp187.
+    DATA temp219 LIKE LINE OF ct_member.
+    DATA lr_member LIKE REF TO temp219.
     LOOP AT ct_member REFERENCE INTO lr_member WHERE sub IS NOT INITIAL. "#EC CI_SORTSEQ
       INSERT lr_member->key INTO TABLE lt_ns.
     ENDLOOP.
@@ -20687,8 +22106,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     DATA lt_segment TYPE string_table.
     DATA lv_path    TYPE string.
 
-    DATA temp188 LIKE LINE OF cs_fast-t_token.
-    DATA lr_fast LIKE REF TO temp188.
+    DATA temp220 LIKE LINE OF cs_fast-t_token.
+    DATA lr_fast LIKE REF TO temp220.
     LOOP AT cs_fast-t_token REFERENCE INTO lr_fast.
       IF io_result->get_string( lr_fast->path ) <> lr_fast->token.
         lr_fast->lost = abap_true.
@@ -20740,8 +22159,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
 
     DATA lt_piece TYPE string_table.
     FIELD-SYMBOLS <fast> TYPE ty_s_fast.
-    TYPES temp13 TYPE SORTED TABLE OF i WITH UNIQUE KEY table_line.
-DATA lt_used  TYPE temp13.
+    TYPES temp14 TYPE SORTED TABLE OF i WITH UNIQUE KEY table_line.
+DATA lt_used  TYPE temp14.
     DATA lv_index TYPE i.
     DATA lv_start TYPE string.
     lv_start = |"z2ui5-fast-{ is_fast-uuid }-|.
@@ -20794,9 +22213,9 @@ DATA lt_used  TYPE temp13.
       ENDIF.
       " never empty: a token is a member's value, so the document has at
       " least `{"NAME":` before the first one and `,"NAME":` between two
-      INSERT substring( val = cv_json
-                        off = lv_pos
-                        len = lv_off - lv_pos ) INTO TABLE lt_piece.
+      DATA temp1 TYPE string.
+      temp1 = substring( val = cv_json off = lv_pos len = lv_off - lv_pos ).
+      INSERT temp1 INTO TABLE lt_piece.
       INSERT <fast>-json INTO TABLE lt_piece.
       lv_pos = lv_end + 1.
       lv_found = lv_found + 1.
@@ -20814,24 +22233,35 @@ DATA lt_used  TYPE temp13.
     IF lv_expected <> lv_found.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `MODEL_FAST_PATH_TOKEN_LOST - internal error while serializing a bound table: a cell placeholder is ` &&
-                `missing from the document. This is a framework defect, not an app error - please report it`.
+          val = |MODEL_FAST_PATH_TOKEN_LOST - internal error while serializing a bound table: a cell placeholder is | &&
+                |missing from the document. This is a framework defect, not an app error - please report it|.
     ENDIF.
 
     " what follows the last token - at least the closing brace
-    INSERT substring( val = cv_json
-                      off = lv_pos ) INTO TABLE lt_piece.
+    DATA temp2 TYPE string.
+    temp2 = substring( val = cv_json off = lv_pos ).
+    INSERT temp2 INTO TABLE lt_piece.
     cv_json = concat_lines_of( lt_piece ).
 
   ENDMETHOD.
 
   METHOD attri_json_fast.
 
-    FIELD-SYMBOLS <tab> TYPE STANDARD TABLE.
+    FIELD-SYMBOLS <val> TYPE any.
+    FIELD-SYMBOLS <tab> TYPE ANY TABLE.
     FIELD-SYMBOLS <row> TYPE any.
 
+    " A table of ANY kind: the rows of a sorted or a hashed table are
+    " written in the order LOOP reads them, which is the order ajson writes
+    " them in - and the utility answers the row type of a table whatever
+    " its kind, so the reference is asked as it is
+    ASSIGN ir_ref->* TO <val>.
+    IF <val> IS NOT ASSIGNED.
+      RETURN.
+    ENDIF.
+
     DATA lt_comp TYPE z2ui5_cl_ui5_util_context=>ty_t_flat_comp.
-    lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_flat_components( ir_ref ).
+    lt_comp = flat_components( ir_ref ).
     IF lines( lt_comp ) = 0.
       RETURN.
     ENDIF.
@@ -20846,24 +22276,22 @@ DATA lt_used  TYPE temp13.
     DATA lt_member TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_t_ns_member.
     lt_member = json_ns_members( lt_comp ).
 
-    IF z2ui5_cl_ui5_util_context=>rtti_check_table_standard( ir_ref ) = abap_false.
+    IF z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> )
+       <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
       " the flat structure itself
-      ASSIGN ir_ref->* TO <row>.
-      result = json_row( is_row    = <row>
+      result = json_row( is_row    = <val>
                          it_member = lt_member ).
       RETURN.
     ENDIF.
 
-    " decided by RTTI first: ASSIGN to a typed field symbol dumps on a
-    " system when the kinds differ (abap-check, section 5)
     ASSIGN ir_ref->* TO <tab>.
     DATA lt_row TYPE string_table.
     LOOP AT <tab> ASSIGNING <row>.
       INSERT json_row( is_row    = <row>
                        it_member = lt_member ) INTO TABLE lt_row.
     ENDLOOP.
-    result = `[` && concat_lines_of( table = lt_row
-                                     sep   = `,` ) && `]`.
+    result = |[{ concat_lines_of( table = lt_row
+                                  sep   = `,` ) }]|.
 
   ENDMETHOD.
 
@@ -20877,31 +22305,37 @@ DATA lt_used  TYPE temp13.
     result = |{ iv_cell }|.
     CASE iv_kind.
       WHEN `S`.
-        result = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( result ) }"|.
+        " Keep the empty string and ordinary text on the same path.
+        " The character set matches c_escape_json (see string_cells).
+        IF result NA |"\\\t\n\r|.
+          result = |"{ result }"|.
+        ELSE.
+          result = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( result ) }"|.
+        ENDIF.
       WHEN `D`.
-        DATA temp189 TYPE string.
+        DATA temp221 TYPE string.
         IF iv_cell IS INITIAL.
-          temp189 = `""`.
+          temp221 = `""`.
         ELSE.
-          temp189 = |"{ result(4) }-{ result+4(2) }-{ result+6(2) }"|.
+          temp221 = |"{ result(4) }-{ result+4(2) }-{ result+6(2) }"|.
         ENDIF.
-        result = temp189.
+        result = temp221.
       WHEN `T`.
-        DATA temp190 TYPE string.
+        DATA temp222 TYPE string.
         IF iv_cell IS INITIAL.
-          temp190 = `""`.
+          temp222 = `""`.
         ELSE.
-          temp190 = |"{ result(2) }:{ result+2(2) }:{ result+4(2) }"|.
+          temp222 = |"{ result(2) }:{ result+2(2) }:{ result+4(2) }"|.
         ENDIF.
-        result = temp190.
+        result = temp222.
       WHEN `B`.
-        DATA temp191 TYPE string.
+        DATA temp223 TYPE string.
         IF iv_cell IS NOT INITIAL.
-          temp191 = `true`.
+          temp223 = `true`.
         ELSE.
-          temp191 = `false`.
+          temp223 = `false`.
         ENDIF.
-        result = temp191.
+        result = temp223.
       WHEN `U`.
         " a packed field typed timestamp or timestampl: ajson's
         " format_timestamp / format_timestampl, an ISO instant in UTC -
@@ -20955,9 +22389,9 @@ DATA lt_used  TYPE temp13.
                             sub = `0` ).
     lv_digits = shift_right( val = lv_digits
                              sub = `0` ).
-    DATA temp24 TYPE xsdboolean.
-    temp24 = boolc( strlen( lv_digits ) > 15 ).
-    result = temp24.
+    DATA temp29 TYPE xsdboolean.
+    temp29 = boolc( strlen( lv_digits ) > 15 ).
+    result = temp29.
 
   ENDMETHOD.
 
@@ -21004,10 +22438,14 @@ DATA lt_used  TYPE temp13.
         " the only number with that many digits that is no wide one is a
         " float - a double already, it survives the browser as it is
         IF z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> )
-            <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_float
-            AND json_number_lossy( io_json->get( iv_path ) ) = abap_true.
+            = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_float.
+          RETURN.
+        ENDIF.
+        DATA lv_number TYPE string.
+        lv_number = io_json->get( iv_path ).
+        IF json_number_lossy( lv_number ) = abap_true.
           io_json->set_string( iv_path = iv_path
-                               iv_val  = io_json->get( iv_path ) ).
+                               iv_val  = lv_number ).
         ENDIF.
 
       WHEN z2ui5_if_ui5_ajs_types=>node_type-object.
@@ -21032,11 +22470,11 @@ DATA lt_used  TYPE temp13.
                                     sub = `/` ) >= 0.
             CONTINUE.
           ENDIF.
-          DATA temp192 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp192.
+          DATA temp224 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp224.
 json_quote_lossy( io_json = io_json
                             iv_path = |{ iv_path }/{ lv_member }|
-                            ir_ref  = temp192 ).
+                            ir_ref  = temp224 ).
         ENDLOOP.
 
       WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
@@ -21052,11 +22490,11 @@ json_quote_lossy( io_json = io_json
         FIELD-SYMBOLS <row> TYPE ANY.
         LOOP AT <tab> ASSIGNING <row>.
           lv_index = lv_index + 1.
-          DATA temp193 TYPE REF TO data.
-GET REFERENCE OF <row> INTO temp193.
+          DATA temp225 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp225.
 json_quote_lossy( io_json = io_json
                             iv_path = |{ iv_path }/{ lv_index }|
-                            ir_ref  = temp193 ).
+                            ir_ref  = temp225 ).
         ENDLOOP.
 
     ENDCASE.
@@ -21065,8 +22503,8 @@ json_quote_lossy( io_json = io_json
 
   METHOD json_ns_members.
 
-    DATA temp194 LIKE LINE OF it_comp.
-    DATA lr_comp LIKE REF TO temp194.
+    DATA temp226 LIKE LINE OF it_comp.
+    DATA lr_comp LIKE REF TO temp226.
     LOOP AT it_comp REFERENCE INTO lr_comp.
       DATA ls_member TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_ns_member.
       ls_member = ns_member( lr_comp->name ).
@@ -21086,8 +22524,8 @@ json_quote_lossy( io_json = io_json
     DATA lt_inner  TYPE string_table.
     DATA lv_group  TYPE string.
 
-    DATA temp195 LIKE LINE OF it_member.
-    DATA lr_member LIKE REF TO temp195.
+    DATA temp227 LIKE LINE OF it_member.
+    DATA lr_member LIKE REF TO temp227.
     LOOP AT it_member REFERENCE INTO lr_member.
       ASSIGN COMPONENT lr_member->name OF STRUCTURE is_row TO <cell>.
       IF sy-subrc <> 0.
@@ -21102,29 +22540,31 @@ json_quote_lossy( io_json = io_json
       " the members are sorted by key and sub, so a namespace's columns
       " follow each other and its object closes at the first other key
       IF lv_group IS NOT INITIAL AND lr_member->key <> lv_group.
-        DATA temp196 LIKE LINE OF lt_member.
-        temp196 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner sep = `,` ) }\}|.
-        INSERT temp196 INTO TABLE lt_member.
+        DATA temp228 LIKE LINE OF lt_member.
+        temp228 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
+sep = `,` ) }\}|.
+        INSERT temp228 INTO TABLE lt_member.
         CLEAR: lv_group, lt_inner.
       ENDIF.
       IF lr_member->sub IS INITIAL.
-        DATA temp197 LIKE LINE OF lt_member.
-        temp197 = |"{ lr_member->key }":{ lv_text }|.
-        INSERT temp197 INTO TABLE lt_member.
+        DATA temp229 LIKE LINE OF lt_member.
+        temp229 = |"{ lr_member->key }":{ lv_text }|.
+        INSERT temp229 INTO TABLE lt_member.
       ELSE.
         lv_group = lr_member->key.
-        DATA temp198 LIKE LINE OF lt_inner.
-        temp198 = |"{ lr_member->sub }":{ lv_text }|.
-        INSERT temp198 INTO TABLE lt_inner.
+        DATA temp230 LIKE LINE OF lt_inner.
+        temp230 = |"{ lr_member->sub }":{ lv_text }|.
+        INSERT temp230 INTO TABLE lt_inner.
       ENDIF.
     ENDLOOP.
     IF lv_group IS NOT INITIAL.
-      DATA temp199 LIKE LINE OF lt_member.
-      temp199 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner sep = `,` ) }\}|.
-      INSERT temp199 INTO TABLE lt_member.
+      DATA temp231 LIKE LINE OF lt_member.
+      temp231 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
+sep = `,` ) }\}|.
+      INSERT temp231 INTO TABLE lt_member.
     ENDIF.
-    result = `{` && concat_lines_of( table = lt_member
-                                     sep   = `,` ) && `}`.
+    result = |\{{ concat_lines_of( table = lt_member
+                                   sep   = `,` ) }\}|.
 
   ENDMETHOD.
 
@@ -21136,10 +22576,10 @@ json_quote_lossy( io_json = io_json
     " app filled it, a card manifest loaded later
     " assigned first, not tested inline: a built-in in an IS INITIAL
     " operand does not compile after the 7.02 downport (#2664)
-    DATA temp200 TYPE string.
-    temp200 = iv_json.
+    DATA temp232 TYPE string.
+    temp232 = iv_json.
     DATA lv_json TYPE string.
-    lv_json = condense( temp200 ).
+    lv_json = condense( temp232 ).
     IF lv_json IS INITIAL.
       io_result->set_null( iv_path ).
       RETURN.
@@ -21176,30 +22616,37 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
       lv_func = z2ui5_if_ui5_types=>cs_ui5-event_backend_function.
     ENDIF.
 
-    DATA temp201 TYPE string.
-    temp201 = val.
-    result = |{ lv_func }({ lv_event_arg }['{ z2ui5_cl_ui5_util_context=>ui5_escape_handler_string( temp201 ) }'|.
+    DATA temp233 TYPE string.
+    temp233 = val.
+    result = |{ lv_func }({ lv_event_arg }['{ z2ui5_cl_ui5_util_context=>ui5_escape_handler_string( temp233 ) }'|.
 
     " The event array is ['NAME'] or ['NAME', { options }] - the name, and
     " behind it the flags of the wire as ONE object View1.eB reads by key:
-    " queueLast (check_queue_last) and noBusy (check_no_busy). Only a flag that is set travels,
+    " queueLast (check_queue_last), noBusy (check_no_busy) and debounceMs
+    " (debounce_ms). Only a flag that is set travels,
     " and a wire without one stays the bare ['NAME']. UI5 parses the object
     " with its own expression parser, as it does an object an app passes as
     " an argument (a map literal, in 1.71 as well).
-    IF s_cnt-check_queue_last = abap_true OR s_cnt-check_no_busy = abap_true.
-      DATA temp202 TYPE string.
+    IF s_cnt-check_queue_last = abap_true OR s_cnt-check_no_busy = abap_true OR s_cnt-debounce_ms > 0.
+      DATA temp234 TYPE string.
       IF s_cnt-check_queue_last = abap_true.
-        temp202 = `queueLast:true`.
+        temp234 = `queueLast:true`.
       ELSE.
-        CLEAR temp202.
+        CLEAR temp234.
       ENDIF.
-      DATA lv_opt LIKE temp202.
-      lv_opt = temp202.
+      DATA lv_opt LIKE temp234.
+      lv_opt = temp234.
       IF s_cnt-check_no_busy = abap_true.
         IF lv_opt IS NOT INITIAL.
-          lv_opt = lv_opt && `,`.
+          lv_opt = |{ lv_opt },|.
         ENDIF.
-        lv_opt = lv_opt && `noBusy:true`.
+        lv_opt = |{ lv_opt }noBusy:true|.
+      ENDIF.
+      IF s_cnt-debounce_ms > 0.
+        IF lv_opt IS NOT INITIAL.
+          lv_opt = |{ lv_opt },|.
+        ENDIF.
+        lv_opt = |{ lv_opt }debounceMs:{ s_cnt-debounce_ms }|.
       ENDIF.
       result = |{ result },\{{ lv_opt }\}|.
     ENDIF.
@@ -21222,10 +22669,10 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
 
   METHOD map_client_event.
 
-    DATA temp203 TYPE string.
-    temp203 = val.
-    DATA lv_val LIKE temp203.
-    lv_val = temp203.
+    DATA temp235 TYPE string.
+    temp235 = val.
+    DATA lv_val LIKE temp235.
+    lv_val = temp235.
     DATA lt_arg LIKE t_arg.
     lt_arg = t_arg.
 
@@ -21244,18 +22691,18 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " are formatted as the one VIEW_SLOTS call here, so the frontend has
         " a single teardown path
         " rather than a second handler that happens to do the same thing.
-        DATA temp204 TYPE string_table.
-        CLEAR temp204.
-        INSERT z2ui5_if_ui5_types=>cs_slot_action-target INTO TABLE temp204.
-        INSERT z2ui5_if_ui5_types=>cs_slot_action-destroy INTO TABLE temp204.
-        DATA temp8 TYPE string.
+        DATA temp236 TYPE string_table.
+        CLEAR temp236.
+        INSERT z2ui5_if_ui5_types=>cs_slot_action-target INTO TABLE temp236.
+        INSERT z2ui5_if_ui5_types=>cs_slot_action-destroy INTO TABLE temp236.
+        DATA temp12 TYPE string.
         IF lv_val = z2ui5_if_client=>cs_event-popup_close.
-          temp8 = z2ui5_if_client=>cs_view-popup.
+          temp12 = z2ui5_if_client=>cs_view-popup.
         ELSE.
-          temp8 = z2ui5_if_client=>cs_view-popover.
+          temp12 = z2ui5_if_client=>cs_view-popover.
         ENDIF.
-        INSERT temp8 INTO TABLE temp204.
-        lt_arg = temp204.
+        INSERT temp12 INTO TABLE temp236.
+        lt_arg = temp236.
         lv_val = z2ui5_if_client=>cs_event-control_global.
 
       WHEN z2ui5_if_client=>cs_event-control_by_id.
@@ -21264,16 +22711,16 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " args = id, view, method, ... . cs_view-main maps to the empty slot,
         " keeping the default where the id resolves across all open views
         " (resolveById); a concrete view scopes the lookup to that slot.
-        DATA temp206 TYPE string.
-        temp206 = view.
-        DATA temp9 TYPE string.
+        DATA temp238 TYPE string.
         IF view = z2ui5_if_client=>cs_view-main.
-          temp9 = ``.
+          temp238 = ``.
         ELSE.
-          temp9 = temp206.
+          DATA temp13 TYPE string.
+          temp13 = view.
+          temp238 = temp13.
         ENDIF.
-        DATA lv_view_slot LIKE temp9.
-        lv_view_slot = temp9.
+        DATA lv_view_slot LIKE temp238.
+        lv_view_slot = temp238.
         " an INSERT at index 2 into an EMPTY table is a no-op (sy-subrc 4)
         " and the view went missing from the wire; a wire without an id
         " keeps the empty id slot in front of the view instead
@@ -21289,15 +22736,15 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " argument, so strip the braces here to a plain path ('/MT_TAB') that
         " get_t_arg then quotes. The slot is the follow_up_action view
         " parameter.
-        DATA temp207 TYPE string.
-        CLEAR temp207.
-        DATA temp208 TYPE string.
-        READ TABLE t_arg INTO temp208 INDEX 2.
+        DATA temp239 TYPE string.
+        CLEAR temp239.
+        DATA temp240 TYPE string.
+        READ TABLE t_arg INTO temp240 INDEX 2.
         IF sy-subrc = 0.
-          temp207 = temp208.
+          temp239 = temp240.
         ENDIF.
-        DATA lv_bind_path LIKE temp207.
-        lv_bind_path = temp207.
+        DATA lv_bind_path LIKE temp239.
+        lv_bind_path = temp239.
         lv_bind_path = replace( val  = lv_bind_path
                                 sub  = `{`
                                 with = ``
@@ -21314,21 +22761,21 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
           lv_bind_path = substring( val = lv_bind_path
                                     off = 1 ).
         ENDIF.
-        DATA temp209 TYPE string_table.
-        CLEAR temp209.
-        DATA temp10 LIKE LINE OF temp209.
-        temp10 = view.
-        INSERT temp10 INTO TABLE temp209.
-        DATA temp11 TYPE string.
-        CLEAR temp11.
-        DATA temp12 TYPE string.
-        READ TABLE t_arg INTO temp12 INDEX 1.
+        DATA temp241 TYPE string_table.
+        CLEAR temp241.
+        DATA temp14 LIKE LINE OF temp241.
+        temp14 = view.
+        INSERT temp14 INTO TABLE temp241.
+        DATA temp15 TYPE string.
+        CLEAR temp15.
+        DATA temp16 TYPE string.
+        READ TABLE t_arg INTO temp16 INDEX 1.
         IF sy-subrc = 0.
-          temp11 = temp12.
+          temp15 = temp16.
         ENDIF.
-        INSERT temp11 INTO TABLE temp209.
-        INSERT lv_bind_path INTO TABLE temp209.
-        lt_arg = temp209.
+        INSERT temp15 INTO TABLE temp241.
+        INSERT lv_bind_path INTO TABLE temp241.
+        lt_arg = temp241.
 
       WHEN OTHERS.
         " every other event travels as the app wrote it
@@ -21359,10 +22806,10 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     ls_event-t_arg = args_trim_trailing( ls_event-t_arg ).
 
     TRY.
-        DATA temp211 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp211 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_json LIKE temp211.
-        li_json = temp211.
+        DATA temp243 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp243 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_json LIKE temp243.
+        li_json = temp243.
         li_json->touch_array( `/` ).
         li_json->push( iv_path = `/`
                        iv_val  = ls_event-val ).
@@ -21408,15 +22855,15 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     DATA lv_index TYPE i.
     lv_index = lines( result ).
     WHILE lv_index > 0.
-      FIELD-SYMBOLS <temp212> LIKE LINE OF result.
-      DATA temp213 LIKE sy-tabix.
-      temp213 = sy-tabix.
-      READ TABLE result INDEX lv_index ASSIGNING <temp212>.
-      sy-tabix = temp213.
+      FIELD-SYMBOLS <temp244> LIKE LINE OF result.
+      DATA temp245 LIKE sy-tabix.
+      temp245 = sy-tabix.
+      READ TABLE result INDEX lv_index ASSIGNING <temp244>.
+      sy-tabix = temp245.
       IF sy-subrc <> 0.
         ASSERT 1 = 0.
       ENDIF.
-      IF <temp212> IS NOT INITIAL.
+      IF <temp244> IS NOT INITIAL.
         EXIT.
       ENDIF.
       DELETE result INDEX lv_index.
@@ -21430,9 +22877,9 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     DATA lv_new TYPE string.
     " which empty arguments travel is args_trim_trailing's decision - what
     " is left here is an empty one BETWEEN filled ones, an empty literal
-    DATA temp214 TYPE string_table.
-    temp214 = args_trim_trailing( val ).
-    LOOP AT temp214 INTO lv_new.
+    DATA temp246 TYPE string_table.
+    temp246 = args_trim_trailing( val ).
+    LOOP AT temp246 INTO lv_new.
 
       IF lv_new IS INITIAL.
         result = |{ result }, ''|.
@@ -21464,8 +22911,19 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
 
     " only a value that starts with `$` or `{`, or an .eB/.eBP/.eF event
     " expression, is a candidate - every other value is string data
+    " The three names as they are written: a pattern comparison (NP) does
+    " not tell `.eB(` from `.eb(` or `.EB(`, and a text argument that merely
+    " looks like one went into the handler unquoted
+    " The first character decides for nearly every argument - all three
+    " names start with a dot, so nothing else is searched for them
     IF val(1) <> `$` AND val(1) <> `{`
-        AND val NP `.eB(*` AND val NP `.eBP(*` AND val NP `.eF(*`.
+        AND ( val(1) <> `.`
+              OR ( find( val = val
+                         sub = `.eB(` ) <> 0
+                   AND find( val = val
+                             sub = `.eBP(` ) <> 0
+                   AND find( val = val
+                             sub = `.eF(` ) <> 0 ) ).
       RETURN.
     ENDIF.
 
@@ -21512,10 +22970,10 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " after a few hours), and every write path (one INSERT per roundtrip)
     " would pay for an index on TIMESTAMPL/UNAME on every click. Do not add
     " one, and do not "optimize" these statements around the missing index.
-    DATA temp215 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp215.
-    DATA ls_config LIKE temp215.
-    ls_config = temp215.
+    DATA temp247 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp247.
+    DATA ls_config LIKE temp247.
+    ls_config = temp247.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
 
     " z2ui5_cl_ui5_user_exit=>set_config_http_post clamps the expiry into
@@ -21547,17 +23005,17 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     DATA lv_uname TYPE z2ui5_cl_ui5_util_context=>ty_s_sy-uname.
     lv_uname = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
 
-    DATA temp216 TYPE ty_s_db.
-    CLEAR temp216.
-    temp216-id = draft-id.
-    temp216-id_prev = draft-id_prev.
-    temp216-id_prev_app = draft-id_prev_app.
-    temp216-id_prev_app_stack = draft-id_prev_app_stack.
-    temp216-uname = lv_uname.
-    temp216-timestampl = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
-    temp216-data = model_xml.
-    DATA ls_db LIKE temp216.
-    ls_db = temp216.
+    DATA temp248 TYPE ty_s_db.
+    CLEAR temp248.
+    temp248-id = draft-id.
+    temp248-id_prev = draft-id_prev.
+    temp248-id_prev_app = draft-id_prev_app.
+    temp248-id_prev_app_stack = draft-id_prev_app_stack.
+    temp248-uname = lv_uname.
+    temp248-timestampl = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
+    temp248-data = model_xml.
+    DATA ls_db LIKE temp248.
+    ls_db = temp248.
 
     " INSERT first; only a key that already exists asks who owns it. On an
     " event roundtrip the id is always a fresh uuid, so a SELECT before
@@ -21575,8 +23033,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     IF sy-subrc <> 0.
       DATA lv_owner TYPE /z2ui5/t_99-uname.
       SELECT SINGLE uname FROM /z2ui5/t_99 INTO lv_owner
-        WHERE id = ls_db-id
-        .
+        WHERE id = ls_db-id.
       IF sy-subrc = 0 AND lv_owner <> lv_uname.
         RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
           EXPORTING val = `NO_DRAFT_ENTRY_OF_PREVIOUS_REQUEST_FOUND`.
@@ -21596,16 +23053,18 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     IF check_load_app = abap_true.
 
       " sy-subrc is checked after ENDIF, the pragma silences check_subrc here
+      DATA temp17 TYPE string.
+      temp17 = id.
       SELECT SINGLE * FROM /z2ui5/t_99 INTO result
-        WHERE id = id
-         ##SUBRC_OK.
+        WHERE id = temp17 ##SUBRC_OK.
 
     ELSE.
 
+      DATA temp18 TYPE string.
+      temp18 = id.
       SELECT SINGLE id id_prev id_prev_app id_prev_app_stack uname
         FROM /z2ui5/t_99 INTO CORRESPONDING FIELDS OF result
-        WHERE id = id
-         ##SUBRC_OK.
+        WHERE id = temp18 ##SUBRC_OK.
 
     ENDIF.
 
@@ -21639,7 +23098,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
 
   METHOD z2ui5_if_ui5_draft_store~read_info.
 
-    DATA ls_db TYPE /z2ui5/t_99.
+    DATA ls_db TYPE z2ui5_cl_ui5_srv_draft=>ty_s_db.
     ls_db = read( id             = id
                         check_load_app = abap_false ).
 
@@ -21658,15 +23117,17 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
             id TYPE /z2ui5/t_99-id,
             uname TYPE /z2ui5/t_99-uname,
           END OF ls_row.
+    DATA temp3 TYPE string.
+    temp3 = id.
     SELECT SINGLE id uname FROM /z2ui5/t_99 INTO ls_row
-      WHERE id = id
-      .
+      WHERE id = temp3.
 
     " existence is owner-scoped (see read( )): a draft owned by another user
     " counts as non-existent here.
-    DATA temp25 TYPE xsdboolean.
-    temp25 = boolc( sy-subrc = 0 AND ls_row-uname = lv_uname ).
-    result = temp25.
+    DATA temp30 TYPE xsdboolean.
+    temp30 = boolc( sy-subrc = 0
+AND ls_row-uname = lv_uname ).
+    result = temp30.
 
   ENDMETHOD.
 
@@ -21676,8 +23137,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     lv_uname = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
     " owner-scoped like read/check_exists
     SELECT COUNT( * ) FROM /z2ui5/t_99 INTO result
-      WHERE uname = lv_uname
-      .
+      WHERE uname = lv_uname.
 
   ENDMETHOD.
 
@@ -21703,11 +23163,11 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " what the walk passed is kept as well - a chain that a leave closed
     " into a circle (the caller resumes under its hop-time id) must not
     " lead back to a draft inside the window
-    DATA temp217 TYPE string_table.
-    CLEAR temp217.
-    INSERT draft-id INTO TABLE temp217.
-    DATA lt_seen LIKE temp217.
-    lt_seen = temp217.
+    DATA temp249 TYPE string_table.
+    CLEAR temp249.
+    INSERT draft-id INTO TABLE temp249.
+    DATA lt_seen LIKE temp249.
+    lt_seen = temp249.
 
     DATA lv_id LIKE draft-id_prev.
     lv_id = draft-id_prev.
@@ -21748,8 +23208,7 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     DATA lv_ref TYPE /z2ui5/t_99-id.
     SELECT SINGLE id FROM /z2ui5/t_99 INTO lv_ref
       WHERE uname = lv_uname
-        AND ( id_prev_app = lv_id OR id_prev_app_stack = lv_id )
-       ##NEEDED.                       "#EC CI_NOORDER
+        AND ( id_prev_app = lv_id OR id_prev_app_stack = lv_id ) ##NEEDED.                       "#EC CI_NOORDER
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -21768,19 +23227,19 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
       RETURN.
     ENDIF.
     " a handful of ids each - a sequential read is the cheap one here
-    DATA temp219 LIKE sy-subrc.
+    DATA temp251 LIKE sy-subrc.
     READ TABLE t_stop WITH KEY table_line = id TRANSPORTING NO FIELDS.
-    temp219 = sy-subrc.
-    DATA temp26 TYPE xsdboolean.
-    temp26 = boolc( temp219 = 0 ).
-    result = temp26. "#EC CI_SORTSEQ
+    temp251 = sy-subrc.
+    DATA temp31 TYPE xsdboolean.
+    temp31 = boolc( temp251 = 0 ).
+    result = temp31. "#EC CI_SORTSEQ
     IF result = abap_false.
-      DATA temp220 LIKE sy-subrc.
+      DATA temp252 LIKE sy-subrc.
       READ TABLE t_seen WITH KEY table_line = id TRANSPORTING NO FIELDS.
-      temp220 = sy-subrc.
-      DATA temp27 TYPE xsdboolean.
-      temp27 = boolc( temp220 = 0 ).
-      result = temp27. "#EC CI_SORTSEQ
+      temp252 = sy-subrc.
+      DATA temp32 TYPE xsdboolean.
+      temp32 = boolc( temp252 = 0 ).
+      result = temp32. "#EC CI_SORTSEQ
     ENDIF.
 
   ENDMETHOD.
@@ -21793,8 +23252,10 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     lv_now = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
 
     " owner-scoped like every read: another user's draft keeps its age
+    DATA temp253 TYPE string.
+    temp253 = id.
     UPDATE /z2ui5/t_99 SET timestampl = lv_now
-      WHERE id = id AND uname = lv_uname.
+      WHERE id = temp253 AND uname = lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
     ENDIF.
@@ -21834,11 +23295,8 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
   METHOD bind_tab_cell.
 
-    DATA lr_ref_in TYPE REF TO data.
-
     FIELD-SYMBOLS <tab> TYPE STANDARD TABLE.
     FIELD-SYMBOLS <row> TYPE any.
-    FIELD-SYMBOLS <ele> TYPE any.
 
     " main( ) sends a bind here on `config-tab IS BOUND and not initial`
     " alone - a reference to a STRUCTURE, a scalar or a SORTED/HASHED table
@@ -21906,35 +23364,66 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
         INSERT <comp>-name INTO TABLE mt_cell_names.
       ENDLOOP.
       mr_cell_tab = ms_config-tab.
+      mv_cell_next = 1.
     ENDIF.
 
-    DATA lv_comp_name LIKE LINE OF mt_cell_names.
-    LOOP AT mt_cell_names INTO lv_comp_name.
+    DATA lv_comp_name TYPE string.
+    lv_comp_name = cell_component( is_row = <row>
+                                         iv_val = iv_val ).
+    IF lv_comp_name IS INITIAL.
+      " names the table the cell was looked for in: a view binds cells of
+      " several tables per render, and the text alone did not say which bind
+      RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+        EXPORTING
+          val = |BINDING_ERROR_TAB_CELL_LEVEL - No class attribute for binding found in row { ms_config-tab_index } of '{ iv_name }' | &&
+                |- Please check if the bound values are public attributes of your class|.
+    ENDIF.
+    " a namespaced column (`/CWM/XCWMAT`) sits below an object of its
+    " namespace in the row (z2ui5_cl_ui5_srv_mdl_out=>json_ns_text): its
+    " leading slash goes, the namespace is a level of the path
+    result = |{ iv_name }/{ ms_config-tab_index - 1 }/{ shift_left( val   = lv_comp_name
+                                                                      sub = `/` ) }|.
 
-      ASSIGN COMPONENT lv_comp_name OF STRUCTURE <row> TO <ele>.
-      IF sy-subrc <> 0.
-        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-          EXPORTING val = |Binding Error - component '{ lv_comp_name }' not found in the bound row|.
+  ENDMETHOD.
+
+  METHOD cell_component.
+
+    FIELD-SYMBOLS <ele> TYPE any.
+    DATA lr_ref_in TYPE REF TO data.
+
+    " Rows commonly bind their columns in declaration order. A prediction
+    " is only a hint: the current row's reference must still match.
+    DATA lv_comp_name TYPE string.
+    READ TABLE mt_cell_names INDEX mv_cell_next INTO lv_comp_name.
+    IF sy-subrc = 0.
+      ASSIGN COMPONENT lv_comp_name OF STRUCTURE is_row TO <ele>.
+      IF sy-subrc = 0.
+        GET REFERENCE OF <ele> INTO lr_ref_in.
       ENDIF.
-      GET REFERENCE OF <ele> INTO lr_ref_in.
+    ENDIF.
+    IF lr_ref_in <> iv_val.
+      LOOP AT mt_cell_names INTO lv_comp_name.
+        ASSIGN COMPONENT lv_comp_name OF STRUCTURE is_row TO <ele>.
+        IF sy-subrc <> 0.
+          RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+            EXPORTING val = |Binding Error - component '{ lv_comp_name }' not found in the bound row|.
+        ENDIF.
+        GET REFERENCE OF <ele> INTO lr_ref_in.
 
-      IF iv_val = lr_ref_in.
-        " a namespaced column (`/CWM/XCWMAT`) sits below an object of its
-        " namespace in the row (z2ui5_cl_ui5_srv_mdl_out=>json_ns_text): its
-        " leading slash goes, the namespace is a level of the path
-        result = |{ iv_name }/{ ms_config-tab_index - 1 }/{ shift_left( val   = lv_comp_name
-                                                                          sub = `/` ) }|.
-        RETURN.
+        IF iv_val = lr_ref_in.
+          mv_cell_next = sy-tabix.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+    IF lr_ref_in IS BOUND AND lr_ref_in = iv_val.
+      result = lv_comp_name.
+      mv_cell_next = mv_cell_next + 1.
+      IF lines( mt_cell_names ) < mv_cell_next.
+        mv_cell_next = 1.
       ENDIF.
-
-    ENDLOOP.
-
-    " names the table the cell was looked for in: a view binds cells of
-    " several tables per render, and the text alone did not say which bind
-    RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
-      EXPORTING
-        val = |BINDING_ERROR_TAB_CELL_LEVEL - No class attribute for binding found in row { ms_config-tab_index } of '{ iv_name }' | &&
-              |- Please check if the bound values are public attributes of your class|.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -21970,11 +23459,11 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
     ENDIF.
 
     result = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( ir_ref ).
-    DATA temp221 TYPE z2ui5_cl_ui5_srv_bind=>ty_s_impl_name.
-    CLEAR temp221.
-    temp221-ref = ir_ref.
-    temp221-name = result.
-    INSERT temp221 INTO TABLE mt_impl_names.
+    DATA temp254 TYPE z2ui5_cl_ui5_srv_bind=>ty_s_impl_name.
+    CLEAR temp254.
+    temp254-ref = ir_ref.
+    temp254-name = result.
+    INSERT temp254 INTO TABLE mt_impl_names.
 
   ENDMETHOD.
 
@@ -22095,7 +23584,14 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
 
   METHOD main.
 
-    IF z2ui5_cl_ui5_util_context=>check_bound_a_not_initial( config-tab ) IS NOT INITIAL.
+    " a cell bind names its table - and an EMPTY table is initial like the
+    " dummy an unsupplied tab arrives as: with a row index it is a cell bind
+    " all the same, answered with the documented error for a row that does
+    " not exist. Taken for a plain bind it bound val as an attribute of its
+    " own and said nothing. The type is asked only for that case
+    IF z2ui5_cl_ui5_util_context=>check_bound_a_not_initial( config-tab ) IS NOT INITIAL
+        OR ( config-tab_index <> 0
+             AND z2ui5_cl_ui5_util_context=>rtti_check_table_standard( config-tab ) = abap_true ).
       result = main_cell( val    = val
                           config = config ).
     ELSE.
@@ -22163,12 +23659,12 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
     " options without a word, which the _bind( ) doc does not promise.
     " check_json stays with the cell
     " and has no effect there - a property of the table's rows, see the doc
-    DATA temp222 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
-    CLEAR temp222.
-    temp222-path_only = abap_true.
-    temp222-custom_filter = config-custom_filter.
+    DATA temp255 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
+    CLEAR temp255.
+    temp255-path_only = abap_true.
+    temp255-custom_filter = config-custom_filter.
     result = bind_attri( val    = config-tab
-                         config = temp222 ).
+                         config = temp255 ).
     ms_config = config.
 
     result = bind_tab_cell( iv_name = result
@@ -22718,10 +24214,10 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
             " one call into the exit's POST config: the monitor switch, the
             " draft cleanup and the error response read the same answer
             " (z2ui5_cl_ui5_user_exit=>config_http_post)
-            DATA temp223 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-            CLEAR temp223.
-            DATA ls_config_post LIKE temp223.
-            ls_config_post = temp223.
+            DATA temp256 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+            CLEAR temp256.
+            DATA ls_config_post LIKE temp256.
+            ls_config_post = temp256.
             z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
 
             IF check_csrf_rejected_request( ls_config_post ) = abap_true.
@@ -22767,7 +24263,12 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
               ms_res-status_code = 200.
               ms_res-status_reason = `OK`.
             ELSE.
-              ms_res = _dispatch( ms_req ).
+              ms_res = _dispatch( is_req      = ms_req
+                                  model_patch = mo_server->get_header_field( `x-abap2ui5-patch` ) ).
+              IF ms_res-status_code = 200.
+                mo_server->set_header_field( n = `x-abap2ui5-patch`
+                                             v = `cells` ).
+              ENDIF.
             ENDIF.
           WHEN OTHERS.
             ms_res = _dispatch( ms_req ).
@@ -22818,19 +24319,22 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
     " (z2ui5_if_ui5_exit=>ty_s_http_config_post-check_trust_forwarded_host).
     " The header is client-suppliable, so an installation without such a
     " proxy stops trusting it via that switch
-    DATA temp224 TYPE string.
+    DATA lv_host TYPE string.
     IF is_config-check_trust_forwarded_host = abap_true.
-      temp224 = mo_server->get_header_field( `x-forwarded-host` ).
-    ELSE.
-      CLEAR temp224.
-    ENDIF.
-    DATA lv_host LIKE temp224.
-    lv_host = temp224.
-    IF lv_host IS INITIAL.
-      lv_host = mo_server->get_header_field( `host` ).
-    ELSE.
+      lv_host = mo_server->get_header_field( `x-forwarded-host` ).
       DATA lv_rest_hosts TYPE string.
       SPLIT lv_host AT `,` INTO lv_host lv_rest_hosts ##NEEDED.
+      " a list is written `a, b` as often as `a,b`, and a proxy may pad the
+      " one entry it sends: the blank is no part of the authority, and left
+      " on it the comparison with the Origin fails every POST with a 403
+      lv_host = condense( lv_host ).
+    ENDIF.
+    " ... and a header whose first entry is EMPTY (`, internal:8000`, a lone
+    " blank) names no authority at all: the Host header decides then, as
+    " without the header. Left empty there was nothing to compare the
+    " Origin with, and nothing to compare is an allowed request
+    IF lv_host IS INITIAL.
+      lv_host = mo_server->get_header_field( `host` ).
     ENDIF.
 
     result = _check_csrf_rejected( active  = abap_true
@@ -22848,14 +24352,14 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
 
     " prefer Origin (sent on every cross-origin POST and on same-origin
     " fetch), fall back to Referer when Origin is absent
-    DATA temp225 TYPE string.
+    DATA temp257 TYPE string.
     IF origin IS NOT INITIAL.
-      temp225 = origin.
+      temp257 = origin.
     ELSE.
-      temp225 = referer.
+      temp257 = referer.
     ENDIF.
-    DATA lv_source LIKE temp225.
-    lv_source = temp225.
+    DATA lv_source LIKE temp257.
+    lv_source = temp257.
 
     " lenient: nothing to compare -> allow (do not lock out proxies/old
     " clients that strip these headers); only an explicit mismatch is blocked
@@ -22863,9 +24367,9 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
       RETURN.
     ENDIF.
 
-    DATA temp28 TYPE xsdboolean.
-    temp28 = boolc( z2ui5_cl_ui5_util_context=>url_get_authority( lv_source ) <> z2ui5_cl_ui5_util_context=>url_get_authority( host ) ).
-    result = temp28.
+    DATA temp33 TYPE xsdboolean.
+    temp33 = boolc( z2ui5_cl_ui5_util_context=>url_get_authority( lv_source ) <> z2ui5_cl_ui5_util_context=>url_get_authority( host ) ).
+    result = temp33.
 
   ENDMETHOD.
 
@@ -22894,7 +24398,7 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
     ELSE.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING
-          val = `EMPTY_HTTP_HANDLER_CALL_ERROR`.
+          val = `EMPTY_HTTP_HANDLER_CALL_ERROR - pass the ICF server object, or both req and res`.
     ENDIF.
 
   ENDMETHOD.
@@ -22949,21 +24453,23 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
     " revalidate the same way, each under its own tag - and so does a file
     " of the community controls (?z2ui5-bundle=cci), under the addon's
     DATA lv_bundle TYPE abap_bool.
-    DATA temp29 TYPE xsdboolean.
-    temp29 = boolc( ms_req-method = `GET` AND z2ui5_cl_ui5_http_get=>_is_bundle_request( ms_req-t_params ) = abap_true ).
-    lv_bundle = temp29.
+    DATA temp34 TYPE xsdboolean.
+    temp34 = boolc( ms_req-method = `GET`
+AND z2ui5_cl_ui5_http_get=>_is_bundle_request( ms_req-t_params ) = abap_true ).
+    lv_bundle = temp34.
     DATA lv_etag_get TYPE string.
     lv_etag_get = ``.
     IF ms_req-method = `GET` AND ( ms_res-status_code = 200 OR ms_res-status_code = 304 ).
-      DATA temp226 TYPE string.
+      DATA temp258 TYPE string.
       IF lv_bundle = abap_true AND z2ui5_cl_ui5_http_get=>_is_cci_request( ms_req-t_params ) = abap_true.
-        temp226 = z2ui5_cl_ui5_http_get=>_cci_etag( ms_req-t_params ).
+        temp258 = z2ui5_cl_ui5_http_get=>_cci_etag( ms_req-t_params ).
       ELSEIF lv_bundle = abap_true.
-        temp226 = z2ui5_cl_ui5_http_get=>_bundle_etag( iv_devtools = z2ui5_cl_ui5_http_get=>_is_devtools_request( ms_req-t_params ) iv_cc = z2ui5_cl_ui5_http_get=>_is_cc_request( ms_req-t_params ) ).
+        temp258 = z2ui5_cl_ui5_http_get=>_bundle_etag( iv_devtools = z2ui5_cl_ui5_http_get=>_is_devtools_request( ms_req-t_params )
+iv_cc = z2ui5_cl_ui5_http_get=>_is_cc_request( ms_req-t_params ) ).
       ELSE.
-        temp226 = z2ui5_cl_ui5_http_get=>sv_get_etag.
+        temp258 = z2ui5_cl_ui5_http_get=>sv_get_etag.
       ENDIF.
-      lv_etag_get = temp226.
+      lv_etag_get = temp258.
     ENDIF.
     IF lv_etag_get IS NOT INITIAL AND ms_res-status_code = 200
         AND z2ui5_cl_ui5_util_context=>http_check_etag_match(
@@ -22988,20 +24494,20 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
     " (or one that raises, which costs its headers) dropped it from every
     " response, the 500 bodies with exception text included. It is never
     " wrong for any of these bodies; the exit's headers below still follow.
-    DATA temp227 TYPE string.
+    DATA temp259 TYPE string.
     IF ms_res-status_code >= 400.
-      temp227 = `text/plain; charset=UTF-8`.
+      temp259 = `text/plain; charset=UTF-8`.
     ELSEIF lv_bundle = abap_true AND z2ui5_cl_ui5_http_get=>_is_css_request( ms_req-t_params ) = abap_true.
-      temp227 = `text/css; charset=UTF-8`.
+      temp259 = `text/css; charset=UTF-8`.
     ELSEIF lv_bundle = abap_true.
-      temp227 = `application/javascript; charset=UTF-8`.
+      temp259 = `application/javascript; charset=UTF-8`.
     ELSEIF ms_req-method = `GET`.
-      temp227 = `text/html; charset=UTF-8`.
+      temp259 = `text/html; charset=UTF-8`.
     ELSE.
-      temp227 = `application/json; charset=UTF-8`.
+      temp259 = `application/json; charset=UTF-8`.
     ENDIF.
-    DATA lv_content_type LIKE temp227.
-    lv_content_type = temp227.
+    DATA lv_content_type LIKE temp259.
+    lv_content_type = temp259.
     mo_server->set_header_field( n = `content-type`
                                  v = lv_content_type ).
     mo_server->set_header_field( n = `X-Content-Type-Options`
@@ -23062,6 +24568,8 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
                                    v = `0` ).
     ENDIF.
 
+    set_response_allow( ).
+
     " the exit's own headers (see set_response_exit_headers)
     set_response_exit_headers( ).
 
@@ -23086,6 +24594,15 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
         mo_server->set_header_field( n = `sap-contextid`
                                      v = lv_contextid ).
       ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD set_response_allow.
+
+    IF ms_res-status_code = 405.
+      mo_server->set_header_field( n = `Allow`
+                                   v = `GET, HEAD, POST` ).
     ENDIF.
 
   ENDMETHOD.
@@ -23122,8 +24639,8 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
 
     " the request itself is intentionally not wrapped - exceptions bubble up
     " to the single top-level catch in _dispatch( ), which turns them into a 500.
-    " Only the sticky-handler bookkeeping at the end has its own catch, which
-    " must never turn an already successful response into a 500
+    " The sticky-handler bookkeeping at the end raises nothing, so it never
+    " turns an already successful response into a 500
     IF so_sticky_handler IS NOT BOUND.
       DATA lo_post TYPE REF TO z2ui5_cl_ui5_handler.
       CREATE OBJECT lo_post TYPE z2ui5_cl_ui5_handler EXPORTING VAL = is_req-body.
@@ -23131,30 +24648,30 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
       lo_post = so_sticky_handler.
       lo_post->mv_request_json = is_req-body.
     ENDIF.
+    " Reset the offer even when a sticky request carries no header.
+    lo_post->mv_model_patch = model_patch.
     " a handler kept across requests IS the stateful session. Everything
     " else - F5, a bookmark, a new tab, a session the server let go - is a
     " stateless request, whatever the draft it restores says (see
     " z2ui5_cl_ui5_handler->mv_session_sticky); the app switches the session
     " on again with set_session_stateful( ), which a stale flag would turn
     " into a no-op
-    DATA temp30 TYPE xsdboolean.
-    temp30 = boolc( so_sticky_handler IS BOUND ).
-    lo_post->mv_session_sticky = temp30.
+    DATA temp35 TYPE xsdboolean.
+    temp35 = boolc( so_sticky_handler IS BOUND ).
+    lo_post->mv_session_sticky = temp35.
+    " ... and on ABAP Cloud there is none to switch on: the app is told so
+    " through the handler and stays stateless (see
+    " z2ui5_cl_ui5_handler->mv_session_stateless_only)
+    lo_post->mv_session_stateless_only = z2ui5_cl_ui5_util_context=>check_abap_cloud( ).
 
     " the only place the core's own response type meets the public one. Both
     " are structurally identical, so CORRESPONDING carries every field
     " including s_stateful - and the public signature stays free of a Layer 1
     " type (see ty_s_http_res above).
     "
-    " A sticky handler answers the NEXT request from whatever action it
-    " holds when this one ends. main( ) replaces the action on every nav
-    " hop, so an exception mid-hop would leave the CALLED app's action in
-    " place - the next request (factory_by_frontend ignores the id while
-    " the sticky container holds an app) would run against an app the
-    " frontend never saw, with the state main( ) had left it in. The action
-    " the request started with is put back and its queues cleared before
-    " the exception travels on to _dispatch( )'s single catch; the app's own
-    " state stays what main( ) made of it, like in any stateful ABAP session.
+    " A sticky handler that fails puts back the action the request started
+    " with before the exception travels on to _dispatch( )'s single catch
+    " (z2ui5_cl_ui5_handler->session_roll_back has the reasoning).
     " CLEANUP, not CATCH-and-RAISE: re-raising a variable typed cx_root is
     " "CX_STATIC_CHECK not caught or declared" for the extended check (the
     " static type could be one), while CLEANUP runs on the way out to the
@@ -23166,30 +24683,15 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
 MOVE-CORRESPONDING lo_post->main( ) TO result.
       CLEANUP.
         IF so_sticky_handler IS BOUND.
-          lo_post->mo_action = lo_action_before.
-          CLEAR lo_post->mo_action->ms_next.
-          " ... and the sticky flag the app may have switched in this
-          " roundtrip (set_session_stateful) goes back to the request's
-          " start state too: the switch is applied to the ICF session only
-          " on the 200 path (set_response), so after a 500 the session is
-          " still stateful while a flag left at abap_false would clear
-          " so_sticky_handler below - the next event then ran on a fresh
-          " stateless handler against a draft that was never written
-          IF lo_action_before->mo_app IS BOUND.
-            lo_action_before->mo_app->mv_check_sticky = lo_action_before->mv_check_sticky_start.
-          ENDIF.
+          lo_post->session_roll_back( lo_action_before ).
         ENDIF.
     ENDTRY.
 
-    TRY.
-        IF lo_post->mo_action->mo_app->mv_check_sticky = abap_true.
-          so_sticky_handler = lo_post.
-        ELSE.
-          CLEAR so_sticky_handler.
-        ENDIF.
-      CATCH cx_root.
-        CLEAR so_sticky_handler.
-    ENDTRY.
+    IF lo_post->check_session_keep( ) = abap_true.
+      so_sticky_handler = lo_post.
+    ELSE.
+      CLEAR so_sticky_handler.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -23239,7 +24741,8 @@ MOVE-CORRESPONDING lo_post->main( ) TO result.
               result = z2ui5_cl_ui5_http_get=>_http_get_page( is_req-path ).
             ENDIF.
           WHEN `POST`.
-            result = _http_post( is_req ).
+            result = _http_post( is_req      = is_req
+                                 model_patch = model_patch ).
           WHEN OTHERS.
             " OPTIONS/PUT/DELETE/... - without this branch the response
             " would go out with status code 0
@@ -23283,10 +24786,10 @@ MOVE-CORRESPONDING lo_post->main( ) TO result.
     " The request's POST config, which the exit has usually answered
     " already (the CSRF gate) - then this is no call into customer code at
     " all. An exit that raised was not remembered and is asked again here.
-    DATA temp228 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp228.
-    DATA ls_config_post LIKE temp228.
-    ls_config_post = temp228.
+    DATA temp260 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp260.
+    DATA ls_config_post LIKE temp260.
+    ls_config_post = temp260.
     TRY.
         z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
       CATCH cx_root ##NO_HANDLER.
@@ -23356,7 +24859,17 @@ MOVE-CORRESPONDING lo_post->main( ) TO result.
     DATA lv_nl LIKE z2ui5_cl_ui5_util_context=>cv_char_util_newline.
     lv_nl = z2ui5_cl_ui5_util_context=>cv_char_util_newline.
 
-    result = |abap2UI5 { z2ui5_if_app=>version } - unhandled exception in a { method } request| &&
+    " a failure before the request was read (get_req_info) knows no method
+    " yet - the line then says so instead of leaving a gap in its place
+    DATA temp261 TYPE string.
+    IF method IS INITIAL.
+      temp261 = `an HTTP request`.
+    ELSE.
+      temp261 = |a { method } request|.
+    ENDIF.
+    DATA lv_request LIKE temp261.
+    lv_request = temp261.
+    result = |abap2UI5 { z2ui5_if_app=>version } - unhandled exception in { lv_request }| &&
              lv_nl && lv_nl && z2ui5_cx_ui5_util_error=>get_text_full( val ).
 
   ENDMETHOD.
@@ -23536,9 +25049,7 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
   METHOD config_http_get.
 
     IF sv_config_http_get_set = abap_false.
-      DATA lo_user_exit TYPE REF TO z2ui5_if_ui5_exit.
-      lo_user_exit = z2ui5_cl_ui5_user_exit=>get_instance( ).
-      lo_user_exit->set_config_http_get( CHANGING cs_config = ss_config_http_get ).
+      z2ui5_cl_ui5_user_exit=>config_http_get( CHANGING cs_config = ss_config_http_get ).
       sv_config_http_get_set = abap_true.
     ENDIF.
     result = ss_config_http_get.
@@ -23553,8 +25064,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " name - letters, digits, `_ . - :`, not starting with a digit or one of
     " `. - :` (the XML name rule the view builder holds its names to) - and
     " a row whose name is not one is left out
-    DATA temp229 LIKE LINE OF t_add_config.
-    DATA lr_config LIKE REF TO temp229.
+    DATA temp262 LIKE LINE OF t_add_config.
+    DATA lr_config LIKE REF TO temp262.
     LOOP AT t_add_config REFERENCE INTO lr_config.
       DATA lv_name LIKE lr_config->n.
       lv_name = lr_config->n.
@@ -23659,8 +25170,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " nothing breaks without it - the component still loads sap.m when it
     " is created.
     " Attribute names are case-insensitive, hence to_lower.
-    DATA temp230 LIKE LINE OF t_add_config.
-    DATA lr_config LIKE REF TO temp230.
+    DATA temp263 LIKE LINE OF t_add_config.
+    DATA lr_config LIKE REF TO temp263.
     LOOP AT t_add_config REFERENCE INTO lr_config.
       DATA lv_name TYPE string.
       lv_name = to_lower( lr_config->n ).
@@ -23700,8 +25211,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
                          |{ strlen( ls_config-styles_css ) }:{ ls_config-styles_css }| &&
                          |{ strlen( lv_bundle_preload ) }:{ lv_bundle_preload }| &&
                          |{ strlen( lv_libs ) }:{ lv_libs }|.
-    DATA temp231 LIKE LINE OF ls_config-t_add_config.
-    DATA lr_config_key LIKE REF TO temp231.
+    DATA temp264 LIKE LINE OF ls_config-t_add_config.
+    DATA lr_config_key LIKE REF TO temp264.
     LOOP AT ls_config-t_add_config REFERENCE INTO lr_config_key.
       lv_cache_key = lv_cache_key &&
                      |{ strlen( lr_config_key->n ) }:{ lr_config_key->n }| &&
@@ -23771,8 +25282,12 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " bundle is the version the control asks the frontend by (its
     " bundleVersion), so the browser keeps the bundle without asking again -
     " see the cache policy in set_response.
+    " The component's name and the resource roots are the UI5 namespace the
+    " texts of z2ui5_cl_ui5f_preload were generated for - z2ui5, or the
+    " name of a renamed installation (tools/app2abap/ui5-namespace.js), whose
+    " page script defines its component under that name.
     DATA lv_settings TYPE string.
-    lv_settings = |\{"id" : "z2ui5", "componentData" : \{"checkLocal" : true, | &&
+    lv_settings = |\{"id" : "{ z2ui5_cl_ui5f_preload=>ui5_namespace }", "componentData" : \{"checkLocal" : true, | &&
                         |"bundle" : "{ z2ui5_cl_ui5f_preload=>build_hash }"\}\}|.
 
     " The one inline script of the page - onInitComponent with the preload of
@@ -23836,7 +25351,7 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
                   |        \}</style> \n| &&
                   lv_style_exit &&
                   |<script>{ z2ui5_cl_ui5f_preload=>get( ) }</script>\n| &&
-                  |<script id="sap-ui-bootstrap" data-sap-ui-resourceroots='\{ "z2ui5": "./", "abap2ui5.page": "./" \}' data-sap-ui-oninit="onInitComponent" \n| &&
+                  |<script id="sap-ui-bootstrap" data-sap-ui-resourceroots='\{ "{ z2ui5_cl_ui5f_preload=>ui5_namespace }": "./", "{ z2ui5_cl_ui5f_preload=>page_namespace }": "./" \}' data-sap-ui-oninit="onInitComponent" \n| &&
                   |data-sap-ui-compatVersion="edge" data-sap-ui-async="true" data-sap-ui-frameOptions="trusted" data-sap-ui-bindingSyntax="complex"{ lv_libs }\n| &&
                   |data-sap-ui-theme="{ z2ui5_cl_ui5_util_context=>c_escape_html( ls_config-theme ) }" src="{ z2ui5_cl_ui5_util_context=>c_escape_html( ls_config-src ) }"|.
 
@@ -23851,7 +25366,7 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     result-body = result-body && lv_add_config &&
                   | ></script></head>\n| &&
                   |<body class="sapUiBody sapUiSizeCompact" id="content">\n| &&
-                  |    <div data-sap-ui-component data-name="z2ui5" data-id="container" data-settings='{ lv_settings }' data-handle-validation="true"></div>\n| &&
+                  |    <div data-sap-ui-component data-name="{ z2ui5_cl_ui5f_preload=>ui5_namespace }" data-id="container" data-settings='{ lv_settings }' data-handle-validation="true"></div>\n| &&
                   | </body></html>|.
 
     result-status_code   = 200.
@@ -23867,12 +25382,40 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " the name only - the parameter carries no value worth reading (the
     " names come lower-cased from url_param_get_tab); a handful of URL
     " parameters, read sequentially
-    DATA temp232 LIKE sy-subrc.
+    DATA temp265 LIKE sy-subrc.
     READ TABLE it_params WITH KEY n = c_bundle_param TRANSPORTING NO FIELDS.
-    temp232 = sy-subrc.
-    DATA temp31 TYPE xsdboolean.
-    temp31 = boolc( temp232 = 0 ).
-    result = temp31. "#EC CI_SORTSEQ
+    temp265 = sy-subrc.
+    DATA temp36 TYPE xsdboolean.
+    temp36 = boolc( temp265 = 0 ).
+    result = temp36. "#EC CI_SORTSEQ
+
+  ENDMETHOD.
+
+  METHOD _bundle_kind.
+
+    " a handful of URL parameters, read sequentially
+    DATA temp266 LIKE sy-subrc.
+    READ TABLE it_params WITH KEY n = c_bundle_param TRANSPORTING NO FIELDS.
+    temp266 = sy-subrc.
+    IF NOT temp266 = 0. "#EC CI_SORTSEQ
+      RETURN.
+    ENDIF.
+    DATA temp267 TYPE string_table.
+    CLEAR temp267.
+    INSERT c_bundle_devtools INTO TABLE temp267.
+    INSERT c_bundle_cc INTO TABLE temp267.
+    INSERT c_bundle_cci INTO TABLE temp267.
+    DATA lt_kind LIKE temp267.
+    lt_kind = temp267.
+    LOOP AT lt_kind INTO result.
+      DATA temp269 LIKE sy-subrc.
+      READ TABLE it_params WITH KEY n = c_bundle_param v = result TRANSPORTING NO FIELDS.
+      temp269 = sy-subrc.
+      IF temp269 = 0.         "#EC CI_SORTSEQ
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    result = c_bundle_param.
 
   ENDMETHOD.
 
@@ -23883,13 +25426,15 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " was loaded before the frontend was redeployed - it is still answered,
     " with the controls of today, and revalidated like a bundle asked for
     " without a version: the URL does not name these bytes.
-    IF _is_cc_request( it_params ) = abap_true.
-      DATA temp233 LIKE sy-subrc.
+    DATA lv_kind TYPE string.
+    lv_kind = _bundle_kind( it_params ).
+    IF lv_kind = c_bundle_cc.
+      DATA temp270 LIKE sy-subrc.
       READ TABLE it_params WITH KEY n = c_bundle_version v = z2ui5_cl_ui5f_preload=>cc_hash TRANSPORTING NO FIELDS.
-      temp233 = sy-subrc.
-      DATA temp32 TYPE xsdboolean.
-      temp32 = boolc( temp233 = 0 ).
-      result = temp32. "#EC CI_SORTSEQ
+      temp270 = sy-subrc.
+      DATA temp37 TYPE xsdboolean.
+      temp37 = boolc( temp270 = 0 ).
+      result = temp37. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
@@ -23897,62 +25442,59 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " addon gives for the name: its libraries are asked for by it (the
     " addon generates each URL with the digest of the file), its controls
     " without one, which revalidates.
-    IF _is_cci_request( it_params ) = abap_true.
+    IF lv_kind = c_bundle_cci.
       DATA lv_cci_hash TYPE string.
       lv_cci_hash = _cci_call( iv_method = `HASH`
                                      iv_name   = _cci_name( it_params ) ).
-      DATA temp234 LIKE sy-subrc.
+      DATA temp271 LIKE sy-subrc.
       READ TABLE it_params WITH KEY n = c_bundle_version v = lv_cci_hash TRANSPORTING NO FIELDS.
-      temp234 = sy-subrc.
-      DATA temp33 TYPE xsdboolean.
-      temp33 = boolc( lv_cci_hash IS NOT INITIAL AND temp234 = 0 ).
-      result = temp33. "#EC CI_SORTSEQ
+      temp271 = sy-subrc.
+      DATA temp38 TYPE xsdboolean.
+      temp38 = boolc( lv_cci_hash IS NOT INITIAL
+AND temp271 = 0 ).
+      result = temp38. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
-    " the one parameter with the one value - the hash is lower-case hex
-    DATA temp235 LIKE sy-subrc.
+    " the one parameter with the one value - the hash is lower-case hex.
+    " The frontend bundle only: the devtools bundle has no version to be
+    " asked by, whatever else its URL carries
+    DATA temp272 LIKE sy-subrc.
     READ TABLE it_params WITH KEY n = c_bundle_param v = z2ui5_cl_ui5f_preload=>build_hash TRANSPORTING NO FIELDS.
-    temp235 = sy-subrc.
-    DATA temp34 TYPE xsdboolean.
-    temp34 = boolc( temp235 = 0 ).
-    result = temp34. "#EC CI_SORTSEQ
+    temp272 = sy-subrc.
+    DATA temp39 TYPE xsdboolean.
+    temp39 = boolc( lv_kind = c_bundle_param
+AND temp272 = 0 ).
+    result = temp39. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
   METHOD _is_devtools_request.
 
     " the one parameter with the one value - see c_bundle_devtools
-    DATA temp236 LIKE sy-subrc.
-    READ TABLE it_params WITH KEY n = c_bundle_param v = c_bundle_devtools TRANSPORTING NO FIELDS.
-    temp236 = sy-subrc.
-    DATA temp35 TYPE xsdboolean.
-    temp35 = boolc( temp236 = 0 ).
-    result = temp35. "#EC CI_SORTSEQ
+    DATA temp40 TYPE xsdboolean.
+    temp40 = boolc( _bundle_kind( it_params ) = c_bundle_devtools ).
+    result = temp40.
 
   ENDMETHOD.
 
   METHOD _is_cc_request.
 
-    " the one parameter with the one value - see c_bundle_cc
-    DATA temp237 LIKE sy-subrc.
-    READ TABLE it_params WITH KEY n = c_bundle_param v = c_bundle_cc TRANSPORTING NO FIELDS.
-    temp237 = sy-subrc.
-    DATA temp36 TYPE xsdboolean.
-    temp36 = boolc( temp237 = 0 ).
-    result = temp36. "#EC CI_SORTSEQ
+    " the one parameter with the one value - see c_bundle_cc - on a
+    " request that asks for no bundle ahead of it (_bundle_kind)
+    DATA temp41 TYPE xsdboolean.
+    temp41 = boolc( _bundle_kind( it_params ) = c_bundle_cc ).
+    result = temp41.
 
   ENDMETHOD.
 
   METHOD _is_cci_request.
 
-    " the one parameter with the one value - see c_bundle_cci
-    DATA temp238 LIKE sy-subrc.
-    READ TABLE it_params WITH KEY n = c_bundle_param v = c_bundle_cci TRANSPORTING NO FIELDS.
-    temp238 = sy-subrc.
-    DATA temp37 TYPE xsdboolean.
-    temp37 = boolc( temp238 = 0 ).
-    result = temp37. "#EC CI_SORTSEQ
+    " the one parameter with the one value - see c_bundle_cci - on a
+    " request that asks for no bundle ahead of it (_bundle_kind)
+    DATA temp42 TYPE xsdboolean.
+    temp42 = boolc( _bundle_kind( it_params ) = c_bundle_cci ).
+    result = temp42.
 
   ENDMETHOD.
 
@@ -23972,9 +25514,9 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
       RETURN.
     ENDIF.
     lv_len = lv_len - 4.
-    DATA temp38 TYPE xsdboolean.
-    temp38 = boolc( lv_name+lv_len(4) = `.css` ).
-    result = temp38.
+    DATA temp43 TYPE xsdboolean.
+    temp43 = boolc( lv_name+lv_len(4) = `.css` ).
+    result = temp43.
 
   ENDMETHOD.
 
@@ -24170,10 +25712,10 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " not ask either (devtools/DevTools.js); this is the half that holds
     " when it has not heard of the switch yet. An exit that raises ends in
     " the 500 of _dispatch - closed, like every other reader of it.
-    DATA temp239 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp239.
-    DATA ls_config_post LIKE temp239.
-    ls_config_post = temp239.
+    DATA temp273 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp273.
+    DATA ls_config_post LIKE temp273.
+    ls_config_post = temp273.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
     IF ls_config_post-check_hide_error_details = abap_true.
       result-body          = `Forbidden`.
@@ -24334,23 +25876,22 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
       lo_handler = mo_handler.
       lo_handler->mv_request_json = body.
     ELSE.
-      DATA temp240 TYPE string.
-      temp240 = body.
-      CREATE OBJECT lo_handler EXPORTING VAL = temp240.
+      DATA temp274 TYPE string.
+      temp274 = body.
+      CREATE OBJECT lo_handler EXPORTING VAL = temp274.
       " a stateless request starts in a new internal session: no container
       " of an earlier request is buffered there, the app comes back from
       " the draft store
       z2ui5_cl_ui5_app_cont=>db_load_buffer_clear( ).
     ENDIF.
-    DATA temp39 TYPE xsdboolean.
-    temp39 = boolc( mo_handler IS BOUND ).
-    lo_handler->mv_session_sticky = temp39.
+    DATA temp44 TYPE xsdboolean.
+    temp44 = boolc( mo_handler IS BOUND ).
+    lo_handler->mv_session_sticky = temp44.
     lo_handler->mo_app_start = app.
     mo_last = lo_handler.
 
-    " a held handler answers the next request from the action it holds, so
-    " a failed request puts back the one it started with, its queues
-    " cleared, and the sticky flag the app may have switched meanwhile
+    " a held handler that fails puts back the action it started with
+    " (z2ui5_cl_ui5_handler->session_roll_back)
     DATA lo_action_before LIKE lo_handler->mo_action.
     lo_action_before = lo_handler->mo_action.
     TRY.
@@ -24358,24 +25899,16 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
       CLEANUP.
         CLEAR lo_handler->mo_app_start.
         IF mo_handler IS BOUND.
-          lo_handler->mo_action = lo_action_before.
-          CLEAR lo_handler->mo_action->ms_next.
-          IF lo_action_before->mo_app IS BOUND.
-            lo_action_before->mo_app->mv_check_sticky = lo_action_before->mv_check_sticky_start.
-          ENDIF.
+          lo_handler->session_roll_back( lo_action_before ).
         ENDIF.
     ENDTRY.
     CLEAR lo_handler->mo_app_start.
 
-    TRY.
-        IF lo_handler->mo_action->mo_app->mv_check_sticky = abap_true.
-          mo_handler = lo_handler.
-        ELSE.
-          CLEAR mo_handler.
-        ENDIF.
-      CATCH cx_root.
-        CLEAR mo_handler.
-    ENDTRY.
+    IF lo_handler->check_session_keep( ) = abap_true.
+      mo_handler = lo_handler.
+    ELSE.
+      CLEAR mo_handler.
+    ENDIF.
 
   ENDMETHOD.
   METHOD get_app.
@@ -24384,9 +25917,9 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA temp241 TYPE REF TO z2ui5_if_app.
-        temp241 ?= mo_last->mo_action->mo_app->mo_app.
-        result = temp241.
+        DATA temp275 TYPE REF TO z2ui5_if_app.
+        temp275 ?= mo_last->mo_action->mo_app->mo_app.
+        result = temp275.
       CATCH cx_root ##NO_HANDLER.
         " a request that failed before an app was there
     ENDTRY.
@@ -24394,17 +25927,17 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
   ENDMETHOD.
   METHOD check_sticky.
 
-    DATA temp40 TYPE xsdboolean.
-    temp40 = boolc( mo_handler IS BOUND ).
-    result = temp40.
+    DATA temp45 TYPE xsdboolean.
+    temp45 = boolc( mo_handler IS BOUND ).
+    result = temp45.
 
   ENDMETHOD.
   METHOD draft_check.
 
-    DATA temp242 TYPE string.
-    temp242 = id.
+    DATA temp276 TYPE string.
+    temp276 = id.
     DATA lv_id TYPE string.
-    lv_id = condense( temp242 ).
+    lv_id = condense( temp276 ).
     IF lv_id IS INITIAL.
       RETURN.
     ENDIF.
@@ -24413,10 +25946,10 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
   ENDMETHOD.
   METHOD draft_read.
 
-    DATA temp243 TYPE string.
-    temp243 = id.
+    DATA temp277 TYPE string.
+    temp277 = id.
     DATA lo_cont TYPE REF TO z2ui5_cl_ui5_app_cont.
-    lo_cont = z2ui5_cl_ui5_app_cont=>db_load( condense( temp243 ) ).
+    lo_cont = z2ui5_cl_ui5_app_cont=>db_load( condense( temp277 ) ).
     result-app   = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_cont->mo_app ).
     result-model = lo_cont->model_json_stringify( ).
 
@@ -24443,9 +25976,10 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " only the initial boot value and would otherwise always win over
         " it. The route's draft restores the exact preserved app state; when
         " it is absent or expired the app starts fresh from the class.
-        " Without a route the app comes from the query, and the draft from
-        " an app-state link ('#/z2ui5-xapp-state=<DRAFTID>') if the hash was
-        " one - only that one is the app's opt-in to the app-state hash.
+        " Without a route the app comes from the query. The app state's link
+        " is a route as well (z2ui5_if_client~app_state_get_href); its former
+        " format '#/z2ui5-xapp-state=<DRAFTID>' is read no more since
+        " 2026-12-14 and starts the app the query names, fresh.
         IF result-s_front-s_route-app IS NOT INITIAL.
           result-s_control-app_start       = z2ui5_cl_ui5_util_context=>c_trim_upper( result-s_front-s_route-app ).
           result-s_control-app_start_draft = z2ui5_cl_ui5_util_context=>c_trim_upper( result-s_front-s_route-draft ).
@@ -24453,11 +25987,6 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
           result-s_control-app_start       =
             request_app_start( iv_search    = result-s_front-search
                                io_comp_data = result-s_front-o_comp_data ).
-          result-s_control-app_start_draft =
-            z2ui5_cl_ui5_util_context=>c_trim_upper( result-s_front-s_route-app_state ).
-          DATA temp41 TYPE xsdboolean.
-          temp41 = boolc( result-s_control-app_start_draft IS NOT INITIAL ).
-          result-s_control-check_app_state = temp41.
         ENDIF.
 
         DATA x TYPE REF TO cx_root.
@@ -24497,23 +26026,23 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp244 TYPE REF TO z2ui5_if_ui5_ajs.
-    temp244 ?= z2ui5_cl_ui5_ajs=>parse( val ).
-    DATA lo_ajson LIKE temp244.
-    lo_ajson = temp244.
+    DATA temp278 TYPE REF TO z2ui5_if_ui5_ajs.
+    temp278 ?= z2ui5_cl_ui5_ajs=>parse( val ).
+    DATA lo_ajson LIKE temp278.
+    lo_ajson = temp278.
 
     " standalone requests arrive wrapped as { "value": <payload> } (see
     " bundle/webapp/core/Server.js), launchpad/gateway proxies may strip the
     " envelope - a keyed lookup detects it, slicing the whole tree only to
     " unwrap it would walk and copy every node of the request
-    DATA temp245 TYPE string.
+    DATA temp279 TYPE string.
     IF lo_ajson->exists( `/value` ) = abap_true.
-      temp245 = `/value`.
+      temp279 = `/value`.
     ELSE.
-      CLEAR temp245.
+      CLEAR temp279.
     ENDIF.
-    DATA lv_root LIKE temp245.
-    lv_root = temp245.
+    DATA lv_root LIKE temp279.
+    lv_root = temp279.
 
     " the whole view model is transported back under the MODEL container
     " (symmetric to the response); the frontend ships only the edited delta.
@@ -24526,7 +26055,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " contract). The one slice left is the launchpad ComponentData, taken
     " only when a request carries it (request_parse_config)
     DATA lv_model_path TYPE string.
-    lv_model_path = lv_root && `/MODEL`.
+    lv_model_path = |{ lv_root }/MODEL|.
     IF lo_ajson->exists( lv_model_path ) = abap_true.
       result-o_model    = lo_ajson.
       result-model_path = lv_model_path.
@@ -24544,7 +26073,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " model carries next to it; a missing node leaves its field initial, as
     " to_abap( ) with iv_corresponding would
     DATA lv_front TYPE string.
-    lv_front = lv_root && `/S_FRONT`.
+    lv_front = |{ lv_root }/S_FRONT|.
 
     " valid JSON without an S_FRONT container (health-check POST, rewrapping
     " proxy) - return the empty result so main_begin takes its system-startup
@@ -24554,6 +26083,8 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     ENDIF.
 
     result-s_front-id          = lo_ajson->get_string( lv_front && `/ID` ).
+    result-cell_patch          = lo_ajson->get_boolean( lv_front && `/CELL_PATCH` ).
+    result-model_base          = lo_ajson->get_string( lv_front && `/MODEL_BASE` ).
     result-s_front-event       = lo_ajson->get_string( lv_front && `/EVENT` ).
     result-s_front-hash        = lo_ajson->get_string( lv_front && `/HASH` ).
     result-s_front-origin      = lo_ajson->get_string( lv_front && `/ORIGIN` ).
@@ -24563,7 +26094,6 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " - absent on an event roundtrip and whenever the hash names nothing
     result-s_front-s_route-app       = lo_ajson->get_string( lv_front && `/ROUTE/APP` ).
     result-s_front-s_route-draft     = lo_ajson->get_string( lv_front && `/ROUTE/DRAFT` ).
-    result-s_front-s_route-app_state = lo_ajson->get_string( lv_front && `/ROUTE/APP_STATE` ).
     result-s_front-t_event_arg = request_parse_event_args( io_json  = lo_ajson
                                                            iv_front = lv_front ).
 
@@ -24578,7 +26108,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     result-s_front-check_timer = lo_ajson->get_boolean( lv_front && `/TIMER` ).
 
     DATA lv_config TYPE string.
-    lv_config = lv_front && `/CONFIG`.
+    lv_config = |{ lv_front }/CONFIG|.
     IF lo_ajson->exists( lv_config ) = abap_true.
       request_parse_config( EXPORTING io_json   = lo_ajson
                                       iv_config = lv_config
@@ -24603,7 +26133,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " another type, which is what the frontend never sends: the numbers are
     " numbers (Device.resize, the caret, scrollTop) and the flags booleans
     DATA lv_device TYPE string.
-    lv_device = iv_config && `/S_DEVICE`.
+    lv_device = |{ iv_config }/S_DEVICE|.
     cs_front-s_device-system          = io_json->get_string( lv_device && `/SYSTEM` ).
     cs_front-s_device-orientation     = io_json->get_string( lv_device && `/ORIENTATION` ).
     cs_front-s_device-browser-name    = io_json->get_string( lv_device && `/BROWSER/NAME` ).
@@ -24619,7 +26149,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     cs_front-s_device-support-retina  = io_json->get_boolean( lv_device && `/SUPPORT/RETINA` ).
 
     DATA lv_focus TYPE string.
-    lv_focus = iv_config && `/S_FOCUS`.
+    lv_focus = |{ iv_config }/S_FOCUS|.
     cs_front-s_focus-id              = io_json->get_string( lv_focus && `/ID` ).
     cs_front-s_focus-selection_start = request_get_int( io_json = io_json
                                                         iv_path = lv_focus && `/SELECTION_START` ).
@@ -24627,7 +26157,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
                                                         iv_path = lv_focus && `/SELECTION_END` ).
 
     DATA lv_scroll TYPE string.
-    lv_scroll = iv_config && `/S_SCROLL`.
+    lv_scroll = |{ iv_config }/S_SCROLL|.
     cs_front-s_scroll-main    = scroll_pos_read( io_json = io_json
                                                  iv_path = lv_scroll && `/MAIN` ).
     cs_front-s_scroll-nest    = scroll_pos_read( io_json = io_json
@@ -24640,7 +26170,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
                                                  iv_path = lv_scroll && `/POPOVER` ).
 
     DATA lv_ui5 TYPE string.
-    lv_ui5 = iv_config && `/S_UI5`.
+    lv_ui5 = |{ iv_config }/S_UI5|.
     cs_front-s_ui5-version         = io_json->get_string( lv_ui5 && `/VERSION` ).
     cs_front-s_ui5-build_timestamp = io_json->get_string( lv_ui5 && `/BUILDTIMESTAMP` ).
     cs_front-s_ui5-gav             = io_json->get_string( lv_ui5 && `/GAV` ).
@@ -24734,9 +26264,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
           INSERT lo_front->slice( |/T_EVENT_ARG/{ lv_arg_index }| )->stringify( ) INTO TABLE result.
         WHEN z2ui5_if_ui5_ajs_types=>node_type-boolean.
           " the string a boolean node became on the to_abap path: X or empty
-          DATA temp246 LIKE LINE OF result.
-          temp246 = io_json->get_boolean( lv_arg_path ).
-          INSERT temp246 INTO TABLE result.
+          DATA temp280 LIKE LINE OF result.
+          temp280 = io_json->get_boolean( lv_arg_path ).
+          INSERT temp280 INTO TABLE result.
         WHEN OTHERS.
           INSERT io_json->get_string( lv_arg_path ) INTO TABLE result.
       ENDCASE.
@@ -24844,28 +26374,28 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     DATA lt_param TYPE z2ui5_cl_ui5_util_context=>ty_t_name_value.
     lt_param = z2ui5_cl_ui5_util_context=>url_param_get_tab( search ).
     DELETE lt_param WHERE n = `app_start`.
-    DATA temp247 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
-    CLEAR temp247.
-    temp247-n = `app_start`.
-    temp247-v = to_lower( classname ).
-    INSERT temp247 INTO TABLE lt_param.
+    DATA temp281 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
+    CLEAR temp281.
+    temp281-n = `app_start`.
+    temp281-v = to_lower( classname ).
+    INSERT temp281 INTO TABLE lt_param.
 
     " only the launchpad shell part of the hash survives into the link; the
     " raw location hash is this caller's input, so a bare intent counts as
     " shell (see hash_get_shell_part's parameter comment)
-    DATA temp248 TYPE string.
-    temp248 = hash.
+    DATA temp282 TYPE string.
+    temp282 = hash.
     DATA lv_shell TYPE string.
-    lv_shell = hash_get_shell_part( iv_hash             = temp248
+    lv_shell = hash_get_shell_part( iv_hash             = temp282
                                           check_bare_is_shell = abap_true ).
-    DATA temp249 TYPE string.
+    DATA temp283 TYPE string.
     IF lv_shell IS NOT INITIAL.
-      temp249 = |#{ lv_shell }|.
+      temp283 = |#{ lv_shell }|.
     ELSE.
-      CLEAR temp249.
+      CLEAR temp283.
     ENDIF.
-    DATA lv_hash LIKE temp249.
-    lv_hash = temp249.
+    DATA lv_hash LIKE temp283.
+    lv_hash = temp283.
 
     result = |{ origin }{ pathname }?| && z2ui5_cl_ui5_util_context=>url_param_create_url( lt_param ) && lv_hash.
 
@@ -24877,10 +26407,10 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " the shared upper-case mapping, not one built here: it is stateless,
         " and this method runs once per response - see
         " z2ui5_cl_ui5_util_json_fl, which holds the one instance
-        DATA temp250 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp250 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-        DATA li_ajson_result LIKE temp250.
-        li_ajson_result = temp250.
+        DATA temp284 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp284 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+        DATA li_ajson_result LIKE temp284.
+        li_ajson_result = temp284.
 
         " Every field by name. The generic conversion of the structure wrote
         " its two references as well - "O_VIEWS":null,"O_NAV":null on every
@@ -24927,13 +26457,24 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " than carrying an empty object. Most round-trips are events that
         " change nothing bound, so this is the common case, and the frontend
         " reads a missing MODEL exactly as it read the empty one.
-        DATA temp251 TYPE string.
-        IF val-model IS INITIAL OR val-model = `{}`.
-          temp251 = |\{"S_FRONT":{ lv_frontend }\}|.
+        DATA temp285 TYPE string.
+        IF val-model_cells IS NOT INITIAL.
+          temp285 = `,"CELLS":{` && val-model_cells && `}`.
         ELSE.
-          temp251 = |\{"S_FRONT":{ lv_frontend },"MODEL":{ val-model }\}|.
+          CLEAR temp285.
         ENDIF.
-        result = temp251.
+        DATA lv_cells LIKE temp285.
+        lv_cells = temp285.
+        DATA temp286 TYPE string.
+        IF ( val-model IS INITIAL OR val-model = `{}` ) AND lv_cells IS INITIAL.
+          temp286 = |\{"S_FRONT":{ lv_frontend }\}|.
+        ELSEIF val-model_base IS NOT INITIAL.
+          temp286 = |\{"S_FRONT":{ lv_frontend },"MODEL_PATCH":\{| &&
+|"BASE_ID":"{ z2ui5_cl_ui5_util_context=>c_escape_json( val-model_base ) }","SET":{ val-model }{ lv_cells }\}\}|.
+        ELSE.
+          temp286 = |\{"S_FRONT":{ lv_frontend },"MODEL":{ val-model }\}|.
+        ENDIF.
+        result = temp286.
 
         " the one door to the browser's JSON.parse: a raw U+0001 in a bound
         " value would make it refuse the whole response - see escape_controls
@@ -24993,9 +26534,13 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " here, as the success path would have, before the monitor runs (a
         " monitor that commits its log entry then commits nothing of the
         " app) and whether or not one is installed. Never for a sticky app,
-        " whose LUW the framework does not touch on the error path. Guarded:
-        " a failure in main_begin leaves no action or app behind
-        IF mo_action IS BOUND AND mo_action->mo_app IS BOUND AND mo_action->mo_app->mv_check_sticky = abap_false.
+        " whose LUW the framework does not touch on the error path. "Sticky"
+        " is the state the REQUEST started in, not the container's flag: the
+        " app may have called set_session_stateful( ) in the very main( ) that
+        " raised, and a 500 never switches the session - an app that switched
+        " it on and then raised kept its writes for the implicit commit, one
+        " that switched it off rolled back the LUW of its sticky session
+        IF mv_session_sticky = abap_false.
           z2ui5_cl_ui5_util_context=>db_rollback( ).
         ENDIF.
         monitor_notify( lx_error ).
@@ -25010,6 +26555,23 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     result-status_code = 200.
     result-status_reason = `OK`.
 
+    " A request that started in a stateful session and is answered by a
+    " container whose flag is down, with no switch on the way: an app
+    " start inside the session - Back/Forward restoring a route, a hash
+    " edited by hand, the start page - whose app never touched the switch.
+    " The host drops its handler for such a container (check_session_keep),
+    " so nothing holds the session any more; left as it was, the server
+    " kept it stateful - the locks and the roll area of the app that was
+    " left - until it timed out, and no later set_session_stateful(
+    " abap_false ) could reach it, every following request starting
+    " stateless. The server is told here what the host is about to do
+    IF mv_session_sticky = abap_true
+        AND result-s_stateful-switched = abap_false
+        AND check_session_keep( ) = abap_false.
+      result-s_stateful-active   = 0.
+      result-s_stateful-switched = abap_true.
+    ENDIF.
+
     " after the draft save (main_end_save) and its commit - see the LUW note
     " on z2ui5_if_ui5_monitor
     monitor_notify( ).
@@ -25018,6 +26580,34 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " this roundtrip's queues and intents may leak into it
     CLEAR mo_action->ms_next.
     release_roundtrip( ).
+
+  ENDMETHOD.
+
+  METHOD session_roll_back.
+
+    IF io_action_before IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    mo_action = io_action_before.
+    CLEAR mo_action->ms_next.
+    " the state the FAILED request started in is the session's
+    " (mv_session_sticky), which the host sets before every main( ). Not the
+    " start state of the action put back: that one is the request BEFORE
+    " this one, and for the roundtrip that switched the session on it reads
+    " abap_false - the first failure after set_session_stateful( ) then
+    " dropped the handler of a session the server still held stateful
+    IF mo_action->mo_app IS BOUND.
+      mo_action->mo_app->mv_check_sticky = mv_session_sticky.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD check_session_keep.
+
+    IF mo_action IS NOT BOUND OR mo_action->mo_app IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    result = mo_action->mo_app->mv_check_sticky.
 
   ENDMETHOD.
 
@@ -25084,25 +26674,25 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     DATA lv_app_start TYPE string.
     lv_app_start = z2ui5_cl_ui5_action=>app_start_safe( ms_request-s_control-app_start ).
 
-    DATA temp252 TYPE string.
+    DATA temp287 TYPE string.
     IF lv_app IS NOT INITIAL.
-      temp252 = | in app { lv_app }|.
+      temp287 = | in app { lv_app }|.
     ELSE.
-      CLEAR temp252.
+      CLEAR temp287.
     ENDIF.
-    DATA temp13 TYPE string.
+    DATA temp19 TYPE string.
     IF mv_request_parsed = abap_false.
-      temp13 = |, request not parsed|.
+      temp19 = |, request not parsed|.
     ELSEIF lv_event IS NOT INITIAL.
-      temp13 = |, event { lv_event }|.
+      temp19 = |, event { lv_event }|.
     ELSE.
-      temp13 = |, no event (initial rendering)|.
+      temp19 = |, no event (initial rendering)|.
     ENDIF.
-    DATA temp3 TYPE string.
+    DATA temp4 TYPE string.
     IF lv_draft IS NOT INITIAL.
-      temp3 = |, draft { lv_draft }|.
+      temp4 = |, draft { lv_draft }|.
     ELSE.
-      CLEAR temp3.
+      CLEAR temp4.
     ENDIF.
     DATA temp1 TYPE string.
     IF lv_app_start IS NOT INITIAL.
@@ -25117,9 +26707,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       CLEAR temp2.
     ENDIF.
     result = |Request failed| &&
-             temp252 &&
-             temp13 &&
-             temp3 &&
+             temp287 &&
+             temp19 &&
+             temp4 &&
              temp1 &&
              temp2.
 
@@ -25190,6 +26780,13 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " parse failure with that roundtrip's event and draft
     CLEAR mv_request_parsed.
     ms_request = request_json_to_abap( mv_request_json ).
+    " Legacy JSON offers retain their explicit base and stale-base checks.
+    IF ms_request-model_base IS INITIAL AND ( mv_model_patch = `cells` OR mv_model_patch = `roots` ).
+      ms_request-model_base = ms_request-s_front-id.
+      DATA temp46 TYPE xsdboolean.
+      temp46 = boolc( mv_model_patch = `cells` ).
+      ms_request-cell_patch = temp46.
+    ENDIF.
     mv_request_parsed = abap_true.
 
     IF ms_request-s_front-id IS NOT INITIAL.
@@ -25223,9 +26820,11 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
   METHOD launchpad_derive.
 
-    DATA temp42 TYPE xsdboolean.
-    temp42 = boolc( ms_request-s_front-search CS `scenario=LAUNCHPAD` OR ms_request-s_front-pathname CS `/ui2/flp` OR ms_request-s_front-pathname CS `test/flpSandbox` ).
-    ms_request-s_control-check_launchpad = temp42.
+    DATA temp47 TYPE xsdboolean.
+    temp47 = boolc( ms_request-s_front-search CS `scenario=LAUNCHPAD`
+OR ms_request-s_front-pathname CS `/ui2/flp`
+OR ms_request-s_front-pathname CS `test/flpSandbox` ).
+    ms_request-s_control-check_launchpad = temp47.
 
   ENDMETHOD.
 
@@ -25281,14 +26880,15 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " launchpad ComponentData travels on its own session cadence, so a
       " block-carrying request WITHOUT it must not wipe what the draft
       " stored - the IF below only overwrites when the request carries one
-      CLEAR mo_action->mo_app->ms_session.
-      mo_action->mo_app->ms_session-s_ui5 = ms_request-s_front-s_ui5.
+      " So the block's own five fields are assigned one by one and the two
+      " kept ones are simply not touched. A VALUE #( ) naming them from
+      " the structure it is assigned to does NOT keep them: the target is
+      " cleared before its operands are evaluated, and both arrived empty
+      mo_action->mo_app->ms_session-s_ui5    = ms_request-s_front-s_ui5.
       mo_action->mo_app->ms_session-s_device = ms_request-s_front-s_device.
-      mo_action->mo_app->ms_session-origin = ms_request-s_front-origin.
+      mo_action->mo_app->ms_session-origin   = ms_request-s_front-origin.
       mo_action->mo_app->ms_session-pathname = ms_request-s_front-pathname.
-      mo_action->mo_app->ms_session-search = ms_request-s_front-search.
-      mo_action->mo_app->ms_session-comp_data = mo_action->mo_app->ms_session-comp_data.
-      mo_action->mo_app->ms_session-nav_mode_sent = mo_action->mo_app->ms_session-nav_mode_sent.
+      mo_action->mo_app->ms_session-search   = ms_request-s_front-search.
       IF ms_request-s_front-o_comp_data IS BOUND.
         TRY.
             mo_action->mo_app->ms_session-comp_data = ms_request-s_front-o_comp_data->stringify( ).
@@ -25343,8 +26943,8 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     ENDIF.
 
     ajson->touch_array( path ).
-    DATA temp253 LIKE LINE OF t_action.
-    DATA lr_action LIKE REF TO temp253.
+    DATA temp288 LIKE LINE OF t_action.
+    DATA lr_action LIKE REF TO temp288.
     LOOP AT t_action REFERENCE INTO lr_action.
       ajson->push( iv_path = path
                    iv_val  = lr_action->o_json ).
@@ -25353,6 +26953,16 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD main_end_nav.
+
+    " An app whose app state is active routes in KEEP mode (app_state_set_active
+    " sets both since 2026-12-14). A draft saved before that carries only the
+    " flag - it gets the mode here, and the re-send below writes the route
+    " into the URL
+    IF mo_action->mo_app->mv_app_state_active = abap_true
+        AND mo_action->mo_app->mv_nav_mode <> z2ui5_if_client=>cs_nav_mode-keep
+        AND mo_action->ms_next-s_nav-set_nav_routing IS INITIAL.
+      mo_action->mo_app->mv_nav_mode = z2ui5_if_client=>cs_nav_mode-keep.
+    ENDIF.
 
     " Hash routing is configured once and then belongs to the app, not to the
     " session: re-send the app's own mode whenever this roundtrip did not set
@@ -25401,18 +27011,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       mo_action->mo_app->ms_session-nav_mode_sent = mo_action->ms_next-s_nav-set_nav_routing.
     ENDIF.
 
-    " The app-state hash is the same kind of intent as the routing mode, and
-    " needs the same treatment: the frontend syncs the URL on EVERY response
-    " (View1 -> Router.sync), and Router reads a missing setAppStateActive as
-    " "clear the hash". So a flag that lives only on ms_next - which is
-    " per-request - holds for exactly one response: opening a bookmarked
-    " z2ui5-xapp-state URL would restore the draft, and the next event drop
-    " the hash again. Re-assert what the app asked for unless this roundtrip
-    " already said something itself.
-    IF mo_action->ms_next-s_nav-set_app_state_active = abap_false
-        AND mo_action->mo_app->mv_app_state_active = abap_true.
-      mo_action->ms_next-s_nav-set_app_state_active = abap_true.
-    ENDIF.
+    " There is no NAV option of the app state's own: it is KEEP routing
+    " (above). Until 2026-12-14 it was setAppStateActive, re-asserted here
+    " with every response.
 
   ENDMETHOD.
 
@@ -25432,10 +27033,11 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " - a declaration other than the one last sent (ms_timer_sent).
     " An unchanged running timer sends nothing, so a tick that changed
     " nothing still answers with the draft it continued (main_end_reuse).
+    " The frontend is created where an event is queued, not up here: this
+    " runs at the end of every roundtrip, nearly all of them have no timer,
+    " and a frontend brings an event service with it
     DATA lo_app LIKE mo_action->mo_app.
     lo_app = mo_action->mo_app.
-    DATA lo_front TYPE REF TO z2ui5_cl_ui5_frontend.
-    CREATE OBJECT lo_front TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
 
     IF lo_app->ms_timer IS INITIAL.
       " no timer: stop the one this app had running, and the one
@@ -25445,17 +27047,19 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " same roundtrip still wins
       IF lo_app->ms_timer_sent IS NOT INITIAL
           OR mo_action->ms_next-check_timer_end = abap_true.
-        lo_front->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
+        DATA temp289 TYPE REF TO z2ui5_cl_ui5_frontend.
+        CREATE OBJECT temp289 TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
+        temp289->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
         DATA ls_stop TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
-        FIELD-SYMBOLS <temp14> LIKE LINE OF mo_action->ms_next-s_action-t_custom.
-        DATA temp15 LIKE sy-tabix.
-        temp15 = sy-tabix.
-        READ TABLE mo_action->ms_next-s_action-t_custom INDEX lines( mo_action->ms_next-s_action-t_custom ) ASSIGNING <temp14>.
-        sy-tabix = temp15.
+        FIELD-SYMBOLS <temp20> LIKE LINE OF mo_action->ms_next-s_action-t_custom.
+        DATA temp21 LIKE sy-tabix.
+        temp21 = sy-tabix.
+        READ TABLE mo_action->ms_next-s_action-t_custom INDEX lines( mo_action->ms_next-s_action-t_custom ) ASSIGNING <temp20>.
+        sy-tabix = temp21.
         IF sy-subrc <> 0.
           ASSERT 1 = 0.
         ENDIF.
-        ls_stop = <temp14>.
+        ls_stop = <temp20>.
         DELETE mo_action->ms_next-s_action-t_custom INDEX lines( mo_action->ms_next-s_action-t_custom ).
         INSERT ls_stop INTO mo_action->ms_next-s_action-t_custom INDEX 1.
         CLEAR lo_app->ms_timer_sent.
@@ -25469,22 +27073,25 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp254 TYPE string_table.
-    CLEAR temp254.
-    INSERT lo_app->ms_timer-event INTO TABLE temp254.
-    DATA temp16 LIKE LINE OF temp254.
-    temp16 = |{ lo_app->ms_timer-delay_ms }|.
-    INSERT temp16 INTO TABLE temp254.
-    DATA temp17 TYPE string.
+    DATA temp290 TYPE string_table.
+    CLEAR temp290.
+    INSERT lo_app->ms_timer-event INTO TABLE temp290.
+    DATA temp22 LIKE LINE OF temp290.
+    temp22 = |{ lo_app->ms_timer-delay_ms }|.
+    INSERT temp22 INTO TABLE temp290.
+    DATA temp23 TYPE string.
     IF lo_app->ms_timer-no_busy = abap_true.
-      temp17 = `X`.
+      temp23 = `X`.
     ELSE.
-      CLEAR temp17.
+      CLEAR temp23.
     ENDIF.
-    INSERT temp17 INTO TABLE temp254.
-    INSERT `X` INTO TABLE temp254.
-    lo_front->queue_app_event( val   = z2ui5_if_client=>cs_event-start_timer
-                               t_arg = temp254 ).
+    INSERT temp23 INTO TABLE temp290.
+    INSERT `X` INTO TABLE temp290.
+    DATA temp24 TYPE REF TO z2ui5_cl_ui5_frontend.
+    CREATE OBJECT temp24 TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
+    temp24->queue_app_event(
+        val   = z2ui5_if_client=>cs_event-start_timer
+        t_arg = temp290 ).
     lo_app->ms_timer_sent = lo_app->ms_timer.
 
   ENDMETHOD.
@@ -25512,13 +27119,15 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " later voided by a destroy (slot_reset) counts as no view.
     DATA lv_model TYPE string.
     lv_model = `{}`.
+    DATA lv_base TYPE string.
+    DATA lv_cells TYPE string.
     DATA lv_check_display TYPE abap_bool.
-    DATA temp18 LIKE sy-subrc.
+    DATA temp25 LIKE sy-subrc.
     READ TABLE mo_action->ms_next-t_action_front WITH KEY method = z2ui5_if_ui5_types=>cs_slot_action-display TRANSPORTING NO FIELDS.
-    temp18 = sy-subrc.
-    DATA temp43 TYPE xsdboolean.
-    temp43 = boolc( temp18 = 0 ).
-    lv_check_display = temp43. "#EC CI_SORTSEQ
+    temp25 = sy-subrc.
+    DATA temp48 TYPE xsdboolean.
+    temp48 = boolc( temp25 = 0 ).
+    lv_check_display = temp48. "#EC CI_SORTSEQ
     IF lv_check_display = abap_true.
       lv_model = mo_action->mo_app->model_json_stringify( ).
     ELSEIF mv_model_before_taken = abap_true.
@@ -25528,8 +27137,22 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " (main_snapshot_changed): the model is serialized only when it will
       " be sent. A change this app made and never pushed - it left through
       " nav_app_call, see mv_model_client_stale - counts as changed too
+      " Only a continuation of the exact loaded draft can use a patch.
+      " A live continuation must match the id before the action advanced it.
       IF mo_action->mo_app->mv_model_client_stale = abap_true
-          OR mo_action->mo_app->model_snapshot_changed( mt_model_before ) = abap_true.
+          OR ( ms_request-model_base IS NOT INITIAL AND ( ms_request-model_base <> ms_request-s_front-id
+          OR ( mo_action->mv_live_base IS NOT INITIAL AND mo_action->mv_live_base <> ms_request-model_base ) ) ).
+        lv_model = mo_action->mo_app->model_json_stringify( ).
+      ELSEIF ms_request-model_base IS NOT INITIAL AND ( mo_action->ms_loaded-id = ms_request-model_base
+          OR mo_action->mv_live_base = ms_request-model_base )
+          AND mo_action->ms_actual-t_model_skipped IS INITIAL
+          AND mo_action->ms_next-t_action_front IS INITIAL AND mo_action->ms_next-s_nav IS INITIAL.
+        mo_action->mo_app->model_update( EXPORTING it_before = mt_model_before
+                                                  is_request = ms_request
+                                       IMPORTING ev_model    = lv_model
+                                                 ev_base     = lv_base
+                                                 ev_cells    = lv_cells ).
+      ELSEIF mo_action->mo_app->model_snapshot_changed( mt_model_before ) = abap_true.
         lv_model = mo_action->mo_app->model_json_stringify( ).
       ENDIF.
     ENDIF.
@@ -25560,10 +27183,10 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " the request's POST config - the exit has usually answered it already
     " (the CSRF gate), then this is no call into customer code. Read before
     " the response is built: check_hide_error_details travels with it
-    DATA temp256 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp256.
-    DATA ls_config LIKE temp256.
-    ls_config = temp256.
+    DATA temp292 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp292.
+    DATA ls_config LIKE temp292.
+    ls_config = temp292.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
 
     CLEAR ms_response.
@@ -25573,6 +27196,8 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     ms_response-s_front-id = mo_action->mo_app->ms_draft-id.
     ms_response-s_front-app = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( mo_action->mo_app->mo_app ).
     ms_response-s_front-check_hide_error_details = ls_config-check_hide_error_details.
+    ms_response-model_cells = lv_cells.
+    ms_response-model_base = lv_base.
     ms_response-model = lv_model.
 
     mv_response = response_abap_to_json( ms_response ).
@@ -25623,9 +27248,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
   METHOD main_end_save.
 
-    DATA temp257 LIKE sy-subrc.
+    DATA temp293 LIKE sy-subrc.
     READ TABLE mo_action->mo_app->mt_draft_keep WITH KEY table_line = mo_action->mo_app->ms_draft-id TRANSPORTING NO FIELDS.
-    temp257 = sy-subrc.
+    temp293 = sy-subrc.
     IF mv_draft_reused = abap_true.
       " nothing to write - but cleanup( ) counts a draft's age from its
       " write, and a poll that finds nothing new for longer than
@@ -25643,7 +27268,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       mo_action->mo_app->db_save( ).
     ELSEIF mo_action->mo_app->mv_nav_mode = z2ui5_if_client=>cs_nav_mode-keep
         OR mo_action->mo_app->mv_app_state_active = abap_true
-        OR temp257 = 0. "#EC CI_SORTSEQ
+        OR temp293 = 0. "#EC CI_SORTSEQ
       " a sticky app whose route (KEEP) or app-state link carries this
       " draft id: the id is written into the URL and into copied links
       " either way, and without a saved draft every Back/Forward, reload or
@@ -25678,14 +27303,14 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
   METHOD main_process.
 
-    DATA temp258 TYPE REF TO z2ui5_if_client.
-    CREATE OBJECT temp258 TYPE z2ui5_cl_ui5_client EXPORTING ACTION = mo_action.
-    DATA li_client LIKE temp258.
-    li_client = temp258.
-    DATA temp259 TYPE REF TO z2ui5_if_app.
-    temp259 ?= mo_action->mo_app->mo_app.
-    DATA li_app LIKE temp259.
-    li_app = temp259.
+    DATA temp294 TYPE REF TO z2ui5_if_client.
+    CREATE OBJECT temp294 TYPE z2ui5_cl_ui5_client EXPORTING ACTION = mo_action.
+    DATA li_client LIKE temp294.
+    li_client = temp294.
+    DATA temp295 TYPE REF TO z2ui5_if_app.
+    temp295 ?= mo_action->mo_app->mo_app.
+    DATA li_app LIKE temp295.
+    li_app = temp295.
 
     " automatic model update: snapshot the bound values AFTER the incoming
     " client deltas were applied (factory_by_frontend) and BEFORE main( )
@@ -25703,7 +27328,12 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " every variant without it turns the saved pass into a FULL-MODEL PUSH
     " on every edit roundtrip whose main( ) changed nothing bound, which is
     " exactly the transfer the compare in main_end exists to suppress.
-    mt_model_before = mo_action->mo_app->model_snapshot( ).
+    " A stale client already needs a full push. Do not copy or compare
+    " its values, including on an intermediate app hop.
+    CLEAR mt_model_before.
+    IF mo_action->mo_app->mv_model_client_stale = abap_false.
+      mt_model_before = mo_action->mo_app->model_snapshot( ).
+    ENDIF.
     mv_model_before_taken = abap_true.
 
     IF mo_action->mo_app->mv_check_sticky = abap_false.
@@ -25752,7 +27382,8 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       " changed right before the hop would never reach the client. Remember
       " it on the app - the draft prepare_app_stack saves carries it - so the
       " roundtrip that brings the user back pushes the model
-      IF mo_action->mo_app->model_snapshot_changed( mt_model_before ) = abap_true.
+      IF mo_action->mo_app->mv_model_client_stale = abap_false
+          AND mo_action->mo_app->model_snapshot_changed( mt_model_before ) = abap_true.
         mo_action->mo_app->mv_model_client_stale = abap_true.
       ENDIF.
       mo_action = mo_action->factory_stack_call( ).
@@ -25823,6 +27454,13 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
     result-check_error = abap_true.
     result-error_text  = z2ui5_cx_ui5_util_error=>get_text_full( ix_error ).
+    " whose LUW it is on the error path is decided by the state the request
+    " STARTED in - the CATCH of main( ) rolls back by it - and not by the
+    " container's flag, which the app may have switched in the very main( )
+    " that raised: an app that switched the session off and failed still
+    " holds its uncommitted work (a monitor told "not sticky" would commit
+    " it), one that switched it on and failed was rolled back
+    result-check_sticky = mv_session_sticky.
 
     " the root cause is the innermost link - bounded like get_text_full's
     " walk, so a chain that loops cannot hold the request
@@ -25849,9 +27487,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     IF mv_request_parsed = abap_true.
       result-event          = context_info_cap( ms_request-s_front-event ).
       result-draft_id_prev  = context_info_cap( ms_request-s_front-id ).
-      DATA temp44 TYPE xsdboolean.
-      temp44 = boolc( ms_request-s_front-id IS INITIAL ).
-      result-check_start    = temp44.
+      DATA temp49 TYPE xsdboolean.
+      temp49 = boolc( ms_request-s_front-id IS INITIAL ).
+      result-check_start    = temp49.
       result-ms_client_prev = ms_request-s_front-ms_client_prev.
     ENDIF.
 
@@ -25895,14 +27533,14 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     cs_roundtrip-ms_main = z2ui5_cl_ui5_util_context=>time_diff_milliseconds( time_from = ms_monitor_time-loaded
                                                                              time_to    = ms_monitor_time-render_start ).
 
-    DATA temp260 TYPE timestampl.
+    DATA temp296 TYPE timestampl.
     IF ms_monitor_time-render_end IS INITIAL.
-      temp260 = iv_now.
+      temp296 = iv_now.
     ELSE.
-      temp260 = ms_monitor_time-render_end.
+      temp296 = ms_monitor_time-render_end.
     ENDIF.
-    DATA lv_render_end LIKE temp260.
-    lv_render_end = temp260.
+    DATA lv_render_end LIKE temp296.
+    lv_render_end = temp296.
     cs_roundtrip-ms_render = z2ui5_cl_ui5_util_context=>time_diff_milliseconds( time_from = ms_monitor_time-render_start
                                                                                time_to    = lv_render_end ).
 
@@ -25914,7 +27552,6 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   METHOD constructor.
 
     mo_action = action.
-    CREATE OBJECT mo_srv_event.
 
   ENDMETHOD.
   METHOD build_global_call.
@@ -25923,8 +27560,8 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         result = z2ui5_cl_ui5_ajs=>create_empty( ).
         result->touch_array( `/` ).
         " REFERENCE INTO - an argument can be a whole view XML
-        DATA temp261 LIKE LINE OF t_arg.
-        DATA lr_arg LIKE REF TO temp261.
+        DATA temp297 LIKE LINE OF t_arg.
+        DATA lr_arg LIKE REF TO temp297.
         LOOP AT t_arg REFERENCE INTO lr_arg.
           result->push( iv_path = `/`
                         iv_val  = lr_arg->* ).
@@ -25944,30 +27581,36 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   ENDMETHOD.
   METHOD queue_app.
 
-    DATA temp262 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
-    CLEAR temp262.
-    temp262-o_json = build_global_call( t_arg = t_arg opt = opt ).
-    INSERT temp262
+    DATA temp298 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
+    CLEAR temp298.
+    temp298-o_json = build_global_call( t_arg = t_arg opt = opt ).
+    INSERT temp298
            INTO TABLE mo_action->ms_next-s_action-t_custom.
 
   ENDMETHOD.
   METHOD queue_app_event.
 
-    DATA temp263 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
-    CLEAR temp263.
-    temp263-o_json = mo_srv_event->get_event_client_ajson( val = val view = view t_arg = t_arg ).
-    INSERT temp263
+    " created with the first event: a roundtrip builds several frontends
+    " (the client's, the slot teardowns of a navigation, the response's
+    " slots and intent), and nearly all of them queue none
+    IF mo_srv_event IS NOT BOUND.
+      CREATE OBJECT mo_srv_event.
+    ENDIF.
+    DATA temp299 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
+    CLEAR temp299.
+    temp299-o_json = mo_srv_event->get_event_client_ajson( val = val view = view t_arg = t_arg ).
+    INSERT temp299
            INTO TABLE mo_action->ms_next-s_action-t_custom.
 
   ENDMETHOD.
   METHOD slot_destroy.
 
     slot_reset( slot ).
-    DATA temp264 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
-    CLEAR temp264.
-    temp264-slot = slot.
-    temp264-method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
-    INSERT temp264
+    DATA temp300 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
+    CLEAR temp300.
+    temp300-slot = slot.
+    temp300-method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
+    INSERT temp300
            INTO TABLE mo_action->ms_next-t_action_front.
 
   ENDMETHOD.
@@ -25995,40 +27638,40 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         " model switch and page transition. An option the caller left alone
         " is absent, never sent as an empty value - so a frontend that knows
         " no transition reads a display exactly as before.
-        DATA temp265 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp265 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp265.
-        li_opt = temp265.
-        DATA temp266 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp266.
-        DATA temp267 LIKE LINE OF temp266.
-        temp267-name = `id`.
-        temp267-val = id.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `methodInsert`.
-        temp267-val = method_insert.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `methodDestroy`.
-        temp267-val = method_destroy.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `openById`.
-        temp267-val = open_by_id.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `switchDefaultModelPath`.
-        temp267-val = switch_default_model_path.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `switchDefaultModelAnnoUri`.
-        temp267-val = switch_default_model_anno_uri.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `transition`.
-        temp267-val = transition.
-        INSERT temp267 INTO TABLE temp266.
-        temp267-name = `appInstance`.
-        temp267-val = app_instance.
-        INSERT temp267 INTO TABLE temp266.
+        DATA temp301 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp301 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp301.
+        li_opt = temp301.
+        DATA temp302 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp302.
+        DATA temp303 LIKE LINE OF temp302.
+        temp303-name = `id`.
+        temp303-val = id.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `methodInsert`.
+        temp303-val = method_insert.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `methodDestroy`.
+        temp303-val = method_destroy.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `openById`.
+        temp303-val = open_by_id.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `switchDefaultModelPath`.
+        temp303-val = switch_default_model_path.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `switchDefaultModelAnnoUri`.
+        temp303-val = switch_default_model_anno_uri.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `transition`.
+        temp303-val = transition.
+        INSERT temp303 INTO TABLE temp302.
+        temp303-name = `appInstance`.
+        temp303-val = app_instance.
+        INSERT temp303 INTO TABLE temp302.
         set_opt_strings(
             json = li_opt
-            opt  = temp266 ).
+            opt  = temp302 ).
         set_opt_bool( json = li_opt
                       name = `transitionBack`
                       val  = transition_back ).
@@ -26036,13 +27679,13 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
                       name = `navBack`
                       val  = nav_back ).
 
-        DATA temp268 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
-        CLEAR temp268.
-        temp268-slot = slot.
-        temp268-method = z2ui5_if_ui5_types=>cs_slot_action-display.
-        temp268-xml = xml.
-        temp268-options = li_opt.
-        INSERT temp268
+        DATA temp304 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
+        CLEAR temp304.
+        temp304-slot = slot.
+        temp304-method = z2ui5_if_ui5_types=>cs_slot_action-display.
+        temp304-xml = xml.
+        temp304-options = li_opt.
+        INSERT temp304
                INTO TABLE mo_action->ms_next-t_action_front.
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -26064,8 +27707,8 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     TRY.
         result = z2ui5_cl_ui5_ajs=>create_empty( ).
         " REFERENCE INTO - a row carries the whole view XML
-        DATA temp269 LIKE LINE OF mo_action->ms_next-t_action_front.
-        DATA lr_action LIKE REF TO temp269.
+        DATA temp305 LIKE LINE OF mo_action->ms_next-t_action_front.
+        DATA lr_action LIKE REF TO temp305.
         LOOP AT mo_action->ms_next-t_action_front REFERENCE INTO lr_action.
           IF lr_action->method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
             result->set_boolean( iv_path = |/{ lr_action->slot }/DESTROY|
@@ -26098,40 +27741,37 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     TRY.
         " only what is actually set travels - an absent option reads exactly
         " like the empty value it would otherwise carry
-        DATA temp270 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp270 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp270.
-        li_opt = temp270.
-        set_opt_bool( json = li_opt
-                      name = `setAppStateActive`
-                      val  = ls_nav-set_app_state_active ).
+        DATA temp306 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp306 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp306.
+        li_opt = temp306.
         set_opt_bool( json = li_opt
                       name = `checkNavAppCall`
                       val  = ls_nav-check_nav_app_call ).
-        DATA temp271 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp271.
-        DATA temp272 LIKE LINE OF temp271.
-        temp272-name = `setPushState`.
-        temp272-val = ls_nav-set_push_state.
-        INSERT temp272 INTO TABLE temp271.
-        temp272-name = `setHashReplace`.
-        temp272-val = ls_nav-hash_replace.
-        INSERT temp272 INTO TABLE temp271.
-        temp272-name = `setNavRouting`.
-        temp272-val = ls_nav-set_nav_routing.
-        INSERT temp272 INTO TABLE temp271.
-        temp272-name = `setHashEvent`.
-        temp272-val = ls_nav-set_hash_listener.
-        INSERT temp272 INTO TABLE temp271.
-        temp272-name = `navAppCallPrevApp`.
-        temp272-val = ls_nav-nav_app_call_prev_app.
-        INSERT temp272 INTO TABLE temp271.
-        temp272-name = `navAppCallPrevId`.
-        temp272-val = ls_nav-nav_app_call_prev_id.
-        INSERT temp272 INTO TABLE temp271.
+        DATA temp307 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp307.
+        DATA temp308 LIKE LINE OF temp307.
+        temp308-name = `setPushState`.
+        temp308-val = ls_nav-set_push_state.
+        INSERT temp308 INTO TABLE temp307.
+        temp308-name = `setHashReplace`.
+        temp308-val = ls_nav-hash_replace.
+        INSERT temp308 INTO TABLE temp307.
+        temp308-name = `setNavRouting`.
+        temp308-val = ls_nav-set_nav_routing.
+        INSERT temp308 INTO TABLE temp307.
+        temp308-name = `setHashEvent`.
+        temp308-val = ls_nav-set_hash_listener.
+        INSERT temp308 INTO TABLE temp307.
+        temp308-name = `navAppCallPrevApp`.
+        temp308-val = ls_nav-nav_app_call_prev_app.
+        INSERT temp308 INTO TABLE temp307.
+        temp308-name = `navAppCallPrevId`.
+        temp308-val = ls_nav-nav_app_call_prev_id.
+        INSERT temp308 INTO TABLE temp307.
         set_opt_strings(
             json = li_opt
-            opt  = temp271 ).
+            opt  = temp307 ).
 
         " no nav intent this roundtrip - no section, the frontend's own
         " per-response sync covers the plain case (it injects the id itself)
@@ -26151,10 +27791,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   METHOD msg_toast.
 
     TRY.
-        DATA temp273 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp273 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp273.
-        li_opt = temp273.
+        DATA temp309 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp309 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp309.
+        li_opt = temp309.
 
         " Only what the app actually set travels. sap.m.MessageToast owns a
         " default for every option, and it applies its vertical lift ONLY
@@ -26174,14 +27814,14 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
 
         " sap.m.MessageToast is a global object, so the toast rides the
         " generic whitelisted global call
-        DATA temp274 TYPE string_table.
-        CLEAR temp274.
-        INSERT z2ui5_if_ui5_types=>cs_global_target-message_toast INTO TABLE temp274.
-        INSERT `show` INTO TABLE temp274.
-        DATA temp19 LIKE LINE OF temp274.
-        temp19 = text.
-        INSERT temp19 INTO TABLE temp274.
-        queue_app( t_arg = temp274
+        DATA temp310 TYPE string_table.
+        CLEAR temp310.
+        INSERT z2ui5_if_ui5_types=>cs_global_target-message_toast INTO TABLE temp310.
+        INSERT `show` INTO TABLE temp310.
+        DATA temp26 LIKE LINE OF temp310.
+        temp26 = text.
+        INSERT temp26 INTO TABLE temp310.
+        queue_app( t_arg = temp310
                    opt   = li_opt ).
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -26205,10 +27845,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     ENDIF.
 
     TRY.
-        DATA temp276 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp276 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp276.
-        li_opt = temp276.
+        DATA temp312 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp312 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp312.
+        li_opt = temp312.
 
         " only what the app actually set travels - every MessageBox method
         " carries its OWN defaults ( confirm's [OK, CANCEL], error's [CLOSE],
@@ -26220,33 +27860,33 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         " option object of a CONTROL_GLOBAL MESSAGE_BOX call - which is the
         " very object built here, so both ways meet in showBox( ). The icon
         " is a parameter: an app decides it
-        DATA temp277 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp277.
-        DATA temp278 LIKE LINE OF temp277.
-        temp278-name = `title`.
-        temp278-val = ls_msg-title.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `styleClass`.
-        temp278-val = styleclass.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `onClose`.
-        temp278-val = onclose.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `emphasizedAction`.
-        temp278-val = emphasizedaction.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `initialFocus`.
-        temp278-val = initialfocus.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `details`.
-        temp278-val = ls_msg-details.
-        INSERT temp278 INTO TABLE temp277.
-        temp278-name = `icon`.
-        temp278-val = icon.
-        INSERT temp278 INTO TABLE temp277.
+        DATA temp313 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp313.
+        DATA temp314 LIKE LINE OF temp313.
+        temp314-name = `title`.
+        temp314-val = ls_msg-title.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `styleClass`.
+        temp314-val = styleclass.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `onClose`.
+        temp314-val = onclose.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `emphasizedAction`.
+        temp314-val = emphasizedaction.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `initialFocus`.
+        temp314-val = initialfocus.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `details`.
+        temp314-val = ls_msg-details.
+        INSERT temp314 INTO TABLE temp313.
+        temp314-name = `icon`.
+        temp314-val = icon.
+        INSERT temp314 INTO TABLE temp313.
         set_opt_strings(
             json = li_opt
-            opt  = temp277 ).
+            opt  = temp313 ).
 
         IF actions IS NOT INITIAL.
           li_opt->set( iv_path = `/actions`
@@ -26255,12 +27895,12 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
 
         " sap.m.MessageBox is a global too - and its display methods are the
         " box types, so the type IS the method of the global call
-        DATA temp279 TYPE string_table.
-        CLEAR temp279.
-        INSERT z2ui5_if_ui5_types=>cs_global_target-message_box INTO TABLE temp279.
-        INSERT ls_msg-type INTO TABLE temp279.
-        INSERT ls_msg-text INTO TABLE temp279.
-        queue_app( t_arg = temp279
+        DATA temp315 TYPE string_table.
+        CLEAR temp315.
+        INSERT z2ui5_if_ui5_types=>cs_global_target-message_box INTO TABLE temp315.
+        INSERT ls_msg-type INTO TABLE temp315.
+        INSERT ls_msg-text INTO TABLE temp315.
+        queue_app( t_arg = temp315
                    opt   = li_opt ).
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -26302,10 +27942,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     " CX_SY_CONVERSION_OVERFLOW out of a method whose only CATCH is the
     " ajson one (check_int_digits)
     IF z2ui5_cl_ui5_util_context=>check_int_digits( val ) = abap_true.
-      DATA temp281 TYPE i.
-      temp281 = condense( val ).
+      DATA temp317 TYPE i.
+      temp317 = condense( val ).
       json->set_integer( iv_path = |/{ name }|
-                         iv_val  = temp281 ).
+                         iv_val  = temp317 ).
     ENDIF.
 
   ENDMETHOD.
@@ -26334,13 +27974,26 @@ CLASS kHGwlDlmCVWAOghTmJUTzVTfeceYnU IMPLEMENTATION.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-number.
         result = z2ui5_cl_ui5_util_json_fl=>check_number_initial( is_node-value ).
       WHEN z2ui5_if_ui5_ajs_types=>node_type-boolean.
-        DATA temp45 TYPE xsdboolean.
-        temp45 = boolc( is_node-value = `false` ).
-        result = temp45.
+        DATA temp50 TYPE xsdboolean.
+        temp50 = boolc( is_node-value = `false` ).
+        result = temp50.
       WHEN OTHERS.
-        DATA temp46 TYPE xsdboolean.
-        temp46 = boolc( is_node-value IS INITIAL ).
-        result = temp46.
+        " an initial timestamp / timestampl is no empty text but ajson's
+        " zero instant (format_timestamp) - kept, it reached a
+        " DateTimePicker as 0000-00-00 in place of the control's own default.
+        " The one spelling no other value has, the fraction of timestampl
+        " included.
+        " The pattern is asked only of a value that starts like the zero
+        " instant: this runs once per string cell of a bound table, and a
+        " POSIX pattern is compiled anew on every call
+        IF is_node-value IS INITIAL.
+          result = abap_true.
+        ELSEIF strlen( is_node-value ) >= 20 AND is_node-value(11) = `0000-00-00T`.
+          DATA temp51 TYPE xsdboolean.
+          temp51 = boolc( find( val = is_node-value
+regex = `^0000-00-00T00:00:00(\.0+)?Z$` ) = 0 ).
+          result = temp51 ##REGEX_POSIX.
+        ENDIF.
     ENDCASE.
 
   ENDMETHOD.
@@ -26376,15 +28029,15 @@ CLASS kHGwlDlmCVWAOghTmJUTLFtuYFSNEz IMPLEMENTATION.
 
     " everything below mirrors ajson's own lcl_empty_filter
     IF iv_visit = z2ui5_if_ui5_ajs_filter=>visit_type-value.
-      DATA temp47 TYPE xsdboolean.
-      temp47 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
-      rv_keep = temp47.
+      DATA temp52 TYPE xsdboolean.
+      temp52 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
+      rv_keep = temp52.
     ELSE.
       " children = 0 on open for initially empty nodes and on close for
       " fully filtered ones
-      DATA temp48 TYPE xsdboolean.
-      temp48 = boolc( is_node-children > 0 ).
-      rv_keep = temp48.
+      DATA temp53 TYPE xsdboolean.
+      temp53 = boolc( is_node-children > 0 ).
+      rv_keep = temp53.
     ENDIF.
 
   ENDMETHOD.
@@ -26416,18 +28069,18 @@ CLASS kHGwlDlmCVWAOghTmJUTQkrDHMKKiV IMPLEMENTATION.
       " segment empty and drop the path without a word: the empty segments
       " go, the last one left is the name
       IF lv_name CS `/`.
-        TYPES temp14 TYPE STANDARD TABLE OF string WITH DEFAULT KEY.
-DATA lt_parts TYPE temp14.
+        TYPES temp15 TYPE STANDARD TABLE OF string WITH DEFAULT KEY.
+DATA lt_parts TYPE temp15.
         SPLIT lv_name AT `/` INTO TABLE lt_parts.
         DELETE lt_parts WHERE table_line IS INITIAL.
-        DATA temp282 TYPE string.
-        CLEAR temp282.
-        DATA temp283 TYPE string.
-        READ TABLE lt_parts INTO temp283 INDEX lines( lt_parts ).
+        DATA temp318 TYPE string.
+        CLEAR temp318.
+        DATA temp319 TYPE string.
+        READ TABLE lt_parts INTO temp319 INDEX lines( lt_parts ).
         IF sy-subrc = 0.
-          temp282 = temp283.
+          temp318 = temp319.
         ENDIF.
-        lv_name = temp282.
+        lv_name = temp318.
       ENDIF.
       IF lv_name IS NOT INITIAL.
         INSERT lv_name INTO TABLE mt_names.
@@ -26445,18 +28098,18 @@ DATA lt_parts TYPE temp14.
       RETURN.
     ENDIF.
 
-    DATA temp284 TYPE string.
-    temp284 = to_upper( is_node-name ).
-    DATA temp20 LIKE sy-subrc.
-    READ TABLE mt_names WITH KEY table_line = temp284 TRANSPORTING NO FIELDS.
-    temp20 = sy-subrc.
-    IF NOT temp20 = 0. "#EC CI_SORTSEQ
+    DATA temp320 TYPE string.
+    temp320 = to_upper( is_node-name ).
+    DATA temp27 LIKE sy-subrc.
+    READ TABLE mt_names WITH KEY table_line = temp320 TRANSPORTING NO FIELDS.
+    temp27 = sy-subrc.
+    IF NOT temp27 = 0. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
-    DATA temp49 TYPE xsdboolean.
-    temp49 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
-    rv_keep = temp49.
+    DATA temp54 TYPE xsdboolean.
+    temp54 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
+    rv_keep = temp54.
 
   ENDMETHOD.
 
@@ -26495,15 +28148,15 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp285 TYPE string.
-    CLEAR temp285.
-    DATA temp286 TYPE string.
-    READ TABLE t_arg INTO temp286 INDEX 1.
+    DATA temp321 TYPE string.
+    CLEAR temp321.
+    DATA temp322 TYPE string.
+    READ TABLE t_arg INTO temp322 INDEX 1.
     IF sy-subrc = 0.
-      temp285 = temp286.
+      temp321 = temp322.
     ENDIF.
-    DATA lv_arg LIKE temp285.
-    lv_arg = temp285.
+    DATA lv_arg LIKE temp321.
+    lv_arg = temp321.
 
     CASE val.
       WHEN z2ui5_if_client=>cs_event-hash_routing.
@@ -26543,13 +28196,13 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " travels as a single space - the app_state_set_active encoding. Not
         " remembered on the app: the registration dies with an app switch,
         " and an app asserts it in view_display( ), so every render carries it
-        DATA temp287 TYPE z2ui5_if_ui5_types=>ty_s_nav-set_hash_listener.
+        DATA temp323 TYPE z2ui5_if_ui5_types=>ty_s_nav-set_hash_listener.
         IF lv_arg IS INITIAL.
-          temp287 = ` `.
+          temp323 = ` `.
         ELSE.
-          temp287 = lv_arg.
+          temp323 = lv_arg.
         ENDIF.
-        mo_action->ms_next-s_nav-set_hash_listener = temp287.
+        mo_action->ms_next-s_nav-set_hash_listener = temp323.
         RETURN.
 
       WHEN z2ui5_if_client=>cs_event-app_state_set_active.
@@ -26558,12 +28211,13 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " in a string_table is the EMPTY string, which the former test
         " `lv_arg <> ` `` read as ON. The single space an app wrote for
         " `false` before still means off
-        DATA temp50 TYPE xsdboolean.
-        temp50 = boolc( lines( t_arg ) = 0 OR to_upper( condense( lv_arg ) ) = `X` OR to_upper( condense( lv_arg ) ) = `TRUE` ).
-        mo_action->ms_next-s_nav-set_app_state_active = temp50.
-        " and remember it on the app, so main_end can re-assert it on the
-        " next response (see z2ui5_cl_ui5_app_cont->mv_app_state_active)
-        mo_action->mo_app->mv_app_state_active = mo_action->ms_next-s_nav-set_app_state_active.
+        DATA lv_flag TYPE string.
+        lv_flag = to_upper( condense( lv_arg ) ).
+        DATA temp55 TYPE xsdboolean.
+        temp55 = boolc( lines( t_arg ) = 0
+OR lv_flag = `X`
+OR lv_flag = `TRUE` ).
+        z2ui5_if_client~app_state_set_active( temp55 ).
         RETURN.
 
       WHEN z2ui5_if_client=>cs_event-start_timer
@@ -26588,13 +28242,13 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
   METHOD z2ui5_if_client~check_on_event.
 
     IF val IS NOT INITIAL.
-      DATA temp51 TYPE xsdboolean.
-      temp51 = boolc( mo_action->ms_actual-event = val ).
-      result = temp51.
+      DATA temp56 TYPE xsdboolean.
+      temp56 = boolc( mo_action->ms_actual-event = val ).
+      result = temp56.
     ELSE.
-      DATA temp52 TYPE xsdboolean.
-      temp52 = boolc( mo_action->ms_actual-event IS NOT INITIAL ).
-      result = temp52.
+      DATA temp57 TYPE xsdboolean.
+      temp57 = boolc( mo_action->ms_actual-event IS NOT INITIAL ).
+      result = temp57.
     ENDIF.
 
   ENDMETHOD.
@@ -26613,12 +28267,12 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     result-s_ui5 = mo_action->mo_handler->ms_request-s_front-s_ui5.
     result-r_event_data = mo_action->ms_actual-r_data.
     result-t_model_skipped = mo_action->ms_actual-t_model_skipped.
-    DATA temp53 TYPE xsdboolean.
-    temp53 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL ).
-    result-_s_nav-check_call = temp53.
-    DATA temp54 TYPE xsdboolean.
-    temp54 = boolc( mo_action->ms_next-o_app_leave IS NOT INITIAL ).
-    result-_s_nav-check_leave = temp54.
+    DATA temp58 TYPE xsdboolean.
+    temp58 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL ).
+    result-_s_nav-check_call = temp58.
+    DATA temp59 TYPE xsdboolean.
+    temp59 = boolc( mo_action->ms_next-o_app_leave IS NOT INITIAL ).
+    result-_s_nav-check_leave = temp59.
 
     " the slice/walk below runs at most ONCE per roundtrip: the component
     " data is part of the parsed request and cannot change until the next
@@ -26661,17 +28315,17 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " entries of a multi-value parameter are deliberately dropped). The
         " element's path is `/foo/` - the parameter name between two slashes,
         " which the two shifts below strip off.
-        DATA temp288 LIKE LINE OF lo_params->mt_json_tree.
-        DATA lr_comp LIKE REF TO temp288.
+        DATA temp324 LIKE LINE OF lo_params->mt_json_tree.
+        DATA lr_comp LIKE REF TO temp324.
         LOOP AT lo_params->mt_json_tree                 "#EC CI_SORTSEQ
              REFERENCE INTO lr_comp
              WHERE name = `1`.
 
-          DATA temp289 TYPE z2ui5_if_client=>ty_s_name_value.
-          CLEAR temp289.
-          temp289-n = shift_left( val = shift_right( val = lr_comp->path sub = `/` ) sub = `/` ).
-          temp289-v = lr_comp->value.
-          INSERT temp289 INTO TABLE mt_comp_params.
+          DATA temp325 TYPE z2ui5_if_client=>ty_s_name_value.
+          CLEAR temp325.
+          temp325-n = shift_left( val = shift_right( val = lr_comp->path sub = `/` ) sub = `/` ).
+          temp325-v = lr_comp->value.
+          INSERT temp325 INTO TABLE mt_comp_params.
         ENDLOOP.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
@@ -26702,8 +28356,8 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     ENDIF.
 
     " 2. the launchpad startupParameters, under the tile's own spelling
-    DATA temp290 LIKE LINE OF ls_get-t_comp_params.
-    DATA lr_param LIKE REF TO temp290.
+    DATA temp326 LIKE LINE OF ls_get-t_comp_params.
+    DATA lr_param LIKE REF TO temp326.
     LOOP AT ls_get-t_comp_params REFERENCE INTO lr_param.
       IF z2ui5_cl_ui5_util_context=>c_trim_lower( lr_param->n ) = lv_name
           AND lr_param->v IS NOT INITIAL.
@@ -26731,14 +28385,14 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
   ENDMETHOD.
   METHOD z2ui5_if_client~get_event_arg.
 
-    DATA temp291 TYPE string.
-    CLEAR temp291.
-    DATA temp292 TYPE string.
-    READ TABLE mo_action->ms_actual-t_event_arg INTO temp292 INDEX v.
+    DATA temp327 TYPE string.
+    CLEAR temp327.
+    DATA temp328 TYPE string.
+    READ TABLE mo_action->ms_actual-t_event_arg INTO temp328 INDEX v.
     IF sy-subrc = 0.
-      temp291 = temp292.
+      temp327 = temp328.
     ENDIF.
-    result = temp291.
+    result = temp327.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~get_app.
@@ -26752,9 +28406,9 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     ELSE.
       DATA lo_app TYPE REF TO z2ui5_cl_ui5_app_cont.
       lo_app = z2ui5_cl_ui5_app_cont=>db_load( id ).
-      DATA temp293 TYPE REF TO z2ui5_if_app.
-      temp293 ?= lo_app->mo_app.
-      result = temp293.
+      DATA temp329 TYPE REF TO z2ui5_if_app.
+      temp329 ?= lo_app->mo_app.
+      result = temp329.
     ENDIF.
 
   ENDMETHOD.
@@ -26964,16 +28618,16 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     ENDIF.
 
     " val and tab take the data or a data reference to it - see val_as_data_ref
-    DATA temp294 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
-    CLEAR temp294.
-    temp294-path_only = path.
-    temp294-custom_filter = li_filter.
-    temp294-tab = val_as_data_ref( tab ).
-    temp294-tab_index = tab_index.
-    temp294-switch_default_model = switch_default_model.
-    temp294-check_json = json.
+    DATA temp330 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
+    CLEAR temp330.
+    temp330-path_only = path.
+    temp330-custom_filter = li_filter.
+    temp330-tab = val_as_data_ref( tab ).
+    temp330-tab_index = tab_index.
+    temp330-switch_default_model = switch_default_model.
+    temp330-check_json = json.
     result = mo_srv_bind->main( val    = val_as_data_ref( val )
-                                config = temp294 ).
+                                config = temp330 ).
 
   ENDMETHOD.
   METHOD val_as_data_ref.
@@ -27014,9 +28668,9 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     DATA lt_arg LIKE t_arg.
     lt_arg = t_arg.
     IF arg IS SUPPLIED.
-      DATA temp295 LIKE LINE OF lt_arg.
-      temp295 = arg.
-      INSERT temp295 INTO TABLE lt_arg.
+      DATA temp331 LIKE LINE OF lt_arg.
+      temp331 = arg.
+      INSERT temp331 INTO TABLE lt_arg.
     ENDIF.
 
     result = mo_srv_event->get_event( val   = val
@@ -27039,13 +28693,26 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
   ENDMETHOD.
   METHOD z2ui5_if_client~app_state_set_active.
 
-    " same field the cs_event-app_state_set_active branch of follow_up_action
-    " writes - that path reads its string argument (`X` on, anything else
-    " off); a typed abap_bool needs no reading
-    mo_action->ms_next-s_nav-set_app_state_active = val.
-    " and remember it on the app, so main_end can re-assert it on the next
-    " response (see z2ui5_cl_ui5_app_cont->mv_app_state_active)
-    mo_action->mo_app->mv_app_state_active = val.
+    " The app state is KEEP routing since 2026-12-14: the URL carries
+    " '#/app/<CLASS>/<DRAFT>', the route the router writes and restores, and
+    " there is no hash format of its own any more (the former
+    " '#/z2ui5-xapp-state=<DRAFT>' was removed the same day). Set
+    " here the way follow_up_action( cs_event-hash_routing ) sets it - the
+    " mode is remembered on the app and re-sent by main_end_nav.
+    " mv_app_state_active stays for what KEEP routing alone does not do: the
+    " chain of an app-state app is not pruned (z2ui5_cl_ui5_app_cont=>db_save),
+    " because every URL it handed out names a draft a bookmark may hold
+    DATA temp332 TYPE string.
+    IF val = abap_true.
+      temp332 = z2ui5_if_client=>cs_nav_mode-keep.
+    ELSE.
+      temp332 = z2ui5_if_client=>cs_nav_mode-default.
+    ENDIF.
+    DATA lv_mode LIKE temp332.
+    lv_mode = temp332.
+    mo_action->ms_next-s_nav-set_nav_routing = lv_mode.
+    mo_action->mo_app->mv_nav_mode           = lv_mode.
+    mo_action->mo_app->mv_app_state_active   = val.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~app_state_get_href.
@@ -27059,10 +28726,14 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     " in ONE backend place, next to its app-part half (see
     " z2ui5_cl_ui5_handler=>hash_get_shell_part, which mirrors
     " Router.splitHash) - never re-implement it here.
-    DATA ls_front LIKE mo_action->mo_handler->ms_request-s_front.
-    ls_front = mo_action->mo_handler->ms_request-s_front.
+    DATA lr_front LIKE REF TO mo_action->mo_handler->ms_request-s_front.
+    GET REFERENCE OF mo_action->mo_handler->ms_request-s_front INTO lr_front.
+    " the KEEP route of this app and draft - 'app/<CLASS>/<DRAFT>', the
+    " pattern Router.patternFor writes and Router.startRoute restores (a
+    " namespaced class keeps its slashes: 'app//NS/CL_X/<DRAFT>'). Until
+    " 2026-12-14 the link was 'z2ui5-xapp-state=<DRAFT>', a format of its own
     DATA lv_state TYPE string.
-    lv_state = |z2ui5-xapp-state={ mo_action->mo_app->ms_draft-id }|.
+    lv_state = |app/{ z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( mo_action->mo_app->mo_app ) }/{ mo_action->mo_app->ms_draft-id }|.
     " the link outlives this session: pruning the chain (draft_keep_per_chain)
     " must keep the draft it names. On the app, so it is in the draft this
     " roundtrip writes - which also makes the state differ from the draft
@@ -27076,30 +28747,42 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     " route back into this app
     DATA lv_shell TYPE string.
     lv_shell = z2ui5_cl_ui5_handler=>hash_get_shell_part(
-                         iv_hash             = ls_front-hash
+                         iv_hash             = lr_front->hash
                          check_bare_is_shell = abap_true ).
 
-    DATA temp296 TYPE string.
+    DATA temp333 TYPE string.
     IF lv_shell IS INITIAL.
-      temp296 = |{ ls_front-origin }{ ls_front-pathname }{ ls_front-search }#/{ lv_state }|.
+      temp333 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#/{ lv_state }|.
     ELSE.
-      temp296 = |{ ls_front-origin }{ ls_front-pathname }{ ls_front-search }#{ lv_shell }&/{ lv_state }|.
+      temp333 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#{ lv_shell }&/{ lv_state }|.
     ENDIF.
-    result = temp296.
+    result = temp333.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~set_session_stateful.
 
+    " a platform without a stateful session (ABAP Cloud - see
+    " mv_session_stateless_only on the handler): the switch-on is dropped
+    " HERE, not only where the server would be told. With the flag up
+    " main_end_save writes no draft, and the next event of the app - served
+    " by a fresh session there - asked for a draft nobody wrote: "session
+    " expired" on the second roundtrip. Left down, the app runs stateless,
+    " which is what the platform gives it. A switch-off passes: it only
+    " ever says what is already true there
+    IF val = abap_true AND mo_action->mo_handler->mv_session_stateless_only = abap_true.
+      RETURN.
+    ENDIF.
+
     " no early return on the container's own flag: after a hop the called
     " app runs in a fresh container whose flag is down even in a stateful
     " session, and its switch-off was ignored - the session stayed pinned
-    DATA temp297 TYPE z2ui5_if_ui5_types=>ty_s_http_res-s_stateful-active.
+    DATA temp334 TYPE z2ui5_if_ui5_types=>ty_s_http_res-s_stateful-active.
     IF val = abap_true.
-      temp297 = 1.
+      temp334 = 1.
     ELSE.
-      temp297 = 0.
+      temp334 = 0.
     ENDIF.
-    mo_action->ms_next-s_stateful-active = temp297.
+    mo_action->ms_next-s_stateful-active = temp334.
     mo_action->mo_app->mv_check_sticky = val.
 
     " switched says "the state at the END of this roundtrip differs from the
@@ -27113,23 +28796,23 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
     " switching on in the same roundtrip toggle back to abap_false - the
     " session would never go stateful, B would still be marked sticky, its
     " draft never saved, and the next click a NO_DRAFT_ENTRY 500
-    DATA temp55 TYPE xsdboolean.
-    temp55 = boolc( val <> mo_action->mv_check_sticky_start ).
-    mo_action->ms_next-s_stateful-switched = temp55.
+    DATA temp60 TYPE xsdboolean.
+    temp60 = boolc( val <> mo_action->mv_check_sticky_start ).
+    mo_action->ms_next-s_stateful-switched = temp60.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_app_prev_stack.
 
-    DATA temp56 TYPE xsdboolean.
-    temp56 = boolc( mo_action->mo_app->ms_draft-id_prev_app_stack IS NOT INITIAL ).
-    result = temp56.
+    DATA temp61 TYPE xsdboolean.
+    temp61 = boolc( mo_action->mo_app->ms_draft-id_prev_app_stack IS NOT INITIAL ).
+    result = temp61.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_on_init.
 
-    DATA temp57 TYPE xsdboolean.
-    temp57 = boolc( mo_action->mo_app->mv_check_initialized = abap_false ).
-    result = temp57.
+    DATA temp62 TYPE xsdboolean.
+    temp62 = boolc( mo_action->mo_app->mv_check_initialized = abap_false ).
+    result = temp62.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_on_navigated.
@@ -27146,9 +28829,10 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
 
     " the same two references get( )-_s_nav reads, asked without building
     " the whole ty_s_get around them
-    DATA temp58 TYPE xsdboolean.
-    temp58 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL OR mo_action->ms_next-o_app_leave IS NOT INITIAL ).
-    result = temp58.
+    DATA temp63 TYPE xsdboolean.
+    temp63 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL
+OR mo_action->ms_next-o_app_leave IS NOT INITIAL ).
+    result = temp63.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~get_nav_tag.
@@ -27201,9 +28885,9 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
   ENDMETHOD.
   METHOD get_if_app.
 
-    DATA temp298 TYPE REF TO z2ui5_if_app.
-    temp298 ?= mo_action->mo_app->mo_app.
-    result = temp298.
+    DATA temp335 TYPE REF TO z2ui5_if_app.
+    temp335 ?= mo_action->mo_app->mo_app.
+    result = temp335.
 
   ENDMETHOD.
 
@@ -27244,9 +28928,10 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
   METHOD on_init.
 
     reset_button_state( ).
-    DATA temp299 TYPE REF TO z2ui5_cl_ui5_app_hi_world.
-    CREATE OBJECT temp299 TYPE z2ui5_cl_ui5_app_hi_world.
-    ms_home-classname = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( temp299 ).
+    " the name of the reference's type - no instance of the app is created
+    " to read it from (check_class names a class the same way)
+    DATA lo_hi_world TYPE REF TO z2ui5_cl_ui5_app_hi_world.
+    ms_home-classname = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( lo_hi_world ).
 
   ENDMETHOD.
 
@@ -27269,9 +28954,16 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
                 CREATE OBJECT li_app_config TYPE (c_class_icf_config_old).
             ENDTRY.
             client->nav_app_call( li_app_config ).
-          CATCH cx_root.
+          CATCH cx_sy_create_object_error.
             client->message_box_display(
                 text = `The configuration app is not installed on this system`
+                type = `error` ).
+            DATA lx_config TYPE REF TO cx_root.
+          CATCH cx_root INTO lx_config.
+            " installed, and its start failed: that failure's own text, and
+            " not the claim that the class is missing
+            client->message_box_display(
+                text = lx_config->get_text( )
                 type = `error` ).
         ENDTRY.
 
@@ -27437,13 +29129,13 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
     " the proposal can be typed over or completed
     DATA lv_end TYPE string.
     lv_end = |{ strlen( ms_home-classname ) }|.
-    DATA temp300 TYPE string_table.
-    CLEAR temp300.
-    INSERT c_id_input INTO TABLE temp300.
-    INSERT lv_end INTO TABLE temp300.
-    INSERT lv_end INTO TABLE temp300.
+    DATA temp336 TYPE string_table.
+    CLEAR temp336.
+    INSERT c_id_input INTO TABLE temp336.
+    INSERT lv_end INTO TABLE temp336.
+    INSERT lv_end INTO TABLE temp336.
     client->follow_up_action( val   = client->cs_event-set_focus
-                              t_arg = temp300 ).
+                              t_arg = temp336 ).
 
   ENDMETHOD.
 
@@ -28025,10 +29717,10 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD db_load.
 
-    DATA temp302 TYPE string.
-    temp302 = id.
-    DATA lv_id LIKE temp302.
-    lv_id = temp302.
+    DATA temp338 TYPE string.
+    temp338 = id.
+    DATA lv_id LIKE temp338.
+    lv_id = temp338.
 
     DATA lr_buf TYPE REF TO z2ui5_cl_ui5_app_cont=>ty_s_buffer.
     READ TABLE mt_buffer REFERENCE INTO lr_buf WITH TABLE KEY id = lv_id.
@@ -28037,25 +29729,25 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA ls_db TYPE /z2ui5/t_99.
+    DATA ls_db TYPE z2ui5_if_ui5_draft_store=>ty_s_db.
     ls_db = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_draft( id ).
     result = all_xml_parse( ls_db-data ).
     " the ids before anybody changed them - factory_by_frontend mints the
     " next ones right after
     DATA ls_draft LIKE result->ms_draft.
     ls_draft = result->ms_draft.
-    DATA temp303 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
-    CREATE OBJECT temp303 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
-    temp303->main_attri_db_load( ).
+    DATA temp339 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
+    CREATE OBJECT temp339 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
+    temp339->main_attri_db_load( ).
 
-    DATA temp304 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
-    CLEAR temp304.
-    temp304-id = lv_id.
-    temp304-app = result.
-    temp304-data = ls_db-data.
-    temp304-timestampl = ls_db-timestampl.
-    temp304-s_draft = ls_draft.
-    INSERT temp304 INTO TABLE mt_buffer.
+    DATA temp340 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
+    CLEAR temp340.
+    temp340-id = lv_id.
+    temp340-app = result.
+    temp340-data = ls_db-data.
+    temp340-timestampl = ls_db-timestampl.
+    temp340-s_draft = ls_draft.
+    INSERT temp340 INTO TABLE mt_buffer.
 
   ENDMETHOD.
 
@@ -28092,9 +29784,9 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " LIVE app instance the stack is navigating to, not against the one the
     " draft deserialized into.
     result->mo_app = app.
-    DATA temp305 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
-    CREATE OBJECT temp305 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
-    temp305->main_attri_db_load( ).
+    DATA temp341 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
+    CREATE OBJECT temp341 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
+    temp341->main_attri_db_load( ).
 
     " Publish the container in the per-request buffer so a later db_load( ) of
     " the same draft id hands back THIS object instead of parsing the draft a
@@ -28111,11 +29803,11 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " parsing the draft again. A plain INSERT would fail on the unique key
     " with sy-subrc 4, silently, and the stale container would stay
     DELETE TABLE mt_buffer WITH TABLE KEY id = app->id_draft.
-    DATA temp306 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
-    CLEAR temp306.
-    temp306-id = app->id_draft.
-    temp306-app = result.
-    INSERT temp306 INTO TABLE mt_buffer.
+    DATA temp342 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
+    CLEAR temp342.
+    temp342-id = app->id_draft.
+    temp342-app = result.
+    INSERT temp342 INTO TABLE mt_buffer.
 
   ENDMETHOD.
 
@@ -28125,9 +29817,9 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp307 TYPE REF TO z2ui5_if_app.
-    temp307 ?= mo_app.
-    temp307->id_draft = ms_draft-id.
+    DATA temp343 TYPE REF TO z2ui5_if_app.
+    temp343 ?= mo_app.
+    temp343->id_draft = ms_draft-id.
 
   ENDMETHOD.
 
@@ -28149,12 +29841,15 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " bookmark of any of them must last until the expiry. A failure here
     " costs nothing but the draft's earlier end: the save above is done
     " and committed, and cleanup( ) still takes the draft by age
-    DATA temp308 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp308.
-    DATA ls_config LIKE temp308.
-    ls_config = temp308.
+    IF mv_app_state_active = abap_true.
+      RETURN.
+    ENDIF.
+    DATA temp344 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp344.
+    DATA ls_config LIKE temp344.
+    ls_config = temp344.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
-    IF ls_config-draft_keep_per_chain <= 0 OR mv_app_state_active = abap_true.
+    IF ls_config-draft_keep_per_chain <= 0.
       RETURN.
     ENDIF.
     TRY.
@@ -28168,10 +29863,10 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD db_load_buffered.
 
-    DATA temp309 TYPE string.
-    temp309 = id.
-    DATA lv_id LIKE temp309.
-    lv_id = temp309.
+    DATA temp345 TYPE string.
+    temp345 = id.
+    DATA lv_id LIKE temp345.
+    lv_id = temp345.
     READ TABLE mt_buffer INTO result WITH TABLE KEY id = lv_id.
     IF sy-subrc <> 0.
       CLEAR result.
@@ -28217,14 +29912,16 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD draft_keep.
 
-    DATA temp310 TYPE string.
-    temp310 = id.
-    DATA lv_id LIKE temp310.
-    lv_id = temp310.
-    DATA temp311 LIKE sy-subrc.
-    READ TABLE mt_draft_keep WITH KEY table_line = lv_id TRANSPORTING NO FIELDS.
-    temp311 = sy-subrc.
-    IF lv_id IS INITIAL OR temp311 = 0. "#EC CI_SORTSEQ
+    DATA temp346 TYPE string.
+    temp346 = id.
+    DATA lv_id LIKE temp346.
+    lv_id = temp346.
+    DATA temp347 LIKE sy-subrc.
+    IF NOT ( lv_id IS INITIAL ).
+      READ TABLE mt_draft_keep WITH KEY table_line = lv_id TRANSPORTING NO FIELDS.
+      temp347 = sy-subrc.
+    ENDIF.
+    IF lv_id IS INITIAL OR temp347 = 0. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
     INSERT lv_id INTO TABLE mt_draft_keep.
@@ -28238,41 +29935,83 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
     DATA lo_model TYPE REF TO z2ui5_cl_ui5_srv_model.
     lo_model = create_model( ).
-    DATA temp312 TYPE REF TO z2ui5_cl_ui5_srv_model_in.
-    CREATE OBJECT temp312 TYPE z2ui5_cl_ui5_srv_model_in EXPORTING MODEL = lo_model.
-    temp312->main_json_to_attri( model     = io_model
+    DATA temp348 TYPE REF TO z2ui5_cl_ui5_srv_model_in.
+    CREATE OBJECT temp348 TYPE z2ui5_cl_ui5_srv_model_in EXPORTING MODEL = lo_model.
+    temp348->main_json_to_attri( model     = io_model
                                                                    iv_prefix = iv_path ).
     result = lo_model->mt_skipped.
+    " a delta that moved a row: the client's array has the old order, and
+    " the pre-main( ) snapshot is taken AFTER this parse - the automatic
+    " model update compares against the moved table and finds no change
+    IF lo_model->mv_client_stale = abap_true.
+      mv_model_client_stale = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD model_update.
+
+    CLEAR ev_base.
+    CLEAR ev_cells.
+    ev_model = `{}`.
+    DATA lo_out TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT lo_out TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    DATA lt_keys TYPE string_table.
+    IF is_request-model_path IS NOT INITIAL.
+      lt_keys = is_request-o_model->members( is_request-model_path ).
+    ENDIF.
+    DATA ls_changes TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_changes.
+    ls_changes = lo_out->main_changes( snapshot     = it_before
+                                             iv_collect   = abap_true
+                                             iv_cells     = is_request-cell_patch
+                                             it_submitted = lt_keys ).
+    IF ls_changes-changed = abap_false.
+      RETURN.
+    ENDIF.
+
+    " The snapshot is taken AFTER parsing the edit. Echo submitted roots
+    " on a push as well, including any conversion the server performed.
+    IF is_request-model_path IS NOT INITIAL AND ls_changes-skip IS NOT INITIAL.
+      DATA lv_key LIKE LINE OF lt_keys.
+      LOOP AT lt_keys INTO lv_key.
+        DELETE TABLE ls_changes-skip FROM lv_key.
+      ENDLOOP.
+    ENDIF.
+    ev_model = lo_out->main_json_stringify( ls_changes-skip ).
+    ev_cells = ls_changes-cells.
+    IF ls_changes-skip IS NOT INITIAL AND ( ev_model <> `{}` OR ev_cells IS NOT INITIAL ).
+      ev_base = is_request-model_base.
+    ENDIF.
 
   ENDMETHOD.
 
   METHOD model_json_stringify.
 
-    DATA temp313 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp313 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp313->main_json_stringify( ).
+    DATA temp349 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp349 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp349->main_json_stringify( ).
 
   ENDMETHOD.
 
   METHOD model_snapshot.
 
-    DATA temp314 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp314 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp314->main_snapshot( ).
+    DATA temp350 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp350 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp350->main_snapshot( ).
 
   ENDMETHOD.
 
   METHOD model_snapshot_changed.
 
-    DATA temp315 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp315 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp315->main_snapshot_changed( snapshot ).
+    DATA temp351 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp351 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp351->main_snapshot_changed( snapshot ).
 
   ENDMETHOD.
 
   METHOD draft_parse.
 
-    DATA ls_db TYPE /z2ui5/t_99.
+    DATA ls_db TYPE z2ui5_if_ui5_draft_store=>ty_s_db.
     ls_db = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_draft( iv_id ).
     result = all_xml_parse( ls_db-data ).
 
@@ -28301,8 +30040,8 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     DATA lt_tok  TYPE ty_t_heap_tok.
     DATA lt_refs TYPE ty_t_heap_id.
     DATA lt_defs TYPE ty_t_heap_id.
-    TYPES temp15 TYPE HASHED TABLE OF ty_s_map WITH UNIQUE KEY orig.
-DATA lt_map  TYPE temp15.
+    TYPES temp16 TYPE HASHED TABLE OF ty_s_map WITH UNIQUE KEY orig.
+DATA lt_map  TYPE temp16.
     DATA lt_out  TYPE string_table.
 
     result = iv_xml.
@@ -28317,12 +30056,15 @@ DATA lt_map  TYPE temp15.
                              iv_allow_open = abap_false
                    CHANGING  ct_tok        = lt_tok
                              ct_ids        = lt_refs ).
+    IF lt_refs IS INITIAL.
+      RETURN.
+    ENDIF.
     xml_heap_scan( EXPORTING iv_xml        = iv_xml
                              iv_needle     = ` id="`
                              iv_allow_open = abap_true
                    CHANGING  ct_tok        = lt_tok
                              ct_ids        = lt_defs ).
-    IF lt_refs IS INITIAL OR lt_defs IS INITIAL.
+    IF lt_defs IS INITIAL.
       RETURN.
     ENDIF.
 
@@ -28332,39 +30074,41 @@ DATA lt_map  TYPE temp15.
     DATA lv_seq TYPE i VALUE 0.
     DATA ls_tok LIKE LINE OF lt_tok.
     LOOP AT lt_tok INTO ls_tok.
-      DATA temp316 LIKE sy-subrc.
-      DATA temp317 LIKE sy-subrc.
-      temp317 = sy-subrc.
+      DATA temp352 LIKE sy-subrc.
+      DATA temp353 LIKE sy-subrc.
+      temp353 = sy-subrc.
       READ TABLE lt_refs WITH KEY id = ls_tok-id TRANSPORTING NO FIELDS.
-      temp316 = sy-subrc.
-      sy-subrc = temp317.
-      DATA temp21 LIKE sy-subrc.
-      DATA temp22 LIKE sy-subrc.
-      temp22 = sy-subrc.
-      READ TABLE lt_defs WITH KEY id = ls_tok-id TRANSPORTING NO FIELDS.
-      temp21 = sy-subrc.
-      sy-subrc = temp22.
-      IF NOT (     temp316 = 0
-               AND temp21 = 0 ). "#EC CI_SORTSEQ
+      temp352 = sy-subrc.
+      sy-subrc = temp353.
+      DATA temp28 LIKE sy-subrc.
+      DATA temp29 LIKE sy-subrc.
+      IF temp352 = 0.
+        temp29 = sy-subrc.
+        READ TABLE lt_defs WITH KEY id = ls_tok-id TRANSPORTING NO FIELDS.
+        temp28 = sy-subrc.
+        sy-subrc = temp29.
+      ENDIF.
+      IF NOT (     temp352 = 0
+               AND temp28 = 0 ). "#EC CI_SORTSEQ
         CONTINUE.
       ENDIF.
       DATA lr_map TYPE REF TO ty_s_map.
       READ TABLE lt_map REFERENCE INTO lr_map WITH TABLE KEY orig = ls_tok-id.
       IF sy-subrc <> 0.
         lv_seq = lv_seq + 1.
-        DATA temp318 TYPE ty_s_map.
-        CLEAR temp318.
-        temp318-orig = ls_tok-id.
-        temp318-norm = |{ ls_tok-id(1) }{ lv_seq }|.
-        INSERT temp318
+        DATA temp354 TYPE ty_s_map.
+        CLEAR temp354.
+        temp354-orig = ls_tok-id.
+        temp354-norm = |{ ls_tok-id(1) }{ lv_seq }|.
+        INSERT temp354
                INTO TABLE lt_map REFERENCE INTO lr_map.
       ENDIF.
       IF ls_tok-off > lv_pos.
         DATA lv_chunk_len TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_tok-off.
         lv_chunk_len = ls_tok-off - lv_pos.
-        APPEND iv_xml+lv_pos(lv_chunk_len) TO lt_out.
+        INSERT iv_xml+lv_pos(lv_chunk_len) INTO TABLE lt_out.
       ENDIF.
-      APPEND lr_map->norm TO lt_out.
+      INSERT lr_map->norm INTO TABLE lt_out.
       lv_pos = ls_tok-off + ls_tok-len.
     ENDLOOP.
 
@@ -28372,7 +30116,7 @@ DATA lt_map  TYPE temp15.
       RETURN.
     ENDIF.
     IF lv_pos < lv_len.
-      APPEND iv_xml+lv_pos TO lt_out.
+      INSERT iv_xml+lv_pos INTO TABLE lt_out.
     ENDIF.
     result = concat_lines_of( lt_out ).
 
@@ -28395,16 +30139,16 @@ DATA lt_map  TYPE temp15.
                                      iv_start      = lv_start
                                      iv_allow_open = iv_allow_open ).
       IF lv_val IS NOT INITIAL.
-        DATA temp319 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_tok.
-        CLEAR temp319.
-        temp319-off = lv_start.
-        temp319-len = strlen( lv_val ).
-        temp319-id = lv_val.
-        INSERT temp319 INTO TABLE ct_tok.
-        DATA temp320 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_id.
-        CLEAR temp320.
-        temp320-id = lv_val.
-        INSERT temp320 INTO TABLE ct_ids.
+        DATA temp355 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_tok.
+        CLEAR temp355.
+        temp355-off = lv_start.
+        temp355-len = strlen( lv_val ).
+        temp355-id = lv_val.
+        INSERT temp355 INTO TABLE ct_tok.
+        DATA temp356 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_id.
+        CLEAR temp356.
+        temp356-id = lv_val.
+        INSERT temp356 INTO TABLE ct_ids.
       ENDIF.
     ENDLOOP.
 
@@ -28778,8 +30522,8 @@ CLASS kHGwlyRcRdfnyozImyabfipvepHQnc IMPLEMENTATION.
 
     DATA lv_json TYPE string.
     DATA lv_offset TYPE i.
-    TYPES temp16 TYPE TABLE OF string.
-DATA lt_text TYPE temp16.
+    TYPES temp17 TYPE TABLE OF string.
+DATA lt_text TYPE temp17.
     DATA lv_text TYPE string.
     DATA lv_line TYPE i.
     DATA lv_pos TYPE i.
@@ -31159,6 +32903,11 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
 
     IF mo_handler->mo_action->mo_app->mo_app IS BOUND.
       result->mo_app = mo_handler->mo_action->mo_app.
+      " Capture the server's own id before it advances. A stale browser
+      " must receive a full refresh even when the event changes nothing.
+      IF mo_handler->mv_session_sticky = abap_true AND result->mo_app->mv_check_sticky = abap_true.
+        result->mv_live_base = result->mo_app->ms_draft-id.
+      ENDIF.
     ELSE.
       result->mo_app = z2ui5_cl_ui5_app_cont=>db_load( mo_handler->ms_request-s_front-id ).
       " the draft's sticky flag holds only in the stateful session it was
@@ -31217,20 +32966,10 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
           ENDIF.
           result->mv_check_sticky_start = result->mo_app->mv_check_sticky.
           result->ms_actual-check_on_navigated = abap_true.
-          " only an app-state bookmark (#/z2ui5-xapp-state=<id>) turns
-          " the app-state hash on; a ROUTE restore (#/app/<CLASS>/<id>,
-          " the router's own Back/Forward and reload) carries a draft as
-          " well but is not that opt-in - flagged as one, every later
-          " response re-asserted setAppStateActive, and an app that
-          " switched routing off got an app-state hash it never asked for
-          IF mo_handler->ms_request-s_control-check_app_state = abap_true.
-            result->ms_next-s_nav-set_app_state_active = abap_true.
-            " on the app as well, not only on this request: ms_next is
-            " cleared per roundtrip, so a flag set only here survived one
-            " response and the next event wiped the app-state hash the
-            " bookmark was made of (see mv_app_state_active)
-            result->mo_app->mv_app_state_active = abap_true.
-          ENDIF.
+          " the restored draft brings the routing mode it was saved with -
+          " and with it whether its app state is active (mv_nav_mode,
+          " mv_app_state_active): a route restore and an app-state link are
+          " the same request since 2026-12-14
           " the restored app is a ROOT of this session: the stack and the
           " caller it had in the session the bookmark was made in are gone
           " with that session. Clearing only the stack left get_app_prev( )
@@ -31281,6 +33020,13 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     ENDIF.
 
     result->mo_app->ms_draft-id = z2ui5_cl_ui5_util_context=>uuid_get_c32( ).
+    " a fresh app can be started inside a session that is still stateful -
+    " an app switch on a page whose last app never switched it off. Its
+    " container starts with the flag down, but the request's start state is
+    " the session's: with it left down too, the new app's
+    " set_session_stateful( abap_false ) compared equal to the start state
+    " and never reached the server
+    result->mv_check_sticky_start = mo_handler->mv_session_sticky.
 
     " a bookmark without ?app_start= whose draft is gone names no app to
     " start fresh - it lands where a request without one lands, on the
@@ -31333,7 +33079,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     DATA li_app_type TYPE REF TO z2ui5_if_app.
     DATA lv_app_intf TYPE string.
     lv_app_intf = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( li_app_type ).
-    IF lv_app_start CN `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/`
+    IF lv_app_start CN c_class_name_chars
         OR z2ui5_cl_ui5_util_context=>rtti_check_class_impl_intf( class = lv_app_start
                                                                   intf  = lv_app_intf ) = abap_false.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
@@ -31443,7 +33189,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " the response body
     result = z2ui5_cl_ui5_util_context=>c_filter_chars(
         val     = val
-        allowed = `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/` ).
+        allowed = c_class_name_chars ).
 
   ENDMETHOD.
 
@@ -31454,17 +33200,19 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     result->mo_app->ms_draft-id          = z2ui5_cl_ui5_util_context=>uuid_get_c32( ).
     result->ms_actual-check_on_navigated = abap_true.
     result->mo_app->mo_app               = z2ui5_cl_ui5_app_start=>factory( ).
+    " the request's start state is the session's - see factory_first_start
+    result->mv_check_sticky_start        = mo_handler->mv_session_sticky.
 
-    DATA temp321 TYPE REF TO z2ui5_if_app.
-    temp321 ?= result->mo_app->mo_app.
-    temp321->id_draft = result->mo_app->ms_draft-id.
+    DATA temp357 TYPE REF TO z2ui5_if_app.
+    temp357 ?= result->mo_app->mo_app.
+    temp357->id_draft = result->mo_app->ms_draft-id.
 
   ENDMETHOD.
 
   METHOD messages_queued.
 
-    DATA temp322 LIKE LINE OF ms_next-s_action-t_custom.
-    DATA lr_action LIKE REF TO temp322.
+    DATA temp358 LIKE LINE OF ms_next-s_action-t_custom.
+    DATA lr_action LIKE REF TO temp358.
     LOOP AT ms_next-s_action-t_custom REFERENCE INTO lr_action.
       TRY.
           " ["MESSAGE_TOAST","show",...] as the client's own methods queue
@@ -31497,6 +33245,8 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     lv_next = mo_app->ms_draft-id_prev_app_stack.
     DATA lv_count TYPE i.
     lv_count = 0.
+    DATA li_store TYPE REF TO z2ui5_if_ui5_draft_store.
+    li_store = z2ui5_cl_ui5_srv_draft=>get_instance( ).
     WHILE lv_next IS NOT INITIAL AND lv_count < 50.
       IF lv_next = id.
         result = abap_true.
@@ -31506,7 +33256,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
       TRY.
           " the id chain only: a db_load( ) parsed every ancestor's whole
           " state (asXML, attribute load, buffer insert) to read one field
-          lv_next = z2ui5_cl_ui5_srv_draft=>get_instance( )->read_info( lv_next )-id_prev_app_stack.
+          lv_next = li_store->read_info( lv_next )-id_prev_app_stack.
         CATCH cx_root.
           " an expired link ends the stack the way Back would find it
           RETURN.
@@ -31518,9 +33268,9 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
   METHOD check_sticky_at_end.
 
     IF ms_next-s_stateful-switched = abap_true.
-      DATA temp59 TYPE xsdboolean.
-      temp59 = boolc( ms_next-s_stateful-active = 1 ).
-      result = temp59.
+      DATA temp64 TYPE xsdboolean.
+      temp64 = boolc( ms_next-s_stateful-active = 1 ).
+      result = temp64.
       RETURN.
     ENDIF.
     result = mo_handler->mv_session_sticky.
@@ -31536,9 +33286,10 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " unless that app declares one of its own (check_timer_end, carried
     " across every hop of the request)
     DATA lv_timer_end TYPE abap_bool.
-    DATA temp60 TYPE xsdboolean.
-    temp60 = boolc( ms_next-check_timer_end = abap_true OR mo_app->ms_timer_sent IS NOT INITIAL ).
-    lv_timer_end = temp60.
+    DATA temp65 TYPE xsdboolean.
+    temp65 = boolc( ms_next-check_timer_end = abap_true
+OR mo_app->ms_timer_sent IS NOT INITIAL ).
+    lv_timer_end = temp65.
     CLEAR mo_app->ms_timer_sent.
 
     mo_app->db_save( ).
@@ -31552,9 +33303,10 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " itself the instance IS the caller's, and the save writes the caller's
     " id back onto it
     DATA lv_on_stack TYPE abap_bool.
-    DATA temp61 TYPE xsdboolean.
-    temp61 = boolc( check_call = abap_true AND val->id_draft IS NOT INITIAL AND check_draft_on_stack( val->id_draft ) = abap_true ).
-    lv_on_stack = temp61.
+    DATA temp66 TYPE xsdboolean.
+    temp66 = boolc( check_call = abap_true AND val->id_draft IS NOT INITIAL
+AND check_draft_on_stack( val->id_draft ) = abap_true ).
+    lv_on_stack = temp66.
     IF lv_on_stack = abap_true.
       CLEAR val->id_draft.
     ENDIF.
@@ -31581,20 +33333,28 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
       " session that outlived it) running as a fresh instance
       TRY.
           result->mo_app = z2ui5_cl_ui5_app_cont=>db_load_by_app( val ).
-          " the draft's sticky flag holds only while the session is
-          " stateful, as on the two other loads (factory_by_frontend,
-          " factory_first_start): a callee that switched the session off
-          " before its leave brought a caller back that still said sticky -
-          " no draft written, a handler kept in an ending session, and the
-          " next click a NO_DRAFT_ENTRY
-          DATA temp62 TYPE xsdboolean.
-          temp62 = boolc( result->mo_app->mv_check_sticky = abap_true AND check_sticky_at_end( ) = abap_true ).
-          result->mo_app->mv_check_sticky = temp62.
           result->mv_stack_loaded = abap_true.
         CATCH cx_root.
           result->mo_app->mo_app = val.
       ENDTRY.
     ENDIF.
+    " a stateful session is the SESSION's state, not one app's: the
+    " container that answers this request says what the session is when the
+    " request ends, the way s_stateful and mv_check_sticky_start below
+    " travel with the hop. The HTTP handler keeps its handler exactly for a
+    " container whose flag is up, so a flag that disagrees with the session
+    " cuts the two apart:
+    " - up in a session that ends (a callee switched it off before its
+    "   leave, the caller's draft still said sticky): no draft written, a
+    "   handler kept in an ending session, the next click a NO_DRAFT_ENTRY
+    " - down in a session that goes on (a fresh container, or the draft of
+    "   an app that never touched the switch itself - a value help, a
+    "   confirm popup, the caller of an app that switched it on): the kept
+    "   handler was dropped while the server was never told, every later
+    "   request started as a stateless one, and the switch-off that came in
+    "   the end compared equal to that start state and never reached the
+    "   server - the work process stayed pinned until the session timed out
+    result->mo_app->mv_check_sticky = check_sticky_at_end( ).
 
     " The browser told us about itself once, for this PAGE session - the
     " freshest copy always sits on the app running right now, so it is
@@ -31647,9 +33407,10 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " check_on_init( ) is true once per INSTANCE (z2ui5_if_client), and the
     " fresh container started with the latch down - the init block ran
     " again and reset the app's data and the user's input
-    DATA temp63 TYPE xsdboolean.
-    temp63 = boolc( result->mo_app->mv_check_initialized = abap_true OR lv_on_stack = abap_true ).
-    result->mo_app->mv_check_initialized = temp63.
+    DATA temp67 TYPE xsdboolean.
+    temp67 = boolc( result->mo_app->mv_check_initialized = abap_true
+OR lv_on_stack = abap_true ).
+    result->mo_app->mv_check_initialized = temp67.
 
     " ... unless the app asked to keep its MESSAGES (nav_app_call/
     " nav_app_leave with keep_messages): a "Saved." toast or an error box
@@ -31674,13 +33435,13 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " view of its own (a popup-as-app). Its DISPLAYS do not: they describe
     " the screen being replaced. The called app's own displays still win
     " over a carried destroy through slot_reset( ).
-    DATA temp323 TYPE z2ui5_if_ui5_types=>ty_t_system_action.
-    CLEAR temp323.
+    DATA temp359 TYPE z2ui5_if_ui5_types=>ty_t_system_action.
+    CLEAR temp359.
     DATA ls_front LIKE LINE OF ms_next-t_action_front.
     LOOP AT ms_next-t_action_front INTO ls_front WHERE method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
-      INSERT ls_front INTO TABLE temp323.
+      INSERT ls_front INTO TABLE temp359.
     ENDLOOP.
-    result->ms_next-t_action_front = temp323.
+    result->ms_next-t_action_front = temp359.
 
     " The two standalone slots (POPUP/POPOVER) die on every app switch - they
     " live OUTSIDE the MAIN control tree, so they do not fall with the page
