@@ -28,4 +28,4 @@ node -e '
   };
   fs.writeFileSync(file, JSON.stringify(p, null, 2) + "\n");
 ' "$tree"
-(cd "$tree" && npm install --no-save --no-audit --no-fund @abaplint/cli@2.120.120 >/dev/null)
+(cd "$tree" && npm install --no-save --no-audit --no-fund @abaplint/cli@2.120.154 >/dev/null)

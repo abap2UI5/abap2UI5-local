@@ -86,6 +86,12 @@ jobs:
           cp main/LICENSES-THIRD-PARTY.txt work/
           cd work
           npm ci
+          # package.json and package-lock.json are static files of the base
+          # branch, so nothing there moves abaplint: the lock stood at
+          # 2.120.75, whose downport leaves IS INSTANCE OF in place, and
+          # generate_702 failed on it. Written to both files, so the branch's
+          # own lint workflows run the version that built it
+          npm install --save-dev --no-audit --no-fund @abaplint/cli@2.120.154
 
       - name: Downport branch content
         if: inputs.do_downport

@@ -83,8 +83,11 @@ branch's base branch: `standard` for `standard` and `702`, `cloud` for
 1. Builds the locals include with `build_locals_imp.py`.
 2. Writes the include, the rendered README template and
    `LICENSES-THIRD-PARTY.txt` over the base branch's tree.
-3. For `702`, runs `npm run downport` from the base branch's `package.json`
-   and strips trailing blanks.
+3. Installs the branch's npm packages and moves `@abaplint/cli` in its
+   `package.json` and lockfile to the version named in the workflow - the
+   base branches are never pushed to by hand, so nothing else moves it. For
+   `702`, runs `npm run downport` from that `package.json` and strips
+   trailing blanks.
 4. Lints with the branch's config: `.github/abaplint/abap_standard.jsonc`
    for `standard`, the default `abaplint.jsonc` for `cloud` and `702`.
 5. Pushes the tree as one commit whose parent is `main`'s head, or nothing
@@ -139,7 +142,7 @@ classes of the handler and never collides with a second installation.
 `check_rename.yaml` (after every `generate_standard` / `generate_702`, and by
 hand) checks out `standard` and `702`, prepares each with
 `.github/scripts/rename_prepare.sh` (copies the shared
-`.github/scripts/rename.mjs` in, installs `@abaplint/cli` 2.120.120, limits
+`.github/scripts/rename.mjs` in, installs `@abaplint/cli` 2.120.154, limits
 the name to 9 characters - the ICF node has 11 of the 15 it may have) and
 renames it with the longest name allowed: the result has to lint at the
 branch's own release. `build_rename.yaml` (by hand: name, branch) pushes the
