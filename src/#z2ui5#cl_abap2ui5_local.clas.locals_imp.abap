@@ -6636,6 +6636,15 @@ CLASS z2ui5_cl_ui5_http_get DEFINITION CREATE PROTECTED.
       RETURNING
         VALUE(result) TYPE string.
 
+    " the tag of a file of the community controls whose name and digest are
+    " known already - initial without a digest
+    CLASS-METHODS _cci_etag_for
+      IMPORTING
+        iv_name       TYPE string
+        iv_hash       TYPE string
+      RETURNING
+        VALUE(result) TYPE string.
+
     " a file of the community controls - see the method
     CLASS-METHODS _http_get_cci
       IMPORTING
@@ -14080,6 +14089,14 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
                            sub  = `%26`
                            with = `&`
                            occ  = 0 ).
+      " the encoding of the wrapper itself, and last: a value inside it that
+      " was encoded already (`%252FNS%252FCL_X` for `/NS/CL_X`) is left as a
+      " query string carries it (`%2FNS%2FCL_X`), and a `%253D` is the
+      " value's own `%3D`, never a separator
+      lv_packed = replace( val  = lv_packed
+                           sub  = `%25`
+                           with = `%`
+                           occ  = 0 ).
       lv_search = lv_packed.
       IF lv_rest IS NOT INITIAL.
         lv_search = |{ lv_packed }&{ lv_rest }|.
@@ -15489,7 +15506,7 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
 
     " a closing tag is the one shape a business text does not produce by
     " accident; the void elements are the ones that have none. Each name
-    " ends at a tag boundary: a bare CS `<br` took `Betrag <Brutto> fehlt`
+    " ends at a tag boundary: a bare CS `<br` took `Amount <Gross> missing`
     " (and `<hrs>`, `<image_id>`) for markup, and the box then cut the
     " placeholder out of the text. Case ignored, so `</DIV>` and `<BR/>`
     " count as well
@@ -15534,6 +15551,15 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
                       sub  = `&gt;`
                       with = `>`
                       occ  = 0 ).
+    result = replace( val  = result
+                      sub  = `&quot;`
+                      with = `"`
+                      occ  = 0 ).
+    result = replace( val  = result
+                      sub  = `&#39;`
+                      with = `'`
+                      occ  = 0 ).
+    " last: `&amp;quot;` is the text `&quot;`
     result = replace( val  = result
                       sub  = `&amp;`
                       with = `&`
@@ -16130,8 +16156,11 @@ CLASS z2ui5_cl_ui5_util_context IMPLEMENTATION.
 
     result = is_msg.
     DATA(lt_attri_o) = rtti_get_t_attri_by_oref( io_obj ).
+    " a constant is the class's, not this message's: one named TYPE or TEXT
+    " replaced the severity and the text the exception itself gives
     LOOP AT lt_attri_o REFERENCE INTO DATA(ls_attri_o) "#EC CI_SORTSEQ
-         WHERE visibility = cv_objectdescr_public.
+         WHERE visibility  = cv_objectdescr_public
+           AND is_constant = abap_false.
       " UNASSIGN + IS ASSIGNED, not sy-subrc - the loop-carried case (see
       " error_get_attributes). Here a stale 0 maps the PREVIOUS attribute's
       " value onto this one's name, i.e. a message id, number or placeholder
@@ -24210,16 +24239,22 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
 
   METHOD _cci_etag.
 
+    DATA(lv_name) = _cci_name( it_params ).
+    result = _cci_etag_for( iv_name = lv_name
+                            iv_hash = _cci_call( iv_method = `HASH`
+                                                 iv_name   = lv_name ) ).
+
+  ENDMETHOD.
+
+  METHOD _cci_etag_for.
+
     " the addon's digest of what the name answers, in the key like the
     " digests of the bundles of this repository (_bundle_etag) - with the
     " name, so two files never share a tag
-    DATA(lv_name) = _cci_name( it_params ).
-    DATA(lv_hash) = _cci_call( iv_method = `HASH`
-                               iv_name   = lv_name ).
-    IF lv_hash IS INITIAL.
+    IF iv_hash IS INITIAL.
       RETURN.
     ENDIF.
-    result = _get_etag( |{ c_bundle_param }={ c_bundle_cci }:{ lv_name }:{ lv_hash }| ).
+    result = _get_etag( |{ c_bundle_param }={ c_bundle_cci }:{ iv_name }:{ iv_hash }| ).
 
   ENDMETHOD.
 
@@ -24241,7 +24276,10 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " constants, the text only by joining it. No user or app data, the same
     " for everybody. What the addon does not know is a 404.
     DATA(lv_name) = _cci_name( it_params ).
-    DATA(lv_etag) = _cci_etag( it_params ).
+    DATA(lv_hash) = _cci_call( iv_method = `HASH`
+                               iv_name   = lv_name ).
+    DATA(lv_etag) = _cci_etag_for( iv_name = lv_name
+                                   iv_hash = lv_hash ).
 
     IF lv_etag IS NOT INITIAL.
       result = _http_not_modified( lv_etag ).
@@ -24250,8 +24288,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    IF _cci_call( iv_method = `HASH`
-                  iv_name   = lv_name ) IS NOT INITIAL.
+    " the digest and not the tag: a known name can be without a tag
+    IF lv_hash IS NOT INITIAL.
       result-body = _cci_call( iv_method = `GET`
                                iv_name   = lv_name ).
     ENDIF.
@@ -27250,8 +27288,12 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
         " raised into the CATCH below, that switch would replace it by a
         " plain sentence (error_text_for_user)
         DATA(lv_app_intf) = z2ui5_cl_ui5_util_context=>rtti_get_ref_type_name( li_app_test ).
-        IF z2ui5_cl_ui5_util_context=>rtti_check_class_impl_intf( class = ms_home-classname
-                                                                  intf  = lv_app_intf ) = abap_false.
+        " An absolute type name (`\PROGRAM=...\CLASS=...`) describes a class
+        " too, and one no link can start: the URL start takes the characters
+        " of a class name only
+        IF z2ui5_cl_ui5_action=>app_start_safe( ms_home-classname ) <> ms_home-classname
+            OR z2ui5_cl_ui5_util_context=>rtti_check_class_impl_intf( class = ms_home-classname
+                                                                      intf  = lv_app_intf ) = abap_false.
           " a class that exists but cannot even be described - a syntax
           " error in it, a missing dependency - is no "does not exist": the
           " user is told why, under the same text rules as every other
