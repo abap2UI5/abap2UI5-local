@@ -1708,7 +1708,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " names the custom controls bundle by its own digest - fixed
     " at generation time. Part of the ETag of
     " the page and of the bundle (z2ui5_cl_ui5_http_get=>_get_etag)
-    CONSTANTS build_hash TYPE string VALUE 'f983399c007a8456'.
+    CONSTANTS build_hash TYPE string VALUE '91d483da7d8b836d'.
 
     " the digest of the script get( ) returns as a CSP hash source, without
     " the quotes around it:
@@ -1721,7 +1721,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " a digest of the devtools bundle get_devtools( ) returns - the files
     " of the developer tools the frontend bundle does not carry. The ETag of
     " that bundle carries it (z2ui5_cl_ui5_http_get=>_http_get_devtools)
-    CONSTANTS devtools_hash TYPE string VALUE '8755359aaf784eab'.
+    CONSTANTS devtools_hash TYPE string VALUE '124006f357b6a4d3'.
 
     " a digest of the custom controls bundle get_cc( ) returns. The
     " frontend bundle carries it too (the ccBundle of its embed
@@ -3067,7 +3067,7 @@ INTERFACE z2ui5_if_client.
   "! has bound - is passed as its expression binding,
   "! ``|${ client->_bind( ms_data ) }|``, and the action receives the CURRENT
   "! value from both places: on a view wire UI5 evaluates the binding when the
-  "! view is built, and from a handler the frontend reads the model path when
+  "! event fires, and from a handler the frontend reads the model path when
   "! the action runs (nothing bound there is logged, and the argument stays
   "! the text it was). Only that ``${`` spelling is read for every action; a
   "! bare ``{/X}`` or ``/X`` is read as a path only where the entry below
@@ -3265,7 +3265,7 @@ INTERFACE z2ui5_if_client.
   "! the frontend takes the current value:
   "! ``client->follow_up_action( val = client->cs_event-store_data t_arg = VALUE #( ( |${ client->_bind( ms_storage ) }| ) ) )``.
   "! It works from a view wire and from a handler alike: on a wire UI5 resolves
-  "! the binding when the view is built, and a follow-up action queued in a
+  "! the binding when the event fires, and a follow-up action queued in a
   "! handler carries the model PATH, which the frontend resolves when it runs.
   "! The ``$`` is what makes the wire form work: a bare ``{/MS_STORAGE}``
   "! travels raw into the handler expression, where UI5 reads it as an
@@ -3371,10 +3371,14 @@ INTERFACE z2ui5_if_client.
   "! hash_replace and app_state_set_active are the methods of the same name.
   "!
   "! @parameter val | the frontend event - a cs_event-* constant.
-  "! @parameter view | the view slot the action's control id is resolved in:
-  "!                  cs_view-main, the default, searches every open view;
-  "!                  cs_view-popup, -popover, -nested, -nested2 scope the
-  "!                  lookup to that slot.
+  "! @parameter view | read by two events only. cs_event-control_by_id: the
+  "!                  slot the control id is resolved in - cs_view-main, the
+  "!                  default, searches every open view; cs_view-popup,
+  "!                  -popover, -nested, -nested2 scope the lookup to that
+  "!                  slot. cs_event-bind_element: the slot to bind. Every
+  "!                  other event ignores it: set_focus, scroll_to,
+  "!                  scroll_into_view and binding_call search every open
+  "!                  view, main first - give the control an id of its own.
   "! @parameter t_arg | the positional arguments of the event - each family
   "!                  above says what they are; an empty argument between
   "!                  filled ones keeps its slot as ``.
@@ -7828,6 +7832,58 @@ CLASS z2ui5_cl_ui5_srv_model DEFINITION CREATE PUBLIC.
       IMPORTING
         ir_res      TYPE REF TO ty_s_resolved
         it_resolved TYPE ty_t_resolved.
+
+    " Several references at ONE data object that no attribute owns - an
+    " anonymous structure or an anonymous elementary value (CREATE DATA,
+    " then `mr_b = mr_a`, or a helper object that keeps the app's
+    " reference). One of them OWNS the object: its row carries the payload
+    " in the draft. Every other one names `<owner>->*` - the object the
+    " owner points at - and is pointed at it again on the restore
+    " (z2ui5_cl_ui5_srv_model_db=>main_attri_db_load); its rows name the
+    " owner's rows, so a binding through any of the references lands on
+    " ONE row. Without the pairing each reference stores a payload of its
+    " own and comes back with an object of its own: what the app writes
+    " through one of them after the restore, the others no longer read.
+    " The owner is the row the others name already, else the one with the
+    " FEWEST hops, of those the LAST in name order - a binding lands on the
+    " owner's rows, and a reference max_dissolve_depth hops down has none.
+    " It names no owner itself, the restore follows ONE step. A table is not paired
+    " here (its `->*` rows are, above), and neither is a `<name>->*` row,
+    " the reference behind a reference
+    METHODS entry_refs_pair_shared
+      IMPORTING
+        ir_res      TYPE REF TO ty_s_resolved
+        it_resolved TYPE ty_t_resolved.
+
+    " the owner of the object ir_res points at, by name - empty when no
+    " other reference points at it, and when ir_res is the owner itself
+    METHODS entry_refs_shared_owner
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE string.
+
+    " does the alias entry_refs_pair_shared wrote still hold: the owner
+    " still the owner, and no structure attribute owns the object by now
+    " (entry_refs_pair_dref comes first)
+    METHODS entry_refs_check_shared
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
+    " can the row iv_owner own the object ir_res points at - another
+    " reference VARIABLE at the same object that names no owner itself,
+    " and no leaf of the dissolve when ir_res has rows of its own
+    METHODS check_shared_owner
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        iv_owner      TYPE string
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE abap_bool.
     METHODS attri_walk_hops
       IMPORTING
         iv_path       TYPE string
@@ -8107,6 +8163,19 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE string.
 
+    "! Whether a date or a time arrives exactly as the model wrote the one
+    "! the field holds. A structure is sent whole, so the untouched `24:00:00`
+    "! of a row that came from the database travels with the edit of its
+    "! sibling - judged like an edit it refused that edit, every time. Digits
+    "! only: what is none to_abap( ) cannot read back
+    METHODS check_date_time_held
+      IMPORTING
+        iv_value      TYPE string
+        ir_comp       TYPE REF TO data
+        iv_type_kind  TYPE csequence
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
     "! Whether a text for a packed field is an instant a TIMESTAMP(L) can
     "! hold (`2024-01-15T12:30:00Z`) - not a price, and not the initial
     "! timestamp ajson writes as `0000-00-00T00:00:00Z`. A date or a time
@@ -8118,6 +8187,17 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE abap_bool.
 
+    "! An instant as get_timestampl( ) read it, with every digit of its
+    "! fraction: ajson keeps six of the seven a TIMESTAMPL has (it reads the
+    "! fraction through eight characters, `0.` among them), so an untouched
+    "! 12:30:45.1234567 came back as 12:30:45.1234560
+    METHODS instant_fraction
+      IMPORTING
+        iv_value      TYPE string
+        iv_stamp      TYPE timestampl
+      RETURNING
+        VALUE(result) TYPE timestampl.
+
     "! The packed half of json_to_abap_member: the instant of a member read
     "! as in a cell
     METHODS json_to_abap_instant
@@ -8125,6 +8205,30 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         io_json TYPE REF TO z2ui5_if_ui5_ajs
         iv_path TYPE string
         ir_comp TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! The other packed half: a number with an exponent (`5e-7`, what
+    "! JSON.stringify( ) writes below 1e-6) handed to to_abap( ) in plain
+    "! notation - a packed field takes no exponent from a text on a system
+    METHODS json_to_abap_exponent
+      IMPORTING
+        io_json TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path TYPE string
+        ir_comp TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! A JSON number with an exponent assigned to a packed target through a
+    "! decimal float; false when the node is no such number, and nothing is
+    "! assigned then
+    METHODS packed_exponent_apply
+      IMPORTING
+        io_json       TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path       TYPE string
+        ir_comp       TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
@@ -8172,6 +8276,21 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         io_json TYPE REF TO z2ui5_if_ui5_ajs
         iv_path TYPE string
         ir_ref  TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! The sorted and hashed tables below iv_path whose rows have
+    "! namespaced components. to_abap( ) leaves those components initial
+    "! until json_ns_to_abap fills them - in the KEY of such a table every
+    "! row is then the duplicate of the first, and the whole value was
+    "! refused. They are kept from to_abap( ) and built by json_ns_to_abap
+    METHODS json_ns_keyed_paths
+      IMPORTING
+        io_json TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path TYPE string
+        ir_ref  TYPE REF TO data
+      CHANGING
+        ct_path TYPE string_table
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
@@ -8352,12 +8471,17 @@ CLASS z2ui5_cl_ui5_util_json_fl DEFINITION
         VALUE(result) TYPE abap_bool.
 
     "! A JSON text with every raw control character below U+0020 other
-    "! than tab, LF and CR written as a \u00XX escape. ajson's
-    "! escape_string handles only those three plus the quote and the
-    "! backslash, so a string value carrying U+0001 or a form feed (a legacy
-    "! long text, a value out of a file) left the backend raw, and the
-    "! browser's JSON.parse refuses the WHOLE response over one such byte.
-    "! Correct on any compact ajson output: outside a string JSON allows no
+    "! than tab, LF and CR written as a \u00XX escape. ajson escapes
+    "! every one of them itself; the model's own serializers do not - the
+    "! fast path of a flat table and the namespaced road
+    "! (z2ui5_cl_ui5_srv_mdl_out) escape through
+    "! z2ui5_cl_ui5_util_context=>c_escape_json, which handles only those
+    "! three plus the quote and the backslash. So a string value carrying
+    "! U+0001 or a form feed (a legacy long text, a value out of a file)
+    "! left the backend raw, and a JSON.parse refuses the WHOLE text over
+    "! one such byte: the response's (z2ui5_cl_ui5_handler) and the model a
+    "! draft is read with (z2ui5_cl_ui5_headless=>draft_read) go through here.
+    "! Correct on any compact JSON output: outside a string JSON allows no
     "! character of this set at all, so every one found is inside a string
     "! literal, and the escape stands for exactly that character there
     CLASS-METHODS escape_controls
@@ -9110,16 +9234,6 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
       IMPORTING
         model TYPE REF TO z2ui5_cl_ui5_srv_model.
 
-    " the owning model's app - the same reference. Not a shortcut: the
-    " restore and the reattach address the app's attributes by dynamic name,
-    " ASSIGN (`MO_APP->` && path), and a dynamic name is resolved in the
-    " class that executes the ASSIGN - without an attribute MO_APP here,
-    " every one of them fails and the references stay detached. PUBLIC
-    " because the transpiled runtime resolves a dynamic name against the
-    " public attributes only (a private one is a JS #field) - abap-check,
-    " section 4
-    DATA mo_app TYPE REF TO object READ-ONLY.
-
     METHODS main_attri_db_save_srtti.
 
     "! The rows the draft stores - a COPY of the attribute table without
@@ -9203,6 +9317,12 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
         ir_ref        TYPE REF TO data
       RETURNING
         VALUE(result) TYPE REF TO data.
+
+    " the references that share an anonymous object (`<owner>->*`) and are
+    " bound on the instance as it is - see main_attri_db_load
+    METHODS shared_refs_bound
+      RETURNING
+        VALUE(result) TYPE string_table.
 
     METHODS main_attri_db_load_table
       IMPORTING
@@ -9480,6 +9600,12 @@ CLASS z2ui5_cl_ui5_action DEFINITION.
     METHODS messages_queued
       RETURNING
         VALUE(result) TYPE z2ui5_if_ui5_types=>ty_t_queued_action.
+
+    "! the navigation intent of this roundtrip as a hop hands it on: without
+    "! the two entries that belong to the app that queued them
+    METHODS nav_intent_carry
+      RETURNING
+        VALUE(result) TYPE z2ui5_if_ui5_types=>ty_s_nav.
 
     " set by prepare_app_stack on the action it builds: whether the target
     " came out of a persisted draft. Read by factory_stack_leave right
@@ -10052,27 +10178,27 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Bindings.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/devtools/Format","z2ui5/devtools/SlotXml"],(Lib,ViewSlots,Format,SlotXml)=>{"use strict";co` &&
-             `nst{truncate,formatBytes,section,describeValue,isSecretName,maskSecrets}=Format;const BINDING_PATH=/(?:\{\s*|\$\{\s*|path\s*:\s*['"]|parts\s*:\s*\[\s*['"]|,\s*['"])(http>)?\/([A-Za-z_][A-Za-z0-9_]*)/g` &&
-             `;function describeAttribute(name,value){const shown=isSecretName(name,value)&&(value===null||typeof value!=="object")?maskSecrets(value,{secret:true}):value;return describeValue(shown,{typed:true})}fu` &&
-             `nction formatSlotBindings(ctx,slotKey){const view=ViewSlots.getView(ctx,slotKey);if(!view)return[];const model=ViewSlots.trackedModel(view);const data=model?.getData?.();if(!data)return[];const out=[s` &&
-             `ection(``Slot ${slotKey}``)];const dirty=model._z2ui5ChangedPaths||new Set;const dirtyAttrs=new Set(Array.from(dirty,p=>p.split("/")[1]).filter(Boolean));const keys=Object.keys(data).sort();if(!keys.l` &&
-             `ength)out.push("  (model is empty)");for(const key of keys){const path=``/${key}``;const isDirty=dirtyAttrs.has(key);out.push(``  ${isDirty?"*":" "} ${path.padEnd(30)}${describeAttribute(key,data[key]` &&
-             `)}``)}if(dirty.size){out.push("");out.push("  Edited paths queued for the next roundtrip:");for(const path of Array.from(dirty).sort())out.push(``    ${path}``)}out.push(...formatPendingDelta(dirty,da` &&
-             `ta));out.push(...formatBindingCheck(ctx,slotKey,data,view.getModel()!==model));out.push(...formatSizeRanking(data));return out}function scrapeBindingAttributes(xml,named=false){if(!xml)return[];const ` &&
-             `found=new Set;for(const match of xml.matchAll(BINDING_PATH)){if(Boolean(match[1])===named)found.add(match[2])}return Array.from(found).sort()}function formatBindingCheck(ctx,slotKey,data,named){const ` &&
-             `bound=scrapeBindingAttributes(SlotXml.slotXml(ctx,slotKey),named);if(!bound.length)return[];const missing=bound.filter(name=>!(name in data));const out=[];if(missing.length){out.push("");out.push("  B` &&
-             `OUND IN THE VIEW BUT NOT IN THE MODEL:");for(const name of missing)out.push(``    /${name}``);out.push("    -> a typo, a renamed ABAP attribute, or a missing"+" client->_bind( ).")}const boundSet=new ` &&
-             `Set(bound);const unused=Object.keys(data).filter(name=>!boundSet.has(name));if(unused.length){out.push("");out.push(``  ${unused.length} model attribute(s) not bound in this view:``+`` ${unused.slice(` &&
-             `0,12).join(", ")}``+``${unused.length>12?", ...":""}``)}return out}function attributeSize(value){try{const json=JSON.stringify(value);return json===undefined?0:json.length}catch{return 0}}function for` &&
-             `matSizeRanking(data){const sizes=Object.keys(data).map(name=>({name,size:attributeSize(data[name])})).sort((a,b)=>b.size-a.size);const total=sizes.reduce((sum,entry)=>sum+entry.size,0);if(!total)retur` &&
-             `n[];const out=["",``  Model size: ${formatBytes(total)} serialized``];for(const entry of sizes.slice(0,8)){if(!entry.size)continue;const share=Math.round(entry.size*100/total);const rows=Array.isArray` &&
-             `(data[entry.name])?``, ${data[entry.name].length} row(s)``:"";out.push(``    ${``/${entry.name}``.padEnd(30)}${formatBytes(entry.size).padStart(8)}``+``  ${String(share).padStart(3)}%${rows}``)}return` &&
-             ` out}function formatPendingDelta(dirty,data){if(!dirty.size)return[];const out=["","  Delta the next roundtrip will send:"];try{const delta=maskSecrets(Lib.buildDeltaFromPaths(dirty,data));const json=` &&
-             `JSON.stringify(delta,null,2);for(const line of truncate(json,1200).split("\n")){out.push(``    ${line}``)}}catch(e){Lib.logError("DevTools Bindings: building the delta preview failed",e);out.push("   ` &&
-             ` (could not be built)")}return out}function formatBindings(ctx,slotKey){const out=["abap2UI5 Developer Tools - Model bindings"];out.push("");out.push("  A '*' marks an attribute the user edited: those` &&
-             ` paths travel as"+" the delta of the next roundtrip.");out.push("  MAIN, NEST and NEST2 share one model by UI5 propagation, so they"+" are listed once, under MAIN.");const slot=ViewSlots.slots.find(en` &&
-             `try=>entry.key===slotKey&&entry.ownsModel);const lines=slot?formatSlotBindings(ctx,slot.key):[];if(lines.length){out.push(...lines)}else{out.push("\n  (no slot carries a model yet)")}return out.join("` &&
-             `\n")}return{formatBindings,_internals:{scrapeBindingAttributes}}});` && |\n| &&
+             `nst{truncate,formatBytes,section,describeValue,isSecretName,maskSecrets}=Format;const BINDING_PATH=/(?:\{\s*|\$\{\s*|path\s*:\s*['"]|parts\s*:\s*\[\s*['"]|,\s*['"])(http>)?\/([A-Za-z_][A-Za-z0-9_~]*)/` &&
+             `g;function describeAttribute(name,value){const shown=isSecretName(name,value)&&(value===null||typeof value!=="object")?maskSecrets(value,{secret:true}):value;return describeValue(shown,{typed:true})}f` &&
+             `unction formatSlotBindings(ctx,slotKey){const view=ViewSlots.getView(ctx,slotKey);if(!view)return[];const model=ViewSlots.trackedModel(view);const data=model?.getData?.();if(!data)return[];const out=[` &&
+             `section(``Slot ${slotKey}``)];const dirty=model._z2ui5ChangedPaths||new Set;const dirtyAttrs=new Set(Array.from(dirty,p=>p.split("/")[1]).filter(Boolean));const keys=Object.keys(data).sort();if(!keys.` &&
+             `length)out.push("  (model is empty)");for(const key of keys){const path=``/${key}``;const isDirty=dirtyAttrs.has(key);out.push(``  ${isDirty?"*":" "} ${path.padEnd(30)}${describeAttribute(key,data[key` &&
+             `])}``)}if(dirty.size){out.push("");out.push("  Edited paths queued for the next roundtrip:");for(const path of Array.from(dirty).sort())out.push(``    ${path}``)}out.push(...formatPendingDelta(dirty,d` &&
+             `ata));out.push(...formatBindingCheck(ctx,slotKey,data,view.getModel()!==model));out.push(...formatSizeRanking(data));return out}function scrapeBindingAttributes(xml,named=false){if(!xml)return[];const` &&
+             ` found=new Set;for(const match of xml.matchAll(BINDING_PATH)){if(Boolean(match[1])===named)found.add(match[2])}return Array.from(found).sort()}function formatBindingCheck(ctx,slotKey,data,named){const` &&
+             ` bound=scrapeBindingAttributes(SlotXml.slotXml(ctx,slotKey),named);if(!bound.length)return[];const missing=bound.filter(name=>!(name in data));const out=[];if(missing.length){out.push("");out.push("  ` &&
+             `BOUND IN THE VIEW BUT NOT IN THE MODEL:");for(const name of missing)out.push(``    /${name}``);out.push("    -> a typo, a renamed ABAP attribute, or a missing"+" client->_bind( ).")}const boundSet=new` &&
+             ` Set(bound);const unused=Object.keys(data).filter(name=>!boundSet.has(name));if(unused.length){out.push("");out.push(``  ${unused.length} model attribute(s) not bound in this view:``+`` ${unused.slice` &&
+             `(0,12).join(", ")}``+``${unused.length>12?", ...":""}``)}return out}function attributeSize(value){try{const json=JSON.stringify(value);return json===undefined?0:json.length}catch{return 0}}function fo` &&
+             `rmatSizeRanking(data){const sizes=Object.keys(data).map(name=>({name,size:attributeSize(data[name])})).sort((a,b)=>b.size-a.size);const total=sizes.reduce((sum,entry)=>sum+entry.size,0);if(!total)retu` &&
+             `rn[];const out=["",``  Model size: ${formatBytes(total)} serialized``];for(const entry of sizes.slice(0,8)){if(!entry.size)continue;const share=Math.round(entry.size*100/total);const rows=Array.isArra` &&
+             `y(data[entry.name])?``, ${data[entry.name].length} row(s)``:"";out.push(``    ${``/${entry.name}``.padEnd(30)}${formatBytes(entry.size).padStart(8)}``+``  ${String(share).padStart(3)}%${rows}``)}retur` &&
+             `n out}function formatPendingDelta(dirty,data){if(!dirty.size)return[];const out=["","  Delta the next roundtrip will send:"];try{const delta=maskSecrets(Lib.buildDeltaFromPaths(dirty,data));const json` &&
+             `=JSON.stringify(delta,null,2);for(const line of truncate(json,1200).split("\n")){out.push(``    ${line}``)}}catch(e){Lib.logError("DevTools Bindings: building the delta preview failed",e);out.push("  ` &&
+             `  (could not be built)")}return out}function formatBindings(ctx,slotKey){const out=["abap2UI5 Developer Tools - Model bindings"];out.push("");out.push("  A '*' marks an attribute the user edited: thos` &&
+             `e paths travel as"+" the delta of the next roundtrip.");out.push("  MAIN, NEST and NEST2 share one model by UI5 propagation, so they"+" are listed once, under MAIN.");const slot=ViewSlots.slots.find(e` &&
+             `ntry=>entry.key===slotKey&&entry.ownsModel);const lines=slot?formatSlotBindings(ctx,slot.key):[];if(lines.length){out.push(...lines)}else{out.push("\n  (no slot carries a model yet)")}return out.join(` &&
+             `"\n")}return{formatBindings,_internals:{scrapeBindingAttributes}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/DeveloperTools.fragment.xml": '\x3ccore:FragmentDefinition    xmlns="sap.m"    xmlns:core="sap.ui.core"    xmlns:ce="sap.ui.codeeditor">    \x3c!-- The title is a plain model pro` &&
@@ -10494,13 +10620,15 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `},` && |\n| &&
              `      "z2ui5/devtools/LiveEdit.js": function(){sap.ui.define(["z2ui5/core/actions/Slots","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/devtools/Tabs"],(Slots,Lib,ViewSlots,Tabs)=>{"use strict";functi` &&
              `on slotOfTab(tabKey){const tab=Tabs.get(tabKey);return tab?.aspect==="XML"?tab.slot:undefined}function canApply(ctx,tabKey){const slotKey=slotOfTab(tabKey);if(!slotKey)return false;return Boolean(View` &&
-             `Slots.getView(ctx,slotKey))}async function apply(ctx,tabKey,xml){const slotKey=slotOfTab(tabKey);if(!slotKey)return"This tab shows no view slot - nothing to apply.";if(!xml||!xml.trim())return"The edi` &&
-             `tor is empty - nothing to apply.";const oldView=ViewSlots.getView(ctx,slotKey);if(!oldView)return``Slot ${slotKey} is not filled - nothing to apply.``;const oldModel=oldView.getModel?.();const modelDa` &&
-             `ta=oldModel?.getData?.();try{const options=slotKey==="MAIN"?ctx.state.lastMainDisplayOptions:ctx.state.lastSlotDisplayOptions?.[slotKey];await Slots.action(ctx,"display",slotKey,xml,options||{},undefi` &&
-             `ned);if(!ViewSlots.getView(ctx,slotKey)){return``Slot ${slotKey} could not be displayed again and is empty now - ``+``see the Log tab. The next roundtrip that displays it brings it back.``}}catch(e){L` &&
-             `ib.logError("DevTools LiveEdit: applying the edited XML failed",e);return``Could not build the view: ${e?.message||e}``}try{const newView=ViewSlots.getView(ctx,slotKey);const newModel=newView?.getMode` &&
-             `l?.();if(modelData&&newModel?.setData&&slotKey!=="MAIN"){newModel.setData(modelData)}}catch(e){Lib.logError("DevTools LiveEdit: restoring the model failed",e)}return``Applied to slot ${slotKey}. This ` &&
-             `is a LOCAL preview - the backend ``+``knows nothing about it, and the next roundtrip replaces it.``}function isBusy(ctx){return Boolean(ctx?.state?.isBusy)}return{apply,canApply,slotOfTab,isBusy}});` && |\n| &&
+             `Slots.getView(ctx,slotKey))}function slotModel(view){return ViewSlots.trackedModel(view)??view?.getModel?.()}async function apply(ctx,tabKey,xml){const slotKey=slotOfTab(tabKey);if(!slotKey)return"Thi` &&
+             `s tab shows no view slot - nothing to apply.";if(!xml||!xml.trim())return"The editor is empty - nothing to apply.";const oldView=ViewSlots.getView(ctx,slotKey);if(!oldView)return``Slot ${slotKey} is n` &&
+             `ot filled - nothing to apply.``;const oldModel=slotModel(oldView);const modelData=oldModel?.getData?.();const unsent=Array.from(oldModel?._z2ui5ChangedPaths||[]);try{const options=slotKey==="MAIN"?ctx` &&
+             `.state.lastMainDisplayOptions:ctx.state.lastSlotDisplayOptions?.[slotKey];await Slots.action(ctx,"display",slotKey,xml,options||{},undefined);if(!ViewSlots.getView(ctx,slotKey)){return``Slot ${slotKey` &&
+             `} could not be displayed again and is empty now - ``+``see the Log tab. The next roundtrip that displays it brings it back.``}}catch(e){Lib.logError("DevTools LiveEdit: applying the edited XML failed"` &&
+             `,e);return``Could not build the view: ${e?.message||e}``}try{const newModel=slotModel(ViewSlots.getView(ctx,slotKey));if(modelData&&newModel?.setData&&newModel!==oldModel){newModel.setData(modelData);` &&
+             `for(const path of unsent)newModel._z2ui5ChangedPaths?.add(path);newModel._z2ui5ModelBase=oldModel._z2ui5ModelBase}}catch(e){Lib.logError("DevTools LiveEdit: restoring the model failed",e)}return``Appl` &&
+             `ied to slot ${slotKey}. This is a LOCAL preview - the backend ``+``knows nothing about it, and the next roundtrip replaces it.``}function isBusy(ctx){return Boolean(ctx?.state?.isBusy)}return{apply,ca` &&
+             `nApply,slotOfTab,isBusy}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Log.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Console","z2ui5/devtools/Recorder"],(Lib,Console,Recorder)=>{"use strict";const LEVEL_LABEL={error:"ERROR",war` &&
@@ -10557,10 +10685,10 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `},` && |\n| &&
              `      "z2ui5/devtools/Report.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Format","z2ui5/devtools/History","z2ui5/devtools/Tabs"],(Lib,Format,History,Tabs)=>{"use strict";const MAX_` &&
              `SECTION=1e5;const ABAP_SOURCE_ORDER=55;const ABAP_SOURCE_TITLE="ABAP SOURCE";const{isSecretName,maskSecrets,secretValues,MASK}=Format;function redactJson(text){const trimmed=text.trim();if(!/^[{[]/.te` &&
-             `st(trimmed))return null;let value;try{value=JSON.parse(trimmed)}catch{return null}if(value===null||typeof value!=="object")return null;return Format.toJson(maskSecrets(value,{values:secretValues(value` &&
-             `)}))}function redactForExport(text){const json=redactJson(String(text));if(json!==null)return json;return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$/gim,(_m,lead,value)=>value==="-"?lead+valu` &&
-             `e:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,-1):Number(raw))?``"${key}"${colon}"${MASK}`.
+             `st(trimmed))return null;let value;try{value=JSON.parse(trimmed)}catch{return null}if(value===null||typeof value!=="object")return null;return Format.toJson(maskSecrets(value,{values:secretValues(value`.
     result = result &&
+             `)}))}function redactForExport(text){const json=redactJson(String(text));if(json!==null)return json;return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$/gim,(_m,lead,value)=>value==="-"?lead+valu` &&
+             `e:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,-1):Number(raw))?``"${key}"${colon}"${MASK}` &&
              `"``:match)}function buildExport(ctx,abapSource){const sections=[];const push=(title,content)=>{if(!content)return;let body=String(content);if(body.length>MAX_SECTION){body=``${body.slice(0,MAX_SECTION` &&
              `)}\n\n... [truncated ``+``${body.length-MAX_SECTION} more characters - the developer ``+``tools show the full ${title} content]``}sections.push(``===== ${title} =====\n${body}``)};const entries=Tabs.e` &&
              `xportTabs(ctx).map(tab=>({order:tab.exportOrder,title:Tabs.exportTitle(tab),body:redactForExport(Tabs.render(ctx,tab.key))}));if(abapSource){entries.push({order:ABAP_SOURCE_ORDER,title:ABAP_SOURCE_TIT` &&
@@ -10631,10 +10759,10 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `ab=>tab.searchable!==false&&isEnabled(ctx,tab))}function exportTabs(ctx){return TABS.filter(tab=>{if(tab.exportOrder===undefined)return false;if(!isEnabled(ctx,tab))return false;try{return tab.inExpor` &&
              `t?Boolean(tab.inExport(ctx)):true}catch{return false}}).sort((a,b)=>a.exportOrder-b.exportOrder)}function exportTitle(tab){return tab.exportTitle||tab.label.toUpperCase()}const MAX_HITS_PER_TAB=20;fun` &&
              `ction searchLabel(tab){const group=GROUPS.find(entry=>entry.key===tab.group);const slot=SLOTS.find(entry=>entry.key===tab.slot);const parts=[group?.label||tab.group];if(slot)parts.push(slot.label);par` &&
-             `ts.push(tab.label);return parts.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const t` &&
-             `ab of searchableTabs(ctx)){const text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(need` &&
-             `le))continue;hits.push(``    ${String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(t`.
+             `ts.push(tab.label);return parts.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const t`.
     result = result &&
+             `ab of searchableTabs(ctx)){const text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(need` &&
+             `le))continue;hits.push(``    ${String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(t` &&
              `ab)}]  ${hits.length}``+``${hits.length>=MAX_HITS_PER_TAB?"+":""} hit(s)``);sections.push(...hits);sections.push("")}const head=[``Search for "${term}" across every tab``,"",totalHits?``${totalHits} h` &&
              `it(s) - the tab is named in brackets.``:"(no hit in any tab)",""];return head.concat(sections).join("\n")}return{GROUPS,SLOTS,ASPECTS,DEFAULT_GROUP,get,isKnown,isEnabled,groupOf,enabledTabs,firstTabOf` &&
              `,enabledSlots,aspectsOfSlot,tabFor,render,renderTemplated,search,searchableTabs,exportTabs,exportTitle,_internals:{TABS,getSlotXml,hasModelData,searchLabel}}});` && |\n| &&
@@ -11540,13 +11668,13 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `Error("BINDING_CALL: malformed filter groups JSON");return}}if(!Array.isArray(groups)){Lib.logError("BINDING_CALL: filter groups must be an array");return}groups=groups.filter(g=>Array.isArray(g)&&g.l` &&
              `ength);if(!groups.length){binding.filter([]);return}const outer=[];for(const group of groups){const inner=[];for(const row of group){const[path,operator,value1,value2]=Array.isArray(row)?row:[];if(typ` &&
              `eof path!=="string"||!FILTER_OPERATORS.has(operator)){Lib.logError(``BINDING_CALL: bad filter row (path '${path}' / operator '${operator}')``);return}inner.push(new Filter(path,FilterOperator[operator` &&
-             `],value1,value2))}outer.push(new Filter(inner,false))}binding.filter([new Filter(outer,true)])}const BINDING_METHODS={filter(binding,params){const[path,operator,value1,value2]=params;if(params.length=` &&
-             `==1&&(Array.isArray(path)||typeof path==="string"&&path.trimStart().startsWith("["))){buildFilterGroups(binding,path);return}if(isEmpty(value1)&&isEmpty(value2)){binding.filter([]);return}if(!FILTER_O` &&
-             `PERATORS.has(operator)){Lib.logError(``BINDING_CALL: operator '${operator}' not allowed``);return}binding.filter([new Filter(path,FilterOperator[operator],value1,value2)])},sort(binding,[path,descendi` &&
-             `ng,group]){if(isEmpty(path)){binding.sort();return}binding.sort([new Sorter(path,ControlCall.castArg("bool",descending),ControlCall.castArg("bool",group))])}};Object.setPrototypeOf(BINDING_METHODS,nul` &&
-             `l);function evBindingCall(oController,args){const[,id,aggregation,method]=args;const build=BINDING_METHODS[method];if(!build){Lib.logError(``BINDING_CALL: method '${method}' not allowed``);return}cons` &&
-             `t binding=ViewSlots.resolveById(oController?.ctx,id)?.getBinding?.(aggregation);if(!binding||typeof binding[method]!=="function"){Lib.logError(``BINDING_CALL: no '${aggregation}' binding with '${metho` &&
-             `d}' on control '${id}'``);return}build(binding,args.slice(4))}const handlers={BINDING_CALL:evBindingCall};return{handlers}});` && |\n| &&
+             `],value1,value2))}outer.push(new Filter(inner,false))}binding.filter([new Filter(outer,true)])}const BINDING_METHODS={filter(binding,params){const[path,operator]=params;const[value1,value2]=params.sli` &&
+             `ce(2,4).map(value=>ControlCall.castArg("string",value));if(params.length===1&&(Array.isArray(path)||typeof path==="string"&&path.trimStart().startsWith("["))){buildFilterGroups(binding,path);return}if` &&
+             `(isEmpty(value1)&&isEmpty(value2)){binding.filter([]);return}if(!FILTER_OPERATORS.has(operator)){Lib.logError(``BINDING_CALL: operator '${operator}' not allowed``);return}binding.filter([new Filter(pa` &&
+             `th,FilterOperator[operator],value1,value2)])},sort(binding,[path,descending,group]){if(isEmpty(path)){binding.sort();return}binding.sort([new Sorter(path,ControlCall.castArg("bool",descending),Control` &&
+             `Call.castArg("bool",group))])}};Object.setPrototypeOf(BINDING_METHODS,null);function evBindingCall(oController,args){const[,id,aggregation,method]=args;const build=BINDING_METHODS[method];if(!build){L` &&
+             `ib.logError(``BINDING_CALL: method '${method}' not allowed``);return}const binding=ViewSlots.resolveById(oController?.ctx,id)?.getBinding?.(aggregation);if(!binding||typeof binding[method]!=="function` &&
+             `"){Lib.logError(``BINDING_CALL: no '${aggregation}' binding with '${method}' on control '${id}'``);return}build(binding,args.slice(4))}const handlers={BINDING_CALL:evBindingCall};return{handlers}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Browser.js": function(){sap.ui.define(["sap/m/MessageBox","sap/m/library","sap/ui/util/Storage","z2ui5/core/Router","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(MessageBox,mobil` &&
@@ -11628,50 +11756,52 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `wner=byId(m[1]);if(!owner||typeof owner.getAggregation!=="function"){Lib.logError(``aggregation item '${raw}': no control '${m[1]}'``);return null}const items=owner.getAggregation(m[2]);if(!Array.isAr` &&
              `ray(items)){Lib.logError(``aggregation item '${raw}': '${m[2]}' is no multiple aggregation of ${m[1]}``);return null}const item=items[Number(m[3])];if(!item){Lib.logError(``aggregation item '${raw}': ` &&
              `${m[2]} has ${items.length} item(s)``);return null}return item}function resolveControlOrNull(raw,view,ctx){if(raw===""||raw===undefined||raw===null)return null;return resolveControl(raw,view,ctx)||nul` &&
-             `l}function castArg(kind,raw,view,ctx){switch(kind){case"int":return Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;case"controlId":return resolveControl(raw,view,ctx);case"pageId":{` &&
-             `const page=resolveControl(raw,view,ctx);if(page&&typeof page.getId==="function")return page.getId();Lib.logError(``CONTROL_CALL: no control '${raw}' for the page argument``);return raw}case"controlIdO` &&
-             `rNull":return resolveControlOrNull(raw,view,ctx);case"anchor":return resolveControl(raw,view,ctx);case"within":return resolveControlOrNull(raw,view,ctx);case"object":if(raw&&typeof raw==="object")retu` &&
-             `rn raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_CALL: malformed object argument '${raw}' - not called``);return MALFORMED}default:return raw}}function castArgAuto(raw){if(raw==="X"||raw` &&
-             `==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}function setsStringProperty(control,method){if(!control||typeof method!=="string"||!/^set[A-Z]/.test(method))return ` &&
-             `false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLowerCase()+method.slice(4)];if(!prop)return false;const primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.()` &&
-             `;return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["controlIdOrNull","within"];const MALFORMED=Object.freeze({});function castArgs(kinds,rawArgs,view,target,ctx){if(kind` &&
-             `s===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepString?raw:castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NUL`.
+             `l}function textArg(raw){if(raw===null||typeof raw!=="object")return raw;const proto=Object.getPrototypeOf(raw);const isData=Array.isArray(raw)||proto===null||Object.getPrototypeOf(proto)===null;return` &&
+             ` isData?JSON.stringify(raw):raw}function castArg(kind,raw,view,ctx){switch(kind){case"string":return textArg(raw);case"int":return Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;cas` &&
+             `e"controlId":return resolveControl(raw,view,ctx);case"pageId":{const page=resolveControl(raw,view,ctx);if(page&&typeof page.getId==="function")return page.getId();Lib.logError(``CONTROL_CALL: no contr` &&
+             `ol '${raw}' for the page argument``);return raw}case"controlIdOrNull":return resolveControlOrNull(raw,view,ctx);case"anchor":return resolveControl(raw,view,ctx);case"within":return resolveControlOrNul` &&
+             `l(raw,view,ctx);case"object":if(raw&&typeof raw==="object")return raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_CALL: malformed object argument '${raw}' - not called``);return MALFORMED}` &&
+             `default:return raw}}function castArgAuto(raw){if(raw==="X"||raw==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}function setsStringProperty(control,method){if(!contr` &&
+             `ol||typeof method!=="string"||!/^set[A-Z]/.test(method))return false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLowerCase()+method.slice(4)];if(!prop)return false;cons` &&
+             `t primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.();return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["controlIdOrNull","within"];const MALFORMED=Object.free`.
     result = result &&
-             `LABLE_KINDS.includes(kinds[count]))count++;const cast=kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx));return cast.includes(MALFORMED)?null:cast}const registeredIconFonts=new Set;` &&
-             `function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a fontFamily AND a fontURI");return}if(registeredIconFonts.has(fontFamily))` &&
-             `return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,fontURI:uri});registeredIconFonts.add(fontFamily)}function selectedIndicesOf` &&
-             `(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedItems==="function"&&typeof control.indexOfItem==="function"){return contro` &&
-             `l.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oController,fn){const guarded=()=>{if(!Lib.isControllerAlive(oController))retur` &&
-             `n;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}function pseudoToggleBy({control,id,view,kinds,args,oController}){if(!contr` &&
-             `ol||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[` &&
-             `0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseudoOpenBy({control,id,view,kinds,args,oController}){if(!control||typeof co` &&
-             `ntrol.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,o` &&
-             `Controller?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);else control.open(false,anchor,"begin top","begin bottom",anchor)})}functi` &&
-             `on pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``CONTROL_BY_ID: css property '${args[4]}' not allowed (allowed: ${CSS_PROP` &&
-             `ERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has no DOM ref``);return}el.style.setProperty(prop,String(args[5]??""))}func` &&
-             `tion pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof control[op]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callab` &&
-             `le on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${method}' - control '${id}' exposes no selection``);return}if(indices.length` &&
-             `)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const isAllowed=URL_POLICIES[policy];if(!isAllowed){Lib.logError(``CONTROL_BY_` &&
-             `ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.setAsyncURLHandler!=="function"){Lib.logError(``CONTROL_BY_ID: 'setAsyncURL` &&
-             `Handler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllowed(config.url),id:config.id})})}function isRootPrototypeMethod(obj,metho` &&
-             `d){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPrototypeOf(owner)}return!!owner&&Object.getPrototypeOf(owner)===null}const` &&
-             ` PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseudoExpandCollapse,collapseSelected:pseudoExpandCollapse,setAsyncURLHandle` &&
-             `r:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[method];if(!kinds){if(!isSafeControlMethod(method)){Lib.logError(``CONTR` &&
-             `OL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMoveFocus(ctx))return;const control=resolveControl(id,view,ctx);const pseu` &&
-             `do=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``CONTROL_BY_ID: no control '${id}'${view?`` in view '${view}'``:""} - '${` &&
-             `method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof control[method]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}'` &&
-             ` not callable on control '${id}'``);return}const cast=castArgs(kinds,args.slice(4),view,{control,method},ctx);if(cast)control[method](...cast)}function announceInvisible(oController,method,aArgs){cons` &&
-             `t name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInstance?.()` &&
-             `;if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{const cast=castArgs(kinds,aArgs,undefined,undefined,oController?.ctx);if(cast)obj[method` &&
-             `](...cast)}}catch(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``,e);resolve()})});return announced}` &&
-             `function evControlCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.prototype.hasOwnProperty.call(target.methods,method)?target.methods[metho` &&
-             `d]:undefined;if(!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);ret` &&
-             `urn}let raw=args.slice(3);let mOptions;if(target.display){const last=raw[raw.length-1];if(last&&typeof last==="object"){mOptions=last;raw=raw.slice(0,-1)}}if(kinds.length===1&&kinds[0]==="string"&&raw` &&
-             `.length>1){raw=[formatTemplate(String(raw[0]),raw.slice(1))]}if(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTRO` &&
-             `L_GLOBAL: '${name}.${method}' not available``);return}const cast=castArgs(kinds,raw,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}function formatTemplate(tpl,values){return tpl.re` &&
-             `place(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/g,(m,i,tText,fText)=>{const n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|un` &&
-             `defined|null)$/i.test(v);return truthy?tText:fText})}const handlers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oContr` &&
-             `oller,args)=>evControlCall(oController,["CONTROL_GLOBAL",...args])}return{handlers,castArg}});` && |\n| &&
+             `ze({});function castArgs(kinds,rawArgs,view,target,ctx){if(kinds===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepString?textArg(raw):` &&
+             `castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NULLABLE_KINDS.includes(kinds[count]))count++;const cast=kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx));retu` &&
+             `rn cast.includes(MALFORMED)?null:cast}const registeredIconFonts=new Set;function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a f` &&
+             `ontFamily AND a fontURI");return}if(registeredIconFonts.has(fontFamily))return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,font` &&
+             `URI:uri});registeredIconFonts.add(fontFamily)}function selectedIndicesOf(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedIt` &&
+             `ems==="function"&&typeof control.indexOfItem==="function"){return control.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oContro` &&
+             `ller,fn){const guarded=()=>{if(!Lib.isControllerAlive(oController))return;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}fun` &&
+             `ction pseudoToggleBy({control,id,view,kinds,args,oController}){if(!control||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const` &&
+             ` anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseud` &&
+             `oOpenBy({control,id,view,kinds,args,oController}){if(!control||typeof control.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${i` &&
+             `d}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);el` &&
+             `se control.open(false,anchor,"begin top","begin bottom",anchor)})}function pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``C` &&
+             `ONTROL_BY_ID: css property '${args[4]}' not allowed (allowed: ${CSS_PROPERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has ` &&
+             `no DOM ref``);return}el.style.setProperty(prop,String(args[5]??""))}function pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof contro` &&
+             `l[op]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callable on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${met` &&
+             `hod}' - control '${id}' exposes no selection``);return}if(indices.length)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const ` &&
+             `isAllowed=URL_POLICIES[policy];if(!isAllowed){Lib.logError(``CONTROL_BY_ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.set` &&
+             `AsyncURLHandler!=="function"){Lib.logError(``CONTROL_BY_ID: 'setAsyncURLHandler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllow` &&
+             `ed(config.url),id:config.id})})}function isRootPrototypeMethod(obj,method){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPro` &&
+             `totypeOf(owner)}return!!owner&&Object.getPrototypeOf(owner)===null}const PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseu` &&
+             `doExpandCollapse,collapseSelected:pseudoExpandCollapse,setAsyncURLHandler:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[` &&
+             `method];if(!kinds){if(!isSafeControlMethod(method)){Lib.logError(``CONTROL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMo` &&
+             `veFocus(ctx))return;const control=resolveControl(id,view,ctx);const pseudo=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``` &&
+             `CONTROL_BY_ID: no control '${id}'${view?`` in view '${view}'``:""} - '${method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof` &&
+             ` control[method]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callable on control '${id}'``);return}const cast=castArgs(kinds,args.slice(4),view,{control,method},ctx);if(cast)control[me` &&
+             `thod](...cast)}function announceInvisible(oController,method,aArgs){const name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require` &&
+             `(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInstance?.();if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{const cast=castA` &&
+             `rgs(kinds,aArgs,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}}catch(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL` &&
+             `: '${name}.${method}' not available``,e);resolve()})});return announced}function evControlCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.p` &&
+             `rototype.hasOwnProperty.call(target.methods,method)?target.methods[method]:undefined;if(!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj)` &&
+             `{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);return}let raw=args.slice(3);let mOptions;if(target.display){const last=raw.length>1?raw[raw.length-1]:undefined;if(last&&typeof la` &&
+             `st==="object"&&!Array.isArray(last)){mOptions=last;raw=raw.slice(0,-1)}raw=raw.map(textArg)}if(kinds.length===1&&kinds[0]==="string"&&raw.length>1){raw=[formatTemplate(String(raw[0]),raw.slice(1))]}if` &&
+             `(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);return}const cas` &&
+             `t=castArgs(kinds,raw,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}function formatTemplate(tpl,values){return tpl.replace(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/g,(m,i,tText,fText)=>{c` &&
+             `onst n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|undefined|null)$/i.test(v);return truthy?tText:fText})}const hand` &&
+             `lers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oController,args)=>evControlCall(oController,["CONTROL_GLOBAL",...arg` &&
+             `s])}return{handlers,castArg}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Launchpad.js": function(){sap.ui.define(["sap/m/library","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(mobileLibrary,Lib,ViewSlots)=>{"use strict";const _URLHelper=mobileLibrary.` &&
@@ -11707,10 +11837,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `shiftKey)mods.push("shift");if(oEvent.altKey)mods.push("alt");if(oEvent.metaKey)mods.push("meta");return[...mods,key].join("+")}function shortcutCandidates(oEvent){const exact=shortcutFromEvent(oEvent` &&
              `);const key=String(oEvent.key??"");if(exact===""||!oEvent.shiftKey||key.length!==1||key===" "||key.toLowerCase()!==key.toUpperCase()){return[exact]}return[exact,shortcutFromEvent({key:oEvent.key,ctrlK` &&
              `ey:oEvent.ctrlKey,shiftKey:false,altKey:oEvent.altKey,metaKey:oEvent.metaKey})]}const SHORTCUT_SLOTS=["POPOVER","POPUP","NEST2","NEST","MAIN"];const SHORTCUT_GLOBAL="";function scopeControlOpen(ctx,id` &&
-             `){const c=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,` &&
-             `key){const view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!O` &&
-             `bject.prototype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))contin`.
+             `){const c=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,`.
     result = result &&
+             `key){const view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!O` &&
+             `bject.prototype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))contin` &&
              `ue;if(scopeControlOpen(ctx,key))return scopes[key]}for(const key of SHORTCUT_SLOTS){if(scopes[key]&&slotOpen(ctx,key)){const own=ViewSlots.getController(ctx,key);return own?{...scopes[key],controller:` &&
              `own}:scopes[key]}}return scopes[SHORTCUT_GLOBAL]}function commitFocusedValue(){if(typeof document==="undefined")return;const active=document.activeElement;if(!active||active===document.body)return;try` &&
              `{const control=ScrollFocus.closestUi5Element(active);if(control?.isA?.("sap.m.InputBase")&&typeof control.onChange==="function"){control.onChange()}}catch(e){Lib.logError("KEYBOARD_SHORTCUT: committin` &&
@@ -11719,14 +11849,14 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `tring(oEvent.key??"").toLowerCase().includes("arrow")}function installShortcutListener(ctx){if(ctx.shortcuts.listener||typeof document==="undefined")return;const listener=oEvent=>{try{if(oEvent.isComp` &&
              `osing)return;if(!ownsKeystroke(ctx,oEvent.target))return;if(isArrowInTextField(oEvent))return;let entry;for(const combo of shortcutCandidates(oEvent)){entry=shortcutEntry(ctx,combo);if(entry)break}if(` &&
              `!entry)return;if(!Lib.isControllerAlive(entry.controller))return;oEvent.preventDefault();const wasBusy=ctx.state.isBusy;commitFocusedValue();const aEvent=entry.app?[entry.event,{app:entry.app}]:[entry` &&
-             `.event];if(!wasBusy&&ctx.state.isBusy){const controller=entry.controller;Lib.afterRoundtrip(controller,()=>setTimeout(()=>{if(Lib.isControllerAlive(controller)){controller.eB(aEvent)}},0));return}entr` &&
-             `y.controller.eB(aEvent)}catch(e){Lib.logError("KEYBOARD_SHORTCUT: dispatch failed",e)}};ctx.shortcuts.listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener` &&
-             `=ctx?.shortcuts?.listener;if(!listener||typeof document==="undefined")return;document.removeEventListener("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){` &&
-             `const ctx=oController?.ctx;if(!ctx){Lib.logError("KEYBOARD_SHORTCUT: no context to register in");return}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}'` &&
-             ` names no key to bind (modifiers only?)``);return}const raw=String(args[3]??"");const upper=raw.toUpperCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;i` &&
-             `f(combo in Object.prototype){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' is not a key combination``);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete` &&
-             ` scopes[scope];if(Object.keys(scopes).length===0)delete shortcuts[combo];return}const app=ctx.state.oResponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controlle` &&
-             `r:oController};installShortcutListener(ctx)}const handlers={KEYBOARD_SHORTCUT:evKeyboardShortcut};return{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
+             `.event];if(!wasBusy&&ctx.state.isBusy){Lib.dispatchWhenIdle(entry.controller,[aEvent]);return}entry.controller.eB(aEvent)}catch(e){Lib.logError("KEYBOARD_SHORTCUT: dispatch failed",e)}};ctx.shortcuts.` &&
+             `listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener=ctx?.shortcuts?.listener;if(!listener||typeof document==="undefined")return;document.removeEventListe` &&
+             `ner("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){const ctx=oController?.ctx;if(!ctx){Lib.logError("KEYBOARD_SHORTCUT: no context to register in");retur` &&
+             `n}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' names no key to bind (modifiers only?)``);return}const raw=String(args[3]??"");const upper=raw.toUppe` &&
+             `rCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;if(combo in Object.prototype){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' is not a key combination``` &&
+             `);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete scopes[scope];if(Object.keys(scopes).length===0)delete shortcuts[combo];return}const app=ctx.state.oR` &&
+             `esponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controller:oController};installShortcutListener(ctx)}const handlers={KEYBOARD_SHORTCUT:evKeyboardShortcut};retu` &&
+             `rn{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Slots.js": function(){sap.ui.define(["sap/ui/core/mvc/XMLView","sap/ui/core/Fragment","sap/ui/model/json/JSONModel","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","` &&
@@ -11784,10 +11914,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `lId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients);return bPlaced})}function displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()` &&
              `=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return displayPopover(ctx,xml,mOptions.openById,seq)})}function reshapedTable(path,before,after){const cell=/` &&
              `^\/([^/]+)\/(\d+)\/([^/]+)$/.exec(path);if(cell&&!Array.isArray(before)&&Array.isArray(before?.[cell[1]])&&!/^\d+$/.test(cell[3])){const next=after?.[cell[1]];if(Array.isArray(next)&&next.length===bef` &&
-             `ore[cell[1]].length)return undefined;return{table:``/${cell[1]}``,row:cell[2]}}const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if` &&
-             `(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}` &&
-             ```,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function applyPatchPlan(tracked,next,plan,pending){const bindings=tracked.ge`.
+             `ore[cell[1]].length)return undefined;return{table:``/${cell[1]}``,row:cell[2]}}const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if`.
     result = result &&
+             `(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}` &&
+             ```,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function applyPatchPlan(tracked,next,plan,pending){const bindings=tracked.ge` &&
              `tBindings?.();const tables=new Set(plan.tables.map(t=>"/"+t.name));const direct=!pending?.size&&Array.isArray(bindings)&&bindings.every(b=>b.isA?.("sap.ui.model.json.JSONPropertyBinding")&&b.getPath()` &&
              `.startsWith("/")&&b.getPath()!=="/"&&!tables.has(b.getPath())&&typeof b.checkUpdate==="function");const paths=new Set;for(const{name,edits,cells}of plan.tables){const rows=direct?next[name]:next[name]` &&
              `.slice();for(const[index,row]of edits){rows[index]=row;paths.add("/"+name+"/"+index)}next[name]=rows;if(direct)for(const[i,column]of cells)paths.add("/"+name+"/"+i+"/"+column)}if(!direct)return false;` &&
@@ -11858,10 +11988,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `ey]);const fire=()=>{delete timers[timerKey];if(!Lib.isControllerAlive(oController))return;if(oController.ctx.state.isBusy){const cancel=Lib.afterRoundtrip(oController,()=>{timers[timerKey]=setTimeout` &&
              `(fire,0)});if(!(timerKey in timers))timers[timerKey]=cancel;return}if(oController.ctx.state.oTickQueuedEvent){timers[timerKey]=setTimeout(fire,TICK_WAIT_MS);return}oController.eB([callbackEvent,flags]` &&
              `)};timers[timerKey]=setTimeout(fire,delay)}function evStopTimer(oController){const state=oController.ctx.state;state.timerRepeat=null;Lib.cancelTimer(state.timers[TIMER_KEY]);delete state.timers[TIMER` &&
-             `_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)return;if(state.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.` &&
-             `controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timerRepeat=null;return}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.even` &&
-             `t,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.resolveById(oController?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);retur`.
+             `_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)return;if(state.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.`.
     result = result &&
+             `controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timerRepeat=null;return}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.even` &&
+             `t,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.resolveById(oController?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);retur` &&
              `n oElement}function evSetFocus(oController,args){const oElement=resolveTarget(oController,"SET_FOCUS",args[1]);if(!oElement)return;const applyFocus=()=>{try{const info=oElement.getFocusInfo();const st` &&
              `art=Lib.toCaretIndex(args[2]);const end=Lib.toCaretIndex(args[3]);if(start!==null)info.selectionStart=start;if(end!==null)info.selectionEnd=end;oElement.applyFocusInfo(info);const from=start??end;cons` &&
              `t to=end??start;const field=oElement.getFocusDomRef?.();const caret=from===null?null:Lib.readCaret(field);if(caret&&document.activeElement===field&&(caret.start!==from||caret.end!==to)){field.setSelec` &&
@@ -11931,10 +12061,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `f(!DeveloperTools||!record.keydown)return null;if(!record.tools){const tools=new DeveloperTools;tools.ctx=ctx;record.tools=tools}return record.tools})}function toggle(ctx){return get(ctx).then(tools=>` &&
              `tools?.toggle())}function show(ctx,tabKey){return get(ctx).then(tools=>tools?.show(tabKey))}function searchParams(){try{return new URLSearchParams(window.location.search)}catch{return null}}function i` &&
              `sAutoOpenRequested(){return Boolean(searchParams()?.has(AUTO_OPEN_PARAM))}function autoOpenTab(){const value=searchParams()?.get(AUTO_OPEN_PARAM);if(value===null||value===undefined)return"";const key=` &&
-             `value.toUpperCase();return key==="1"||key==="X"?"":key}function onErrorDetails(ctx){const reopen=dialog=>{if(dialog)dialog.reopenErrorOnClose=false;ErrorView.reopenErrorDialog(ctx)};return get(ctx).ca` &&
-             `tch(e=>{Lib.logError("DevTools: the error details could not be opened",e);return null}).then(dialog=>{if(!dialog){reopen(null);return undefined}dialog.reopenErrorOnClose=true;return Promise.resolve().` &&
-             `then(()=>dialog.show("ERROR")).then(()=>{if(dialog._showPending)return;if(!dialog.oDialog?.isOpen?.())reopen(dialog)},e=>{Lib.logError("DevTools: the error details could not be opened",e);reopen(dialo`.
+             `value.toUpperCase();return key==="1"||key==="X"?"":key}function onErrorDetails(ctx){const reopen=dialog=>{if(dialog)dialog.reopenErrorOnClose=false;ErrorView.reopenErrorDialog(ctx)};return get(ctx).ca`.
     result = result &&
+             `tch(e=>{Lib.logError("DevTools: the error details could not be opened",e);return null}).then(dialog=>{if(!dialog){reopen(null);return undefined}dialog.reopenErrorOnClose=true;return Promise.resolve().` &&
+             `then(()=>dialog.show("ERROR")).then(()=>{if(dialog._showPending)return;if(!dialog.oDialog?.isOpen?.())reopen(dialog)},e=>{Lib.logError("DevTools: the error details could not be opened",e);reopen(dialo` &&
              `g)})})}function install(ctx){const record=recordOf(ctx);if(!record||record.keydown)return;Recorder.install(ctx);if(ctx.state?.ownsPage){record.detailsHidden=()=>ctx.state?.errorDetailsHidden===true;Co` &&
              `nsole.install(record.detailsHidden);record.console=true;record.onConsoleError=()=>{if(record.tools?.oDialog?.isOpen?.())return;show(ctx,"LOG")};Console.addOnError(record.onConsoleError)}record.errorDe` &&
              `tailsHook=()=>onErrorDetails(ctx);Lib.registerCallback(ctx,"onErrorDetails",record.errorDetailsHook);record.keydown=event=>{if(event.ctrlKey&&event.key==="F12")toggle(ctx)};document.addEventListener("` &&
@@ -11953,46 +12083,47 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Recorder.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Persist"],(Lib,Persist)=>{"use strict";const MAX_RECORDS=50;const PAYLOAD_BUDGET_BYTES=2*1024*1024;const ` &&
-             `PAYLOAD_FLAG_KEY="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;function recorderOf(ctx){` &&
-             `return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:null,onPageHide:null}}function ` &&
-             `backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeof performance!=="undefined"?p` &&
-             `erformance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now(){return typeof performance!` &&
-             `=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime;rec.unpaired.push({start:ent` &&
-             `ry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh=[];try{for(const entry of re` &&
-             `c.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTime-b.startTime);for(const ent` &&
-             `ry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=performance.getEntriesByName(u` &&
-             `rl,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRendered){const unpaired=rec.un` &&
-             `paired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered){index=i;break}}if(index===-1)return null;const stale=unpaired.slice(0,index);const match=unpaired[index];rec.un` &&
-             `paired=unpaired.slice(index+1);for(const entry of stale)pushUnrendered(rec,entry);return match}function flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIRED_FLUSH_MS;cons` &&
-             `t stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpaired.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entry)}function push` &&
-             `Unrendered(rec,entry){pushRecord(rec,{ts:wallClockIso(entry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.start),renderMs:null` &&
-             `,totalMs:null,viewCount:0,actionCount:0,messages:[],rendered:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){const custom=resp` &&
-             `onse?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[];const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):item;const target=` &&
-             `call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BOX")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_CHARS)}...``}out.` &&
-             `push({target,method:call[1]||"",text})}return out}function recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return(record.reqBytes` &&
-             `||0)+(resp||0)}function enforcePayloadBudget(rec){for(const record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.payloadBytes-=reco` &&
-             `rdBytes(record);record.request=null;record.response=null;record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+=recordBytes(rec` &&
-             `ord);while(rec.records.length>MAX_RECORDS){const dropped=rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Persist.readFlag(PAY` &&
-             `LOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled){Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec)return;for(cons` &&
-             `t record of rec.records){record.request=null;record.response=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(typeof known==="` &&
-             `function")return known();if(typeof known==="number")return known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!response)return null` &&
-             `;try{return Lib.byteLength(JSON.stringify(response))}catch{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendered=now();sweepEnt` &&
-             `ries(ctx,rec);const net=takeNetworkFor(rec,tRendered);const response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRequest(ctx,state.` &&
-             `oBody);const respBytes=net?.bytes??null;pushRecord(rec,{ts:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",app:sFront?.APP|` &&
-             `|"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&respBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered-net.end):null,t` &&
-             `otalMs:net?Math.round(tRendered-net.start):null,viewCount:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,request:keepPayl` &&
-             `oads?state.oBody:null,response:keepPayloads?response:null});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(record){const copy={` &&
-             `...record};delete copy.request;delete copy.response;delete copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...withoutPayloads(re` &&
-             `cord),previousLoad:true}));Persist.saveList(RELOAD_KEY,slim)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_MAX_RECORDS);rec.` &&
-             `nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}function install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);rec.afterRenderi` &&
-             `ngHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>{if(ctx.state?.errorDetailsHidden===true)return;try{sweepEntries(ctx,rec);for(co` &&
-             `nst entry of rec.unpaired.splice(0))pushUnrendered(rec,entry)}catch(e){Lib.logError("DevTools Recorder: flushing on pagehide failed",e)}persist(rec)};window.addEventListener("pagehide",rec.onPageHide)` &&
-             `;if(typeof PerformanceObserver==="undefined")return;try{rec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.getEntries()){if(entry.name===url)a` &&
-             `cceptEntry(rec,entry)}});rec.observer.observe({type:"resource",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return;ctx.devtools.recorder=null;Lib.` &&
-             `unregisterCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);rec.onPageHide=null}if(rec.observ` &&
-             `er){try{rec.observer.disconnect()}catch{}rec.observer=null}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.records}function payloadBytes(ctx){re` &&
-             `turn recorderOf(ctx)?.payloadBytes||0}function displayedXml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[slotKey]?.XML;return typeof xml==="string"?xml:""}return{install,uninstall,getRecords` &&
-             `,isRecordingPayloads,setRecordingPayloads,extractMessages,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BUDGET_BYTES,_internals:{MAX_RECORDS,PAYLOAD_BUDGET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
+             `PAYLOAD_FLAG_KEY="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;const renderedStarts=new ` &&
+             `Set;function recorderOf(ctx){return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:nu` &&
+             `ll,onPageHide:null}}function backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeo` &&
+             `f performance!=="undefined"?performance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now` &&
+             `(){return typeof performance!=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime` &&
+             `;rec.unpaired.push({start:entry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh` &&
+             `=[];try{for(const entry of rec.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTi` &&
+             `me-b.startTime);for(const entry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=p` &&
+             `erformance.getEntriesByName(url,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRe` &&
+             `ndered){const unpaired=rec.unpaired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered&&!renderedStarts.has(unpaired[i].start)){index=i;break}}if(index===-1)return null;c` &&
+             `onst stale=unpaired.slice(0,index);const match=unpaired[index];rec.unpaired=unpaired.slice(index+1);renderedStarts.add(match.start);for(const entry of stale)pushUnrendered(rec,entry);return match}func` &&
+             `tion flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIRED_FLUSH_MS;const stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpai` &&
+             `red.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entry)}function pushUnrendered(rec,entry){if(renderedStarts.has(entry.start))return;pushRecord(rec,{ts:wallClockIso(ent` &&
+             `ry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.start),renderMs:null,totalMs:null,viewCount:0,actionCount:0,messages:[],rende` &&
+             `red:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){const custom=response?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[]` &&
+             `;const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):item;const target=call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BO` &&
+             `X")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_CHARS)}...``}out.push({target,method:call[1]||"",text})}return out}functio` &&
+             `n recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return(record.reqBytes||0)+(resp||0)}function enforcePayloadBudget(rec){for(con` &&
+             `st record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.payloadBytes-=recordBytes(record);record.request=null;record.response=null;` &&
+             `record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+=recordBytes(record);while(rec.records.length>MAX_RECORDS){const dropped=` &&
+             `rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Persist.readFlag(PAYLOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled)` &&
+             `{Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec)return;for(const record of rec.records){record.request=null;record.respo` &&
+             `nse=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(typeof known==="function")return known();if(typeof known==="number")retur` &&
+             `n known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!response)return null;try{return Lib.byteLength(JSON.stringify(response))}catc` &&
+             `h{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendered=now();sweepEntries(ctx,rec);const net=takeNetworkFor(rec,tRendered);con` &&
+             `st response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRequest(ctx,state.oBody);const respBytes=net?.bytes??null;pushRecord(rec,{t` &&
+             `s:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",app:sFront?.APP||"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&res` &&
+             `pBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered-net.end):null,totalMs:net?Math.round(tRendered-net.start):null,viewCount` &&
+             `:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,request:keepPayloads?state.oBody:null,response:keepPayloads?response:null` &&
+             `});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(record){const copy={...record};delete copy.request;delete copy.response;delet` &&
+             `e copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...withoutPayloads(record),previousLoad:true}));Persist.saveList(RELOAD_KEY,sl` &&
+             `im)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_MAX_RECORDS);rec.nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}fun` &&
+             `ction install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);rec.afterRenderingHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx` &&
+             `,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>{if(ctx.state?.errorDetailsHidden===true)return;try{sweepEntries(ctx,rec);for(const entry of rec.unpaired.splice(0))pushUnrendered(rec,en` &&
+             `try)}catch(e){Lib.logError("DevTools Recorder: flushing on pagehide failed",e)}persist(rec)};window.addEventListener("pagehide",rec.onPageHide);if(typeof PerformanceObserver==="undefined")return;try{r` &&
+             `ec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.getEntries()){if(entry.name===url)acceptEntry(rec,entry)}});rec.observer.observe({type:"reso` &&
+             `urce",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return;ctx.devtools.recorder=null;Lib.unregisterCallback(ctx,"onAfterRendering",rec.afterRender` &&
+             `ingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);rec.onPageHide=null}if(rec.observer){try{rec.observer.disconnect()}catch{}rec.observer=nul` &&
+             `l}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.records}function payloadBytes(ctx){return recorderOf(ctx)?.payloadBytes||0}function displayedX` &&
+             `ml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[slotKey]?.XML;return typeof xml==="string"?xml:""}return{install,uninstall,getRecords,isRecordingPayloads,setRecordingPayloads,extractMessages` &&
+             `,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BUDGET_BYTES,_internals:{MAX_RECORDS,PAYLOAD_BUDGET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/manifest.json": '{  "_version": "1.65.0",  "sap.app": {    "id": "z2ui5",    "type": "application",    "applicationVersion": {      "version": "0.0.1"    },    "title": "abap2UI5",    "de` &&
@@ -12000,11 +12131,11 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `     "type": "JSON"      }    }  },  "sap.ui": {    "technology": "UI5",    "deviceTypes": {      "desktop": true,      "tablet": true,      "phone": true    }  },  "sap.ui5": {    "flexEnabled": fals` &&
              `e,    "dependencies": {      "minUI5Version": "1.71.0",      "libs": {        "sap.m": {},        "sap.ui.core": {}      }    },    "contentDensities": {      "compact": true,      "cozy": true    }, ` &&
              `   "services": {      "ShellUIService": {        "factoryName": "sap.ushell.ui5service.ShellUIService",        "lazy": true      }    },    "rootView": {      "viewName": "z2ui5.view.App",      "type"` &&
-             `: "XML",      "async": true,      "id": "App"    },    "resourceRoots": {      "z2ui5_cci": "../z2ui5_cci/",      "z2ui5_ccc": "../z2ui5_ccc/"    }  }}',` && |\n| &&
+             `: "XML",      "async": true,      "id": "App"    },    "resourceRoots": {      "z2ui5_cci": "../z2ui5_cci/",      "z2ui5_ccc": "../z2ui5_ccc/"    }  }}',` && |\n|.
+    result = result &&
              `      "z2ui5/model/clipboard.js": function(){sap.ui.define(["sap/base/strings/formatMessage"],formatMessage=>{"use strict";const pathsByColumn=new WeakMap;function bindingPaths(column,bindings){const ` &&
              `key=String(bindings);const cached=pathsByColumn.get(column);if(cached?.key===key)return cached.paths;const paths=key.split(",").map(path=>path.trim()).filter(Boolean);pathsByColumn.set(column,{key,pat` &&
-             `hs});return paths}function toCellValue(v){return v===undefined||v===null?"":v}function escapeHtml(v){const text=String(v);if(!/[&<>"']/.test(text))return text;return text.replace(/&/g,"&amp;").replace`.
-    result = result &&
+             `hs});return paths}function toCellValue(v){return v===undefined||v===null?"":v}function escapeHtml(v){const text=String(v);if(!/[&<>"']/.test(text))return text;return text.replace(/&/g,"&amp;").replace` &&
              `(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function contextOf(oContextOrRow){if(!oContextOrRow)return null;if(typeof oContextOrRow.getBindingContext==="function"){` &&
              `return oContextOrRow.getBindingContext()||null}if(typeof oContextOrRow.getProperty==="function")return oContextOrRow;return null}return{extractData(oContextOrRow,oColumn,bIncludeHtmlMimeType){const sB` &&
              `indings=oColumn&&typeof oColumn.data==="function"?oColumn.data("bindings"):null;if(!sBindings)return undefined;const oContext=contextOf(oContextOrRow);const aCellData=bindingPaths(oColumn,sBindings).m` &&
@@ -16929,11 +17060,20 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
               EXPORTING
                 val = |MODEL_VALUE_REFUSED - '{ lv_value }' is no timestamp the model can read (only Z and +hh:mm offsets)|.
           ENDIF.
+          lv_ts = instant_fraction( iv_value = lv_value
+                                    iv_stamp = lv_ts ).
           <comp> = lv_ts.
           " rounded up: the target has no decimals - take the whole second
           IF <comp> > lv_ts.
             <comp> = trunc( lv_ts ).
           ENDIF.
+          RETURN.
+        ENDIF.
+        " a number with an exponent is read through a decimal float - an
+        " overflow raises here and is the cell's refusal like any other
+        IF packed_exponent_apply( io_json = io_delta
+                                  iv_path = iv_path
+                                  ir_comp = ir_comp ) = abap_true.
           RETURN.
         ENDIF.
 
@@ -16985,6 +17125,27 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD instant_fraction.
+
+    result = iv_stamp.
+    DATA(lv_rest) = substring( val = iv_value
+                               off = 19 ).
+    IF lv_rest IS INITIAL OR lv_rest(1) <> `.`.
+      RETURN.
+    ENDIF.
+    " the point and seven digits - what stands behind them the type has no
+    " place for. A shorter fraction may still carry its Z
+    lv_rest = substring_before( val = |{ lv_rest }Z|
+                                sub = `Z` ).
+    IF strlen( lv_rest ) > 8.
+      lv_rest = lv_rest(8).
+    ENDIF.
+    DATA lv_fraction TYPE timestampl.
+    lv_fraction = |0{ lv_rest }|.
+    result = trunc( iv_stamp ) + lv_fraction.
+
+  ENDMETHOD.
+
   METHOD date_time_digits.
 
     " Only an empty field or its blank wire representation clears a
@@ -17019,6 +17180,27 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING val = |MODEL_VALUE_REFUSED - '{ iv_value }' is no valid time|.
     ENDIF.
+
+  ENDMETHOD.
+
+  METHOD check_date_time_held.
+
+    FIELD-SYMBOLS <comp> TYPE any.
+    DATA lv_held TYPE string.
+    DATA lv_wire TYPE string.
+    ASSIGN ir_comp->* TO <comp>.
+    lv_held = <comp>.
+    IF lv_held CN `0123456789`.
+      RETURN.
+    ENDIF.
+    IF iv_type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_date.
+      IF strlen( lv_held ) = 8.
+        lv_wire = |{ lv_held(4) }-{ lv_held+4(2) }-{ lv_held+6(2) }|.
+      ENDIF.
+    ELSEIF strlen( lv_held ) = 6.
+      lv_wire = |{ lv_held(2) }:{ lv_held+2(2) }:{ lv_held+4(2) }|.
+    ENDIF.
+    result = xsdbool( lv_wire IS NOT INITIAL AND iv_value = lv_wire ).
 
   ENDMETHOD.
 
@@ -17390,8 +17572,23 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
                                     ir_ref      = ir_ref
                                     iv_keep     = abap_true
                           CHANGING  ct_col_kind = lt_col_kind ).
-    io_json->to_abap( EXPORTING iv_corresponding = abap_true
-                      IMPORTING ev_container     = <val> ).
+    DATA(lv_namespaced) = z2ui5_cl_ui5_util_context=>rtti_check_namespaced( ir_ref ).
+    DATA(li_plain) = io_json.
+    IF lv_namespaced = abap_true.
+      DATA lt_keyed TYPE string_table.
+      json_ns_keyed_paths( EXPORTING io_json = io_json
+                                     iv_path = ``
+                                     ir_ref  = ir_ref
+                           CHANGING  ct_path = lt_keyed ).
+      IF lt_keyed IS NOT INITIAL.
+        li_plain = io_json->clone( ).
+        LOOP AT lt_keyed INTO DATA(lv_keyed).
+          li_plain->delete( lv_keyed ).
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+    li_plain->to_abap( EXPORTING iv_corresponding = abap_true
+                       IMPORTING ev_container     = <val> ).
     " the references to_abap( ) cleared with the rest of the target
     LOOP AT lt_keep REFERENCE INTO DATA(lr_keep).
       ASSIGN lr_keep->comp->* TO <comp>.
@@ -17402,7 +17599,7 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " writes `/ABC/FIELD` as member FIELD of an object ABC (json_ns_text):
     " to_abap skips that object and leaves the component initial. Filled
     " here - only for a type that has such a component at all
-    IF z2ui5_cl_ui5_util_context=>rtti_check_namespaced( ir_ref ) = abap_true.
+    IF lv_namespaced = abap_true.
       json_ns_to_abap( io_json = io_json
                        iv_path = ``
                        ir_ref  = ir_ref ).
@@ -17519,6 +17716,12 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-string.
           RETURN.
         ENDIF.
+        " what the field already holds is no edit and is not judged
+        IF check_date_time_held( iv_value     = io_json->get_string( iv_path )
+                                 ir_comp      = ir_comp
+                                 iv_type_kind = iv_type_kind ) = abap_true.
+          RETURN.
+        ENDIF.
         DATA(lv_digits) = date_time_digits( iv_value     = io_json->get_string( iv_path )
                                             iv_type_kind = iv_type_kind ).
         IF lv_digits IS INITIAL.
@@ -17537,6 +17740,9 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
         json_to_abap_instant( io_json = io_json
                               iv_path = iv_path
                               ir_comp = ir_comp ).
+        json_to_abap_exponent( io_json = io_json
+                               iv_path = iv_path
+                               ir_comp = ir_comp ).
 
       WHEN c_type_kind_char
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
@@ -17589,11 +17795,70 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     " the target to_abap( ) is about to fill anyway
     FIELD-SYMBOLS <comp> TYPE any.
     ASSIGN ir_comp->* TO <comp>.
+    lv_ts = instant_fraction( iv_value = lv_instant
+                              iv_stamp = lv_ts ).
     <comp> = lv_ts.
     IF <comp> <> lv_ts.
       io_json->set_string( iv_path = iv_path
                            iv_val  = |{ lv_instant(19) }Z| ).
+    ELSE.
+      " as the number it is: read as a text again it would lose the last
+      " digit of the fraction (instant_fraction)
+      io_json->set( iv_path      = iv_path
+                    iv_val       = |{ lv_ts }|
+                    iv_node_type = z2ui5_if_ui5_ajs_types=>node_type-number ).
     ENDIF.
+
+  ENDMETHOD.
+
+  METHOD json_to_abap_exponent.
+
+    " read the way a cell is (delta_apply_scalar), into the target
+    " to_abap( ) is about to fill anyway or the scratch line of a table,
+    " and handed on in the notation a packed field takes from a text. What
+    " does not convert - a number the field has no room for - is
+    " to_abap( )'s to refuse
+    FIELD-SYMBOLS <comp> TYPE any.
+    TRY.
+        IF packed_exponent_apply( io_json = io_json
+                                  iv_path = iv_path
+                                  ir_comp = ir_comp ) = abap_false.
+          RETURN.
+        ENDIF.
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    ASSIGN ir_comp->* TO <comp>.
+    io_json->set( iv_path      = iv_path
+                  iv_val       = |{ <comp> }|
+                  iv_node_type = z2ui5_if_ui5_ajs_types=>node_type-number ).
+
+  ENDMETHOD.
+
+  METHOD packed_exponent_apply.
+
+    " A number with an exponent is what JSON.stringify( ) writes below 1e-6
+    " and from 1e21 on (`5e-7`, `1e+21`), so what a small factor comes back
+    " as. By the conversion rules a packed field takes mathematical and
+    " commercial notation from a text and no scientific one
+    " (CX_SY_CONVERSION_NO_NUMBER, the value refused - read from the rules,
+    " the transpiled runtime converts it); a decimal float takes all three
+    " and converts into the field with the rounding and the overflow check
+    " of any number. Only a JSON number: a text somebody typed (`1e5` in an
+    " Input) stays what it was, for the field to judge
+    IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-number.
+      RETURN.
+    ENDIF.
+    DATA(lv_number) = io_json->get_string( iv_path ).
+    IF lv_number NA `eE`.
+      RETURN.
+    ENDIF.
+    FIELD-SYMBOLS <comp> TYPE any.
+    DATA lv_dec TYPE decfloat34.
+    ASSIGN ir_comp->* TO <comp>.
+    lv_dec = lv_number.
+    <comp> = lv_dec.
+    result = abap_true.
 
   ENDMETHOD.
 
@@ -17714,6 +17979,65 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD json_ns_keyed_paths.
+
+    FIELD-SYMBOLS <val>  TYPE any.
+    FIELD-SYMBOLS <comp> TYPE any.
+    FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
+    DATA lr_line TYPE REF TO data.
+    ASSIGN ir_ref->* TO <val>.
+
+    CASE io_json->get_node_type( iv_path ).
+
+      WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
+        IF z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> )
+            <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
+          RETURN.
+        ENDIF.
+        IF z2ui5_cl_ui5_util_context=>rtti_check_table_standard( ir_ref ) = abap_false.
+          INSERT iv_path INTO TABLE ct_path.
+          RETURN.
+        ENDIF.
+        ASSIGN ir_ref->* TO <tab>.
+        CREATE DATA lr_line LIKE LINE OF <tab>.
+        DATA(lt_item) = io_json->members( iv_path ).
+        LOOP AT lt_item INTO DATA(lv_item).
+          json_ns_keyed_paths( EXPORTING io_json = io_json
+                                         iv_path = |{ iv_path }/{ lv_item }|
+                                         ir_ref  = lr_line
+                               CHANGING  ct_path = ct_path ).
+        ENDLOOP.
+
+      WHEN z2ui5_if_ui5_ajs_types=>node_type-object.
+        DATA(lv_kind) = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> ).
+        IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+            AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+          RETURN.
+        ENDIF.
+        " the components json_ns_to_abap_struc goes down into - what is
+        " below a namespaced one has a json_to_abap( ) of its own there
+        DATA(lt_comp) = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
+        LOOP AT lt_comp REFERENCE INTO DATA(lr_comp).
+          IF lr_comp->name CS `/`
+              OR lr_comp->type->kind = z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem
+              OR lr_comp->type->kind = z2ui5_cl_ui5_util_context=>cv_typedescr_kind_ref.
+            CONTINUE.
+          ENDIF.
+          ASSIGN COMPONENT lr_comp->name OF STRUCTURE <val> TO <comp>.
+          IF sy-subrc <> 0
+              OR z2ui5_cl_ui5_util_context=>rtti_check_namespaced( REF #( <comp> ) ) = abap_false.
+            CONTINUE.
+          ENDIF.
+          json_ns_keyed_paths( EXPORTING io_json = io_json
+                                         iv_path = |{ iv_path }/{ lr_comp->name }|
+                                         ir_ref  = REF #( <comp> )
+                               CHANGING  ct_path = ct_path ).
+        ENDLOOP.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
   METHOD json_ns_to_abap_keyed.
 
     FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
@@ -17736,15 +18060,18 @@ CLASS z2ui5_cl_ui5_srv_model_in IMPLEMENTATION.
     IF iv_path IS NOT INITIAL.
       li_array = io_json->slice( iv_path ).
     ENDIF.
-    li_array->to_abap( EXPORTING iv_corresponding = abap_true
-                       IMPORTING ev_container     = <rows> ).
-    json_ns_to_abap( io_json = li_array
-                     iv_path = ``
-                     ir_ref  = lr_rows ).
+    json_to_abap( io_json = li_array
+                  ir_ref  = lr_rows ).
 
     CLEAR <tab>.
     LOOP AT <rows> ASSIGNING FIELD-SYMBOL(<row>).
       INSERT <row> INTO TABLE <tab>.
+      IF sy-subrc <> 0.
+        " refused as to_abap( ) refuses it - the old value stands, traced
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val = `MODEL_VALUE_REFUSED - two rows with the same unique key`.
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -17833,11 +18160,14 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
 
     mo_model = model.
     mt_attri = model->mt_attri.
-    mo_app   = model->mo_app.
 
   ENDMETHOD.
 
   METHOD main_attri_db_load.
+
+    " asked before the payloads: a reference bound by now belongs to a live
+    " instance (main_attri_db_load_resolve says why it is the newer state)
+    DATA(lt_live) = shared_refs_bound( ).
 
     main_attri_db_load_resolve( ).
 
@@ -17847,8 +18177,49 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
           main_attri_db_load_table( lr_attri ).
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-          main_attri_db_load_dref( lr_attri ).
+          IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_false.
+            main_attri_db_load_dref( lr_attri ).
+          ENDIF.
       ENDCASE.
+    ENDLOOP.
+
+    " a reference that shares an ANONYMOUS object with another one names
+    " `<owner>->*` (z2ui5_cl_ui5_srv_model=>entry_refs_pair_shared), and is
+    " pointed at that object last: the owner has its object back from the
+    " payload by now, and when the way to the owner leads through an alias
+    " of the loop above, that alias points at its own owner again. Not on a
+    " live instance, whose references still point where the callee left
+    " them: one it gave an object of its own would lose that object
+    LOOP AT mt_attri->* REFERENCE INTO lr_attri          "#EC CI_SORTSEQ
+         WHERE name_ref IS NOT INITIAL
+               AND type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+      IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_true
+          AND NOT line_exists( lt_live[ table_line = lr_attri->name ] ). "#EC CI_SORTSEQ
+        main_attri_db_load_dref( lr_attri ).
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD shared_refs_bound.
+
+    FIELD-SYMBOLS <ref> TYPE any.
+
+    LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri)   "#EC CI_SORTSEQ
+         WHERE name_ref IS NOT INITIAL
+               AND type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+      IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_false.
+        CONTINUE.
+      ENDIF.
+      TRY.
+          DATA(lr_ref) = mo_model->attri_get_val_ref( lr_attri->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_ref->* TO <ref>.
+      IF <ref> IS NOT INITIAL.
+        INSERT lr_attri->name INTO TABLE result.
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -18024,6 +18395,7 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " every bound row, and the chain of parents above it: the method used
     " to look one level down only, while its promise (and the restore that
     " decides on it) is about every dissolved child
+    DATA(lv_object) = |{ iv_name }->*|.
     LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri)   "#EC CI_SORTSEQ
          WHERE bind = abap_true.
       DATA(lv_name) = lr_attri->name.
@@ -18036,6 +18408,13 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
              WITH TABLE KEY name = lv_name.
         IF sy-subrc <> 0.
           EXIT.
+        ENDIF.
+        " ...or a row of that chain reads the object iv_name OWNS: the
+        " `->*` row of a table alias, a reference that shares the object
+        " of this one - both name `<owner>->*`
+        IF lr_up->name_ref = lv_object.
+          result = abap_true.
+          RETURN.
         ENDIF.
         lv_name = lr_up->name_parent.
       ENDWHILE.
@@ -18081,13 +18460,14 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " IS ASSIGNED, not sy-subrc, after a dynamic ASSIGN (#1937); the symbols
-    " are declared in this method, so a failed ASSIGN leaves them unassigned
-    DATA(lv_parent_path) = |MO_APP->{ lr_attri_parent->name }|.
-    ASSIGN (lv_parent_path) TO FIELD-SYMBOL(<parent_ref>).
-    IF <parent_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
+    " through the model's own resolution - see main_attri_db_load_dref
+    DATA lr_parent TYPE REF TO data.
+    TRY.
+        lr_parent = mo_model->attri_get_val_ref( lr_attri_parent->name ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    ASSIGN lr_parent->* TO FIELD-SYMBOL(<parent_ref>).
 
     " the owner's data object itself - the reference attri_get_val_ref
     " answered points at it already. A down-cast: the parent may be a typed
@@ -18111,26 +18491,43 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " IS ASSIGNED, not sy-subrc - see main_attri_db_load_table
-    DATA(lv_source_path) = |MO_APP->{ ir_attri->name_ref }|.
-    ASSIGN (lv_source_path) TO FIELD-SYMBOL(<source_ref>).
-    IF <source_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
-
-    DATA(lv_target_path) = |MO_APP->{ ir_attri->name }|.
-    ASSIGN (lv_target_path) TO FIELD-SYMBOL(<parent_ref>).
-    IF <parent_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
-    " through a REF TO data variable, then by down-cast: REF #( ) straight
-    " into the field symbol TYPE any (the dynamic ASSIGN above) has no type
-    " to infer the reference from - a system refuses that with "Unexpected
-    " operator REF", abaplint's check_syntax too (2.120.125) - and the
-    " attribute may be typed (REF TO ty_t_head), see main_attri_reattach
+    " both ends through the model's own resolution: a path that leads over
+    " an interface-typed object reference has no address for a plain
+    " dynamic ASSIGN on a system (attri_walk_hops), and a reference left
+    " unbound for that reason would be worse than the copy it replaced. An
+    " end that cannot be reached is skipped, as in main_attri_db_load_table
     DATA lr_source TYPE REF TO data.
-    lr_source = REF #( <source_ref> ).
-    <parent_ref> ?= lr_source.
+    DATA lr_target TYPE REF TO data.
+    FIELD-SYMBOLS <source_ref> TYPE any.
+    FIELD-SYMBOLS <parent_ref> TYPE any.
+    FIELD-SYMBOLS <copy>       TYPE any.
+    TRY.
+        lr_source = mo_model->attri_get_val_ref( ir_attri->name_ref ).
+        lr_target = mo_model->attri_get_val_ref( ir_attri->name ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    ASSIGN lr_source->* TO <source_ref>.
+    ASSIGN lr_target->* TO <parent_ref>.
+
+    " by down-cast: the attribute may be typed (REF TO ty_t_head), see
+    " main_attri_reattach
+    TRY.
+        <parent_ref> ?= lr_source.
+      CATCH cx_sy_move_cast_error.
+        " a TYPED reference that shares the object of a generic one: the
+        " owner's object came from the payload with a type of its own
+        " (attri_srtti_parse_into), which a system does not cast onto the
+        " declared one. The value then, in an object of the declared type -
+        " the state before the two were paired, and no failed restore
+        DATA(lr_copy) = z2ui5_cl_ui5_util_context=>rtti_create_data_by_ref_type( <parent_ref> ).
+        IF lr_copy IS NOT BOUND.
+          RETURN.
+        ENDIF.
+        ASSIGN lr_copy->* TO <copy>.
+        <copy> = <source_ref>.
+        <parent_ref> ?= lr_copy.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -18158,13 +18555,16 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     LOOP AT mt_attri->* REFERENCE INTO DATA(lr_attri)   "#EC CI_SORTSEQ
          WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
 
-      DATA(lv_path_dref) = |MO_APP->{ lr_attri->name }|.
-      " UNASSIGN + IS ASSIGNED, not sy-subrc - see main_attri_reattach
-      UNASSIGN <dref>.
-      ASSIGN (lv_path_dref) TO <dref>.
-      IF <dref> IS NOT ASSIGNED.
-        CONTINUE.
-      ENDIF.
+      " through the model's own resolution: behind an interface-typed object
+      " reference a plain dynamic ASSIGN finds no attribute of the class
+      " (attri_walk_hops) - the reference was then skipped here, went into
+      " the asXML as it is and failed there (APP_SERIALIZATION_ERROR)
+      TRY.
+          DATA(lr_dref_var) = mo_model->attri_get_val_ref( lr_attri->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_dref_var->* TO <dref>.
       " never this row table itself: a public object attribute of the app
       " can lead the dissolve walk back to the container (diss_oref skips
       " the client for that reason), and detaching THIS reference writes an
@@ -18329,16 +18729,13 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     FIELD-SYMBOLS <dref> TYPE any.
 
     LOOP AT mo_model->mt_detached REFERENCE INTO DATA(lr_detached).
-      DATA(lv_path) = |MO_APP->{ lr_detached->name }|.
-      " IS ASSIGNED after an UNASSIGN, not sy-subrc: a successful dynamic
-      " ASSIGN does not reset sy-subrc on every release (#1937), and inside
-      " this loop the symbol still points at the previous row's reference
-      " when the ASSIGN fails - see attri_get_val_ref
-      UNASSIGN <dref>.
-      ASSIGN (lv_path) TO <dref>.
-      IF <dref> IS NOT ASSIGNED.
-        CONTINUE.
-      ENDIF.
+      " the way the save reached it - see main_attri_db_save_srtti
+      TRY.
+          DATA(lr_dref_var) = mo_model->attri_get_val_ref( lr_detached->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_dref_var->* TO <dref>.
       " a down-cast, not a MOVE: the row keeps the reference as REF TO data,
       " the attribute is typed (REF TO string, REF TO ty_t_head, ...). On a
       " system `=` between two data references of different static types is
@@ -18870,10 +19267,11 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     " stored reference is no answer) - and the pairing runs over the
     " resolved list: the same O(n^2) compare as before, on references
     " instead of on ASSIGNs. Tables and structures are owners, the deref
-    " of a reference an alias, the reference itself a struct alias; an
-    " elementary row is none of these, and the name_ref a struct alias's
-    " elementary children carry is written and dropped with the parent
-    " (attri_update_refs_children, entry_refs_recheck)
+    " of a reference an alias, the reference itself a struct alias - or
+    " the alias of another reference at the same anonymous object
+    " (entry_refs_pair_shared); an elementary row is none of these, and
+    " the name_ref an alias's elementary children carry is written and
+    " dropped with the parent (refs_below_set, entry_refs_recheck)
     DATA lt_resolved TYPE ty_t_resolved.
     DATA lt_structs  TYPE ty_t_resolved.
     FIELD-SYMBOLS <ref> TYPE any.
@@ -18930,6 +19328,9 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
             entry_refs_pair_dref( ir_res      = lr_res
                                   it_resolved = lt_structs ).
           ENDIF.
+          " no attribute owns the object: another reference at it may
+          entry_refs_pair_shared( ir_res      = lr_res
+                                  it_resolved = lt_resolved ).
       ENDCASE.
     ENDLOOP.
 
@@ -18968,15 +19369,23 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
     DATA lv_holds TYPE abap_bool.
 
-    READ TABLE it_resolved REFERENCE INTO DATA(lr_owner)
-         WITH TABLE KEY name = ir_res->attri->name_ref.
-    IF sy-subrc = 0.
-      " a table row points at the owner's object; a data reference (the
-      " struct alias) dereferences to it
-      IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-        lv_holds = xsdbool( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
-      ELSE.
-        lv_holds = xsdbool( ir_res->ref = lr_owner->ref ).
+    IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+        AND check_alias_capable( ir_res->attri->name_ref ) = abap_true.
+      " a reference that names `<owner>->*`: the object another reference
+      " points at, which no row stands for
+      lv_holds = entry_refs_check_shared( ir_res      = ir_res
+                                          it_resolved = it_resolved ).
+    ELSE.
+      READ TABLE it_resolved REFERENCE INTO DATA(lr_owner)
+           WITH TABLE KEY name = ir_res->attri->name_ref.
+      IF sy-subrc = 0.
+        " a table row points at the owner's object; a data reference (the
+        " struct alias) dereferences to it
+        IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+          lv_holds = xsdbool( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
+        ELSE.
+          lv_holds = xsdbool( ir_res->ref = lr_owner->ref ).
+        ENDIF.
       ENDIF.
     ENDIF.
     IF lv_holds = abap_true.
@@ -18984,8 +19393,9 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     ENDIF.
 
     CLEAR ir_res->attri->name_ref.
-    " the rows below a struct alias carry `<owner>-<path>` - gone with the
-    " owner; a new owner rewrites them (attri_update_refs_children)
+    " the rows below an alias carry the owner's path - gone with the
+    " owner; a new owner rewrites them (attri_update_refs_children,
+    " entry_refs_pair_shared)
     refs_below_set( iv_parent = ir_res->name
                     iv_from   = |{ ir_res->name }->|
                     iv_to     = `` ).
@@ -19038,6 +19448,144 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
       ir_res->attri->name_ref = lr_other->name.
       attri_update_refs_children( ir_res->attri ).
     ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD entry_refs_pair_shared.
+
+    FIELD-SYMBOLS <target> TYPE any.
+
+    IF ir_res->attri->name_ref IS NOT INITIAL OR ir_res->deref IS NOT BOUND
+        OR check_alias_capable( ir_res->name ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_owner) = entry_refs_shared_owner( ir_res      = ir_res
+                                              it_resolved = it_resolved ).
+    IF lv_owner IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    " asked only once a second reference is found: a table is paired over
+    " its `->*` rows, and a reference behind the reference has no payload
+    " an owner could carry (main_attri_db_save_srtti)
+    DATA(lr_target) = ir_res->deref.
+    ASSIGN lr_target->* TO <target>.
+    DATA(lv_kind) = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data( <target> )->kind.
+    IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_struct
+        AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem.
+      RETURN.
+    ENDIF.
+
+    ir_res->attri->name_ref = |{ lv_owner }->*|.
+    refs_below_set( iv_parent = ir_res->name
+                    iv_from   = |{ ir_res->name }->|
+                    iv_to     = |{ lv_owner }->| ).
+
+  ENDMETHOD.
+
+  METHOD entry_refs_shared_owner.
+
+    DATA lv_last TYPE string.
+
+    DATA(lv_me) = |{ ir_res->name }->*|.
+    DATA(lv_least) = count( val = ir_res->name
+                            sub = `->` ).
+    LOOP AT it_resolved REFERENCE INTO DATA(lr_other) "#EC CI_SORTSEQ
+         WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+               AND deref = ir_res->deref
+               AND name <> ir_res->name.
+      " the same VARIABLE under a second name is no second reference - a
+      " component reached through a struct alias (`MR_ALIAS->R_VAL`) and
+      " through its owner (`MS_DATA-R_VAL`)
+      IF lr_other->ref = ir_res->ref.
+        CONTINUE.
+      ENDIF.
+      DATA(lv_named) = lr_other->attri->name_ref.
+      IF lv_named IS INITIAL.
+        " without an owner so far: the fewest hops, then the last in name
+        " order. One further down than this row names this row instead
+        DATA(lv_hops) = count( val = lr_other->name
+                               sub = `->` ).
+        IF lv_hops <= lv_least AND check_alias_capable( lr_other->name ) = abap_false.
+          lv_least = lv_hops.
+          lv_last  = lr_other->name.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      " the object has an owner already: this row, which therefore names
+      " no other - or the row this one has to name as well
+      IF lv_named = lv_me.
+        CLEAR result.
+        RETURN.
+      ENDIF.
+      IF result IS INITIAL AND check_alias_capable( lv_named ) = abap_true.
+        DATA(lv_candidate) = substring( val = lv_named
+                                        len = strlen( lv_named ) - 3 ).
+        IF check_shared_owner( ir_res      = ir_res
+                               iv_owner    = lv_candidate
+                               it_resolved = it_resolved ) = abap_true.
+          result = lv_candidate.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    IF result IS INITIAL.
+      result = lv_last.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD entry_refs_check_shared.
+
+    IF ir_res->deref IS NOT BOUND OR check_alias_capable( ir_res->name ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    " `<owner>->*` without its tail
+    DATA(lv_named) = ir_res->attri->name_ref.
+    DATA(lv_owner) = substring( val = lv_named
+                                len = strlen( lv_named ) - 3 ).
+    IF check_shared_owner( ir_res      = ir_res
+                           iv_owner    = lv_owner
+                           it_resolved = it_resolved ) = abap_false.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_resolved REFERENCE INTO DATA(lr_struct) "#EC CI_SORTSEQ
+         WHERE ref = ir_res->deref
+               AND (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+                     OR type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2 ).
+      IF lr_struct->attri->name_ref IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    result = abap_true.
+
+  ENDMETHOD.
+
+  METHOD check_shared_owner.
+
+    IF check_alias_capable( iv_owner ) = abap_true.
+      RETURN.
+    ENDIF.
+    DATA(lv_hops) = count( val = iv_owner
+                           sub = `->` ).
+    DATA(lv_own) = count( val = ir_res->name
+                          sub = `->` ).
+    IF lv_hops >= max_dissolve_depth AND lv_hops > lv_own.
+      RETURN.
+    ENDIF.
+    READ TABLE it_resolved REFERENCE INTO DATA(lr_owner)
+         WITH TABLE KEY name = iv_owner.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    result = xsdbool( lr_owner->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+                      AND lr_owner->attri->name_ref IS INITIAL
+                      AND lr_owner->deref = ir_res->deref
+                      AND lr_owner->ref <> ir_res->ref ).
 
   ENDMETHOD.
 
@@ -23888,9 +24436,16 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
   ENDMETHOD.
   METHOD draft_read.
 
+    " not from the buffer of the request before: the container that request
+    " loaded went on working for it and holds the state of the NEXT draft,
+    " while the buffer still names it by the id of this one
+    z2ui5_cl_ui5_app_cont=>db_load_buffer_clear( ).
     DATA(lo_cont) = z2ui5_cl_ui5_app_cont=>db_load( condense( CONV string( id ) ) ).
     result-app   = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_cont->mo_app ).
-    result-model = lo_cont->model_json_stringify( ).
+    " the model leaves here past the response's one escape of raw control
+    " characters (z2ui5_cl_ui5_handler): the fast path of a flat table
+    " writes a U+000C as it is, and a JSON parser refuses the whole model
+    result-model = z2ui5_cl_ui5_util_json_fl=>escape_controls( lo_cont->model_json_stringify( ) ).
 
   ENDMETHOD.
 
@@ -25955,14 +26510,19 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " each parameter's first value (the FLP convention; further array
         " entries of a multi-value parameter are deliberately dropped). The
         " element's path is `/foo/` - the parameter name between two slashes,
-        " which the two shifts below strip off.
+        " which the two shifts below strip off. AJSON writes a `/` INSIDE a
+        " name as a tab in the path (`/CWM/XCWMAT`, a namespaced field) - it
+        " is turned back, or the parameter is found under no name at all.
         LOOP AT lo_params->mt_json_tree                 "#EC CI_SORTSEQ
              REFERENCE INTO DATA(lr_comp)
              WHERE name = `1`.
 
-          INSERT VALUE #( n = shift_left( val = shift_right( val = lr_comp->path
-                                                             sub = `/` )
-                                          sub = `/` )
+          INSERT VALUE #( n = replace( val  = shift_left( val = shift_right( val = lr_comp->path
+                                                                             sub = `/` )
+                                                          sub = `/` )
+                                       sub  = z2ui5_cl_ui5_util_context=>cv_char_util_horizontal_tab
+                                       with = `/`
+                                       occ  = 0 )
                           v = lr_comp->value ) INTO TABLE mt_comp_params.
         ENDLOOP.
       CATCH cx_root ##NO_HANDLER.
@@ -30688,6 +31248,26 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD nav_intent_carry.
+
+    result = ms_next-s_nav.
+
+    " not the explicit routing-mode request: that one belongs to the app that
+    " queued it. main_end recomputes the mode to send from the CALLED app's
+    " mv_nav_mode (check_on_navigated forces the re-send), so a caller that
+    " set its own mode in the same roundtrip as the hop must not leak it into
+    " the called app's response
+    CLEAR result-set_nav_routing.
+
+    " nor the hash listener: it names an event of the app that queued it and
+    " dies with the app switch (z2ui5_if_client, hash_attach_changed). The
+    " frontend drops the leaving app's listener before it reads the NAV
+    " section (View1), so a carried one was registered again - for the app
+    " navigated to
+    CLEAR result-set_hash_listener.
+
+  ENDMETHOD.
+
   METHOD messages_queued.
 
     LOOP AT ms_next-s_action-t_custom REFERENCE INTO DATA(lr_action).
@@ -30831,8 +31411,17 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
 
     " routing is inherited by the app being navigated to, unless it already
     " chose a mode of its own - so enabling it once in the entry app is enough
-    " for the whole app stack (see z2ui5_cl_ui5_app_cont->mv_nav_mode)
-    IF result->mo_app->mv_nav_mode IS INITIAL.
+    " for the whole app stack (see z2ui5_cl_ui5_app_cont->mv_nav_mode).
+    " Forward only: a call, or a leave to an instance that has no draft and
+    " takes the leaving app's place. An app RETURNED to comes back with the
+    " mode its own draft holds - an initial one means it never asked, and the
+    " hop switches routing off for it (z2ui5_cl_ui5_handler=>main_end_nav).
+    " Inherited on the way back as well, a plain caller took the KEEP of the
+    " routed app it had called, kept that app's draft route in the address
+    " bar, saved the mode with its draft and handed it on with every later
+    " nav_app_call( )
+    IF result->mo_app->mv_nav_mode IS INITIAL
+        AND ( check_call = abap_true OR result->mv_stack_loaded = abap_false ).
       result->mo_app->mv_nav_mode = mo_app->mv_nav_mode.
     ENDIF.
 
@@ -30849,13 +31438,7 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " belongs to the app being navigated to, and the nav_app_call_prev_*
     " guard ( only the FIRST hop of a request records the caller ) can only
     " hold if the earlier hop's value is still here.
-    result->ms_next-s_nav      = ms_next-s_nav.
-    " ... except the explicit routing-mode request: that one belongs to the
-    " app that queued it. main_end recomputes the mode to send from the
-    " CALLED app's mv_nav_mode (check_on_navigated forces the re-send), so a
-    " caller that set its own mode in the same roundtrip as the hop must not
-    " leak it into the called app's response
-    CLEAR result->ms_next-s_nav-set_nav_routing.
+    result->ms_next-s_nav      = nav_intent_carry( ).
     result->ms_next-s_stateful = ms_next-s_stateful.
     result->mv_check_sticky_start = mv_check_sticky_start.
     result->ms_next-check_timer_end = lv_timer_end.
