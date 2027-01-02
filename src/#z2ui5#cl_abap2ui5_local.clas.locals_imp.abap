@@ -1708,7 +1708,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " names the custom controls bundle by its own digest - fixed
     " at generation time. Part of the ETag of
     " the page and of the bundle (z2ui5_cl_ui5_http_get=>_get_etag)
-    CONSTANTS build_hash TYPE string VALUE 'f983399c007a8456'.
+    CONSTANTS build_hash TYPE string VALUE '91d483da7d8b836d'.
 
     " the digest of the script get( ) returns as a CSP hash source, without
     " the quotes around it:
@@ -1721,7 +1721,7 @@ CLASS z2ui5_cl_ui5f_preload DEFINITION
     " a digest of the devtools bundle get_devtools( ) returns - the files
     " of the developer tools the frontend bundle does not carry. The ETag of
     " that bundle carries it (z2ui5_cl_ui5_http_get=>_http_get_devtools)
-    CONSTANTS devtools_hash TYPE string VALUE '8755359aaf784eab'.
+    CONSTANTS devtools_hash TYPE string VALUE '124006f357b6a4d3'.
 
     " a digest of the custom controls bundle get_cc( ) returns. The
     " frontend bundle carries it too (the ccBundle of its embed
@@ -3067,7 +3067,7 @@ INTERFACE z2ui5_if_client.
   "! has bound - is passed as its expression binding,
   "! ``|${ client->_bind( ms_data ) }|``, and the action receives the CURRENT
   "! value from both places: on a view wire UI5 evaluates the binding when the
-  "! view is built, and from a handler the frontend reads the model path when
+  "! event fires, and from a handler the frontend reads the model path when
   "! the action runs (nothing bound there is logged, and the argument stays
   "! the text it was). Only that ``${`` spelling is read for every action; a
   "! bare ``{/X}`` or ``/X`` is read as a path only where the entry below
@@ -3265,7 +3265,7 @@ INTERFACE z2ui5_if_client.
   "! the frontend takes the current value:
   "! ``client->follow_up_action( val = client->cs_event-store_data t_arg = VALUE #( ( |${ client->_bind( ms_storage ) }| ) ) )``.
   "! It works from a view wire and from a handler alike: on a wire UI5 resolves
-  "! the binding when the view is built, and a follow-up action queued in a
+  "! the binding when the event fires, and a follow-up action queued in a
   "! handler carries the model PATH, which the frontend resolves when it runs.
   "! The ``$`` is what makes the wire form work: a bare ``{/MS_STORAGE}``
   "! travels raw into the handler expression, where UI5 reads it as an
@@ -3371,10 +3371,14 @@ INTERFACE z2ui5_if_client.
   "! hash_replace and app_state_set_active are the methods of the same name.
   "!
   "! @parameter val | the frontend event - a cs_event-* constant.
-  "! @parameter view | the view slot the action's control id is resolved in:
-  "!                  cs_view-main, the default, searches every open view;
-  "!                  cs_view-popup, -popover, -nested, -nested2 scope the
-  "!                  lookup to that slot.
+  "! @parameter view | read by two events only. cs_event-control_by_id: the
+  "!                  slot the control id is resolved in - cs_view-main, the
+  "!                  default, searches every open view; cs_view-popup,
+  "!                  -popover, -nested, -nested2 scope the lookup to that
+  "!                  slot. cs_event-bind_element: the slot to bind. Every
+  "!                  other event ignores it: set_focus, scroll_to,
+  "!                  scroll_into_view and binding_call search every open
+  "!                  view, main first - give the control an id of its own.
   "! @parameter t_arg | the positional arguments of the event - each family
   "!                  above says what they are; an empty argument between
   "!                  filled ones keeps its slot as ``.
@@ -7833,6 +7837,58 @@ DATA mt_read_only TYPE temp5_abc1e4e2ec.
       IMPORTING
         ir_res      TYPE REF TO ty_s_resolved
         it_resolved TYPE ty_t_resolved.
+
+    " Several references at ONE data object that no attribute owns - an
+    " anonymous structure or an anonymous elementary value (CREATE DATA,
+    " then `mr_b = mr_a`, or a helper object that keeps the app's
+    " reference). One of them OWNS the object: its row carries the payload
+    " in the draft. Every other one names `<owner>->*` - the object the
+    " owner points at - and is pointed at it again on the restore
+    " (z2ui5_cl_ui5_srv_model_db=>main_attri_db_load); its rows name the
+    " owner's rows, so a binding through any of the references lands on
+    " ONE row. Without the pairing each reference stores a payload of its
+    " own and comes back with an object of its own: what the app writes
+    " through one of them after the restore, the others no longer read.
+    " The owner is the row the others name already, else the one with the
+    " FEWEST hops, of those the LAST in name order - a binding lands on the
+    " owner's rows, and a reference max_dissolve_depth hops down has none.
+    " It names no owner itself, the restore follows ONE step. A table is not paired
+    " here (its `->*` rows are, above), and neither is a `<name>->*` row,
+    " the reference behind a reference
+    METHODS entry_refs_pair_shared
+      IMPORTING
+        ir_res      TYPE REF TO ty_s_resolved
+        it_resolved TYPE ty_t_resolved.
+
+    " the owner of the object ir_res points at, by name - empty when no
+    " other reference points at it, and when ir_res is the owner itself
+    METHODS entry_refs_shared_owner
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE string.
+
+    " does the alias entry_refs_pair_shared wrote still hold: the owner
+    " still the owner, and no structure attribute owns the object by now
+    " (entry_refs_pair_dref comes first)
+    METHODS entry_refs_check_shared
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
+    " can the row iv_owner own the object ir_res points at - another
+    " reference VARIABLE at the same object that names no owner itself,
+    " and no leaf of the dissolve when ir_res has rows of its own
+    METHODS check_shared_owner
+      IMPORTING
+        ir_res        TYPE REF TO ty_s_resolved
+        iv_owner      TYPE string
+        it_resolved   TYPE ty_t_resolved
+      RETURNING
+        VALUE(result) TYPE abap_bool.
     METHODS attri_walk_hops
       IMPORTING
         iv_path       TYPE string
@@ -8112,6 +8168,19 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE string.
 
+    "! Whether a date or a time arrives exactly as the model wrote the one
+    "! the field holds. A structure is sent whole, so the untouched `24:00:00`
+    "! of a row that came from the database travels with the edit of its
+    "! sibling - judged like an edit it refused that edit, every time. Digits
+    "! only: what is none to_abap( ) cannot read back
+    METHODS check_date_time_held
+      IMPORTING
+        iv_value      TYPE string
+        ir_comp       TYPE REF TO data
+        iv_type_kind  TYPE csequence
+      RETURNING
+        VALUE(result) TYPE abap_bool.
+
     "! Whether a text for a packed field is an instant a TIMESTAMP(L) can
     "! hold (`2024-01-15T12:30:00Z`) - not a price, and not the initial
     "! timestamp ajson writes as `0000-00-00T00:00:00Z`. A date or a time
@@ -8123,6 +8192,17 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
       RETURNING
         VALUE(result) TYPE abap_bool.
 
+    "! An instant as get_timestampl( ) read it, with every digit of its
+    "! fraction: ajson keeps six of the seven a TIMESTAMPL has (it reads the
+    "! fraction through eight characters, `0.` among them), so an untouched
+    "! 12:30:45.1234567 came back as 12:30:45.1234560
+    METHODS instant_fraction
+      IMPORTING
+        iv_value      TYPE string
+        iv_stamp      TYPE timestampl
+      RETURNING
+        VALUE(result) TYPE timestampl.
+
     "! The packed half of json_to_abap_member: the instant of a member read
     "! as in a cell
     METHODS json_to_abap_instant
@@ -8130,6 +8210,30 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         io_json TYPE REF TO z2ui5_if_ui5_ajs
         iv_path TYPE string
         ir_comp TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! The other packed half: a number with an exponent (`5e-7`, what
+    "! JSON.stringify( ) writes below 1e-6) handed to to_abap( ) in plain
+    "! notation - a packed field takes no exponent from a text on a system
+    METHODS json_to_abap_exponent
+      IMPORTING
+        io_json TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path TYPE string
+        ir_comp TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! A JSON number with an exponent assigned to a packed target through a
+    "! decimal float; false when the node is no such number, and nothing is
+    "! assigned then
+    METHODS packed_exponent_apply
+      IMPORTING
+        io_json       TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path       TYPE string
+        ir_comp       TYPE REF TO data
+      RETURNING
+        VALUE(result) TYPE abap_bool
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
@@ -8177,6 +8281,21 @@ CLASS z2ui5_cl_ui5_srv_model_in DEFINITION CREATE PUBLIC.
         io_json TYPE REF TO z2ui5_if_ui5_ajs
         iv_path TYPE string
         ir_ref  TYPE REF TO data
+      RAISING
+        z2ui5_cx_ui5_ajs_error.
+
+    "! The sorted and hashed tables below iv_path whose rows have
+    "! namespaced components. to_abap( ) leaves those components initial
+    "! until json_ns_to_abap fills them - in the KEY of such a table every
+    "! row is then the duplicate of the first, and the whole value was
+    "! refused. They are kept from to_abap( ) and built by json_ns_to_abap
+    METHODS json_ns_keyed_paths
+      IMPORTING
+        io_json TYPE REF TO z2ui5_if_ui5_ajs
+        iv_path TYPE string
+        ir_ref  TYPE REF TO data
+      CHANGING
+        ct_path TYPE string_table
       RAISING
         z2ui5_cx_ui5_ajs_error.
 
@@ -8357,12 +8476,17 @@ CLASS z2ui5_cl_ui5_util_json_fl DEFINITION
         VALUE(result) TYPE abap_bool.
 
     "! A JSON text with every raw control character below U+0020 other
-    "! than tab, LF and CR written as a \u00XX escape. ajson's
-    "! escape_string handles only those three plus the quote and the
-    "! backslash, so a string value carrying U+0001 or a form feed (a legacy
-    "! long text, a value out of a file) left the backend raw, and the
-    "! browser's JSON.parse refuses the WHOLE response over one such byte.
-    "! Correct on any compact ajson output: outside a string JSON allows no
+    "! than tab, LF and CR written as a \u00XX escape. ajson escapes
+    "! every one of them itself; the model's own serializers do not - the
+    "! fast path of a flat table and the namespaced road
+    "! (z2ui5_cl_ui5_srv_mdl_out) escape through
+    "! z2ui5_cl_ui5_util_context=>c_escape_json, which handles only those
+    "! three plus the quote and the backslash. So a string value carrying
+    "! U+0001 or a form feed (a legacy long text, a value out of a file)
+    "! left the backend raw, and a JSON.parse refuses the WHOLE text over
+    "! one such byte: the response's (z2ui5_cl_ui5_handler) and the model a
+    "! draft is read with (z2ui5_cl_ui5_headless=>draft_read) go through here.
+    "! Correct on any compact JSON output: outside a string JSON allows no
     "! character of this set at all, so every one found is inside a string
     "! literal, and the escape stands for exactly that character there
     CLASS-METHODS escape_controls
@@ -9115,16 +9239,6 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
       IMPORTING
         model TYPE REF TO z2ui5_cl_ui5_srv_model.
 
-    " the owning model's app - the same reference. Not a shortcut: the
-    " restore and the reattach address the app's attributes by dynamic name,
-    " ASSIGN (`MO_APP->` && path), and a dynamic name is resolved in the
-    " class that executes the ASSIGN - without an attribute MO_APP here,
-    " every one of them fails and the references stay detached. PUBLIC
-    " because the transpiled runtime resolves a dynamic name against the
-    " public attributes only (a private one is a JS #field) - abap-check,
-    " section 4
-    DATA mo_app TYPE REF TO object READ-ONLY.
-
     METHODS main_attri_db_save_srtti.
 
     "! The rows the draft stores - a COPY of the attribute table without
@@ -9208,6 +9322,12 @@ CLASS z2ui5_cl_ui5_srv_model_db DEFINITION CREATE PUBLIC.
         ir_ref        TYPE REF TO data
       RETURNING
         VALUE(result) TYPE REF TO data.
+
+    " the references that share an anonymous object (`<owner>->*`) and are
+    " bound on the instance as it is - see main_attri_db_load
+    METHODS shared_refs_bound
+      RETURNING
+        VALUE(result) TYPE string_table.
 
     METHODS main_attri_db_load_table
       IMPORTING
@@ -9485,6 +9605,12 @@ CLASS z2ui5_cl_ui5_action DEFINITION.
     METHODS messages_queued
       RETURNING
         VALUE(result) TYPE z2ui5_if_ui5_types=>ty_t_queued_action.
+
+    "! the navigation intent of this roundtrip as a hop hands it on: without
+    "! the two entries that belong to the app that queued them
+    METHODS nav_intent_carry
+      RETURNING
+        VALUE(result) TYPE z2ui5_if_ui5_types=>ty_s_nav.
 
     " set by prepare_app_stack on the action it builds: whether the target
     " came out of a persisted draft. Read by factory_stack_leave right
@@ -10100,27 +10226,27 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Bindings.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/devtools/Format","z2ui5/devtools/SlotXml"],(Lib,ViewSlots,Format,SlotXml)=>{"use strict";co` &&
-             `nst{truncate,formatBytes,section,describeValue,isSecretName,maskSecrets}=Format;const BINDING_PATH=/(?:\{\s*|\$\{\s*|path\s*:\s*['"]|parts\s*:\s*\[\s*['"]|,\s*['"])(http>)?\/([A-Za-z_][A-Za-z0-9_]*)/g` &&
-             `;function describeAttribute(name,value){const shown=isSecretName(name,value)&&(value===null||typeof value!=="object")?maskSecrets(value,{secret:true}):value;return describeValue(shown,{typed:true})}fu` &&
-             `nction formatSlotBindings(ctx,slotKey){const view=ViewSlots.getView(ctx,slotKey);if(!view)return[];const model=ViewSlots.trackedModel(view);const data=model?.getData?.();if(!data)return[];const out=[s` &&
-             `ection(``Slot ${slotKey}``)];const dirty=model._z2ui5ChangedPaths||new Set;const dirtyAttrs=new Set(Array.from(dirty,p=>p.split("/")[1]).filter(Boolean));const keys=Object.keys(data).sort();if(!keys.l` &&
-             `ength)out.push("  (model is empty)");for(const key of keys){const path=``/${key}``;const isDirty=dirtyAttrs.has(key);out.push(``  ${isDirty?"*":" "} ${path.padEnd(30)}${describeAttribute(key,data[key]` &&
-             `)}``)}if(dirty.size){out.push("");out.push("  Edited paths queued for the next roundtrip:");for(const path of Array.from(dirty).sort())out.push(``    ${path}``)}out.push(...formatPendingDelta(dirty,da` &&
-             `ta));out.push(...formatBindingCheck(ctx,slotKey,data,view.getModel()!==model));out.push(...formatSizeRanking(data));return out}function scrapeBindingAttributes(xml,named=false){if(!xml)return[];const ` &&
-             `found=new Set;for(const match of xml.matchAll(BINDING_PATH)){if(Boolean(match[1])===named)found.add(match[2])}return Array.from(found).sort()}function formatBindingCheck(ctx,slotKey,data,named){const ` &&
-             `bound=scrapeBindingAttributes(SlotXml.slotXml(ctx,slotKey),named);if(!bound.length)return[];const missing=bound.filter(name=>!(name in data));const out=[];if(missing.length){out.push("");out.push("  B` &&
-             `OUND IN THE VIEW BUT NOT IN THE MODEL:");for(const name of missing)out.push(``    /${name}``);out.push("    -> a typo, a renamed ABAP attribute, or a missing"+" client->_bind( ).")}const boundSet=new ` &&
-             `Set(bound);const unused=Object.keys(data).filter(name=>!boundSet.has(name));if(unused.length){out.push("");out.push(``  ${unused.length} model attribute(s) not bound in this view:``+`` ${unused.slice(` &&
-             `0,12).join(", ")}``+``${unused.length>12?", ...":""}``)}return out}function attributeSize(value){try{const json=JSON.stringify(value);return json===undefined?0:json.length}catch{return 0}}function for` &&
-             `matSizeRanking(data){const sizes=Object.keys(data).map(name=>({name,size:attributeSize(data[name])})).sort((a,b)=>b.size-a.size);const total=sizes.reduce((sum,entry)=>sum+entry.size,0);if(!total)retur` &&
-             `n[];const out=["",``  Model size: ${formatBytes(total)} serialized``];for(const entry of sizes.slice(0,8)){if(!entry.size)continue;const share=Math.round(entry.size*100/total);const rows=Array.isArray` &&
-             `(data[entry.name])?``, ${data[entry.name].length} row(s)``:"";out.push(``    ${``/${entry.name}``.padEnd(30)}${formatBytes(entry.size).padStart(8)}``+``  ${String(share).padStart(3)}%${rows}``)}return` &&
-             ` out}function formatPendingDelta(dirty,data){if(!dirty.size)return[];const out=["","  Delta the next roundtrip will send:"];try{const delta=maskSecrets(Lib.buildDeltaFromPaths(dirty,data));const json=` &&
-             `JSON.stringify(delta,null,2);for(const line of truncate(json,1200).split("\n")){out.push(``    ${line}``)}}catch(e){Lib.logError("DevTools Bindings: building the delta preview failed",e);out.push("   ` &&
-             ` (could not be built)")}return out}function formatBindings(ctx,slotKey){const out=["abap2UI5 Developer Tools - Model bindings"];out.push("");out.push("  A '*' marks an attribute the user edited: those` &&
-             ` paths travel as"+" the delta of the next roundtrip.");out.push("  MAIN, NEST and NEST2 share one model by UI5 propagation, so they"+" are listed once, under MAIN.");const slot=ViewSlots.slots.find(en` &&
-             `try=>entry.key===slotKey&&entry.ownsModel);const lines=slot?formatSlotBindings(ctx,slot.key):[];if(lines.length){out.push(...lines)}else{out.push("\n  (no slot carries a model yet)")}return out.join("` &&
-             `\n")}return{formatBindings,_internals:{scrapeBindingAttributes}}});` && |\n| &&
+             `nst{truncate,formatBytes,section,describeValue,isSecretName,maskSecrets}=Format;const BINDING_PATH=/(?:\{\s*|\$\{\s*|path\s*:\s*['"]|parts\s*:\s*\[\s*['"]|,\s*['"])(http>)?\/([A-Za-z_][A-Za-z0-9_~]*)/` &&
+             `g;function describeAttribute(name,value){const shown=isSecretName(name,value)&&(value===null||typeof value!=="object")?maskSecrets(value,{secret:true}):value;return describeValue(shown,{typed:true})}f` &&
+             `unction formatSlotBindings(ctx,slotKey){const view=ViewSlots.getView(ctx,slotKey);if(!view)return[];const model=ViewSlots.trackedModel(view);const data=model?.getData?.();if(!data)return[];const out=[` &&
+             `section(``Slot ${slotKey}``)];const dirty=model._z2ui5ChangedPaths||new Set;const dirtyAttrs=new Set(Array.from(dirty,p=>p.split("/")[1]).filter(Boolean));const keys=Object.keys(data).sort();if(!keys.` &&
+             `length)out.push("  (model is empty)");for(const key of keys){const path=``/${key}``;const isDirty=dirtyAttrs.has(key);out.push(``  ${isDirty?"*":" "} ${path.padEnd(30)}${describeAttribute(key,data[key` &&
+             `])}``)}if(dirty.size){out.push("");out.push("  Edited paths queued for the next roundtrip:");for(const path of Array.from(dirty).sort())out.push(``    ${path}``)}out.push(...formatPendingDelta(dirty,d` &&
+             `ata));out.push(...formatBindingCheck(ctx,slotKey,data,view.getModel()!==model));out.push(...formatSizeRanking(data));return out}function scrapeBindingAttributes(xml,named=false){if(!xml)return[];const` &&
+             ` found=new Set;for(const match of xml.matchAll(BINDING_PATH)){if(Boolean(match[1])===named)found.add(match[2])}return Array.from(found).sort()}function formatBindingCheck(ctx,slotKey,data,named){const` &&
+             ` bound=scrapeBindingAttributes(SlotXml.slotXml(ctx,slotKey),named);if(!bound.length)return[];const missing=bound.filter(name=>!(name in data));const out=[];if(missing.length){out.push("");out.push("  ` &&
+             `BOUND IN THE VIEW BUT NOT IN THE MODEL:");for(const name of missing)out.push(``    /${name}``);out.push("    -> a typo, a renamed ABAP attribute, or a missing"+" client->_bind( ).")}const boundSet=new` &&
+             ` Set(bound);const unused=Object.keys(data).filter(name=>!boundSet.has(name));if(unused.length){out.push("");out.push(``  ${unused.length} model attribute(s) not bound in this view:``+`` ${unused.slice` &&
+             `(0,12).join(", ")}``+``${unused.length>12?", ...":""}``)}return out}function attributeSize(value){try{const json=JSON.stringify(value);return json===undefined?0:json.length}catch{return 0}}function fo` &&
+             `rmatSizeRanking(data){const sizes=Object.keys(data).map(name=>({name,size:attributeSize(data[name])})).sort((a,b)=>b.size-a.size);const total=sizes.reduce((sum,entry)=>sum+entry.size,0);if(!total)retu` &&
+             `rn[];const out=["",``  Model size: ${formatBytes(total)} serialized``];for(const entry of sizes.slice(0,8)){if(!entry.size)continue;const share=Math.round(entry.size*100/total);const rows=Array.isArra` &&
+             `y(data[entry.name])?``, ${data[entry.name].length} row(s)``:"";out.push(``    ${``/${entry.name}``.padEnd(30)}${formatBytes(entry.size).padStart(8)}``+``  ${String(share).padStart(3)}%${rows}``)}retur` &&
+             `n out}function formatPendingDelta(dirty,data){if(!dirty.size)return[];const out=["","  Delta the next roundtrip will send:"];try{const delta=maskSecrets(Lib.buildDeltaFromPaths(dirty,data));const json` &&
+             `=JSON.stringify(delta,null,2);for(const line of truncate(json,1200).split("\n")){out.push(``    ${line}``)}}catch(e){Lib.logError("DevTools Bindings: building the delta preview failed",e);out.push("  ` &&
+             `  (could not be built)")}return out}function formatBindings(ctx,slotKey){const out=["abap2UI5 Developer Tools - Model bindings"];out.push("");out.push("  A '*' marks an attribute the user edited: thos` &&
+             `e paths travel as"+" the delta of the next roundtrip.");out.push("  MAIN, NEST and NEST2 share one model by UI5 propagation, so they"+" are listed once, under MAIN.");const slot=ViewSlots.slots.find(e` &&
+             `ntry=>entry.key===slotKey&&entry.ownsModel);const lines=slot?formatSlotBindings(ctx,slot.key):[];if(lines.length){out.push(...lines)}else{out.push("\n  (no slot carries a model yet)")}return out.join(` &&
+             `"\n")}return{formatBindings,_internals:{scrapeBindingAttributes}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/DeveloperTools.fragment.xml": '\x3ccore:FragmentDefinition    xmlns="sap.m"    xmlns:core="sap.ui.core"    xmlns:ce="sap.ui.codeeditor">    \x3c!-- The title is a plain model pro` &&
@@ -10542,13 +10668,15 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `},` && |\n| &&
              `      "z2ui5/devtools/LiveEdit.js": function(){sap.ui.define(["z2ui5/core/actions/Slots","z2ui5/core/Lib","z2ui5/core/ViewSlots","z2ui5/devtools/Tabs"],(Slots,Lib,ViewSlots,Tabs)=>{"use strict";functi` &&
              `on slotOfTab(tabKey){const tab=Tabs.get(tabKey);return tab?.aspect==="XML"?tab.slot:undefined}function canApply(ctx,tabKey){const slotKey=slotOfTab(tabKey);if(!slotKey)return false;return Boolean(View` &&
-             `Slots.getView(ctx,slotKey))}async function apply(ctx,tabKey,xml){const slotKey=slotOfTab(tabKey);if(!slotKey)return"This tab shows no view slot - nothing to apply.";if(!xml||!xml.trim())return"The edi` &&
-             `tor is empty - nothing to apply.";const oldView=ViewSlots.getView(ctx,slotKey);if(!oldView)return``Slot ${slotKey} is not filled - nothing to apply.``;const oldModel=oldView.getModel?.();const modelDa` &&
-             `ta=oldModel?.getData?.();try{const options=slotKey==="MAIN"?ctx.state.lastMainDisplayOptions:ctx.state.lastSlotDisplayOptions?.[slotKey];await Slots.action(ctx,"display",slotKey,xml,options||{},undefi` &&
-             `ned);if(!ViewSlots.getView(ctx,slotKey)){return``Slot ${slotKey} could not be displayed again and is empty now - ``+``see the Log tab. The next roundtrip that displays it brings it back.``}}catch(e){L` &&
-             `ib.logError("DevTools LiveEdit: applying the edited XML failed",e);return``Could not build the view: ${e?.message||e}``}try{const newView=ViewSlots.getView(ctx,slotKey);const newModel=newView?.getMode` &&
-             `l?.();if(modelData&&newModel?.setData&&slotKey!=="MAIN"){newModel.setData(modelData)}}catch(e){Lib.logError("DevTools LiveEdit: restoring the model failed",e)}return``Applied to slot ${slotKey}. This ` &&
-             `is a LOCAL preview - the backend ``+``knows nothing about it, and the next roundtrip replaces it.``}function isBusy(ctx){return Boolean(ctx?.state?.isBusy)}return{apply,canApply,slotOfTab,isBusy}});` && |\n| &&
+             `Slots.getView(ctx,slotKey))}function slotModel(view){return ViewSlots.trackedModel(view)??view?.getModel?.()}async function apply(ctx,tabKey,xml){const slotKey=slotOfTab(tabKey);if(!slotKey)return"Thi` &&
+             `s tab shows no view slot - nothing to apply.";if(!xml||!xml.trim())return"The editor is empty - nothing to apply.";const oldView=ViewSlots.getView(ctx,slotKey);if(!oldView)return``Slot ${slotKey} is n` &&
+             `ot filled - nothing to apply.``;const oldModel=slotModel(oldView);const modelData=oldModel?.getData?.();const unsent=Array.from(oldModel?._z2ui5ChangedPaths||[]);try{const options=slotKey==="MAIN"?ctx` &&
+             `.state.lastMainDisplayOptions:ctx.state.lastSlotDisplayOptions?.[slotKey];await Slots.action(ctx,"display",slotKey,xml,options||{},undefined);if(!ViewSlots.getView(ctx,slotKey)){return``Slot ${slotKey` &&
+             `} could not be displayed again and is empty now - ``+``see the Log tab. The next roundtrip that displays it brings it back.``}}catch(e){Lib.logError("DevTools LiveEdit: applying the edited XML failed"` &&
+             `,e);return``Could not build the view: ${e?.message||e}``}try{const newModel=slotModel(ViewSlots.getView(ctx,slotKey));if(modelData&&newModel?.setData&&newModel!==oldModel){newModel.setData(modelData);` &&
+             `for(const path of unsent)newModel._z2ui5ChangedPaths?.add(path);newModel._z2ui5ModelBase=oldModel._z2ui5ModelBase}}catch(e){Lib.logError("DevTools LiveEdit: restoring the model failed",e)}return``Appl` &&
+             `ied to slot ${slotKey}. This is a LOCAL preview - the backend ``+``knows nothing about it, and the next roundtrip replaces it.``}function isBusy(ctx){return Boolean(ctx?.state?.isBusy)}return{apply,ca` &&
+             `nApply,slotOfTab,isBusy}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Log.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Console","z2ui5/devtools/Recorder"],(Lib,Console,Recorder)=>{"use strict";const LEVEL_LABEL={error:"ERROR",war` &&
@@ -10605,10 +10733,10 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `},` && |\n| &&
              `      "z2ui5/devtools/Report.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Format","z2ui5/devtools/History","z2ui5/devtools/Tabs"],(Lib,Format,History,Tabs)=>{"use strict";const MAX_` &&
              `SECTION=1e5;const ABAP_SOURCE_ORDER=55;const ABAP_SOURCE_TITLE="ABAP SOURCE";const{isSecretName,maskSecrets,secretValues,MASK}=Format;function redactJson(text){const trimmed=text.trim();if(!/^[{[]/.te` &&
-             `st(trimmed))return null;let value;try{value=JSON.parse(trimmed)}catch{return null}if(value===null||typeof value!=="object")return null;return Format.toJson(maskSecrets(value,{values:secretValues(value` &&
-             `)}))}function redactForExport(text){const json=redactJson(String(text));if(json!==null)return json;return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$/gim,(_m,lead,value)=>value==="-"?lead+valu` &&
-             `e:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,-1):Number(raw))?``"${key}"${colon}"${MASK}`.
+             `st(trimmed))return null;let value;try{value=JSON.parse(trimmed)}catch{return null}if(value===null||typeof value!=="object")return null;return Format.toJson(maskSecrets(value,{values:secretValues(value`.
     result = result &&
+             `)}))}function redactForExport(text){const json=redactJson(String(text));if(json!==null)return json;return String(text).replace(/^(\s*sap-contextid\s+)(\S.*)$/gim,(_m,lead,value)=>value==="-"?lead+valu` &&
+             `e:lead+MASK).replace(/"([^"\\]{1,120})"(\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g,(match,key,colon,raw)=>isSecretName(key,raw.charAt(0)==='"'?raw.slice(1,-1):Number(raw))?``"${key}"${colon}"${MASK}` &&
              `"``:match)}function buildExport(ctx,abapSource){const sections=[];const push=(title,content)=>{if(!content)return;let body=String(content);if(body.length>MAX_SECTION){body=``${body.slice(0,MAX_SECTION` &&
              `)}\n\n... [truncated ``+``${body.length-MAX_SECTION} more characters - the developer ``+``tools show the full ${title} content]``}sections.push(``===== ${title} =====\n${body}``)};const entries=Tabs.e` &&
              `xportTabs(ctx).map(tab=>({order:tab.exportOrder,title:Tabs.exportTitle(tab),body:redactForExport(Tabs.render(ctx,tab.key))}));if(abapSource){entries.push({order:ABAP_SOURCE_ORDER,title:ABAP_SOURCE_TIT` &&
@@ -10679,10 +10807,10 @@ CLASS z2ui5_cl_ui5f_devtools IMPLEMENTATION.
              `ab=>tab.searchable!==false&&isEnabled(ctx,tab))}function exportTabs(ctx){return TABS.filter(tab=>{if(tab.exportOrder===undefined)return false;if(!isEnabled(ctx,tab))return false;try{return tab.inExpor` &&
              `t?Boolean(tab.inExport(ctx)):true}catch{return false}}).sort((a,b)=>a.exportOrder-b.exportOrder)}function exportTitle(tab){return tab.exportTitle||tab.label.toUpperCase()}const MAX_HITS_PER_TAB=20;fun` &&
              `ction searchLabel(tab){const group=GROUPS.find(entry=>entry.key===tab.group);const slot=SLOTS.find(entry=>entry.key===tab.slot);const parts=[group?.label||tab.group];if(slot)parts.push(slot.label);par` &&
-             `ts.push(tab.label);return parts.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const t` &&
-             `ab of searchableTabs(ctx)){const text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(need` &&
-             `le))continue;hits.push(``    ${String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(t`.
+             `ts.push(tab.label);return parts.join(" > ")}function search(ctx,term){const needle=String(term||"").toLowerCase();if(!needle)return"(enter a search term)";const sections=[];let totalHits=0;for(const t`.
     result = result &&
+             `ab of searchableTabs(ctx)){const text=render(ctx,tab.key);if(!text)continue;const lines=String(text).split("\n");const hits=[];for(let i=0;i<lines.length;i+=1){if(!lines[i].toLowerCase().includes(need` &&
+             `le))continue;hits.push(``    ${String(i+1).padStart(5)}: ${lines[i].trim()}``);if(hits.length>=MAX_HITS_PER_TAB)break}if(!hits.length)continue;totalHits+=hits.length;sections.push(``  [${searchLabel(t` &&
              `ab)}]  ${hits.length}``+``${hits.length>=MAX_HITS_PER_TAB?"+":""} hit(s)``);sections.push(...hits);sections.push("")}const head=[``Search for "${term}" across every tab``,"",totalHits?``${totalHits} h` &&
              `it(s) - the tab is named in brackets.``:"(no hit in any tab)",""];return head.concat(sections).join("\n")}return{GROUPS,SLOTS,ASPECTS,DEFAULT_GROUP,get,isKnown,isEnabled,groupOf,enabledTabs,firstTabOf` &&
              `,enabledSlots,aspectsOfSlot,tabFor,render,renderTemplated,search,searchableTabs,exportTabs,exportTitle,_internals:{TABS,getSlotXml,hasModelData,searchLabel}}});` && |\n| &&
@@ -11588,13 +11716,13 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `Error("BINDING_CALL: malformed filter groups JSON");return}}if(!Array.isArray(groups)){Lib.logError("BINDING_CALL: filter groups must be an array");return}groups=groups.filter(g=>Array.isArray(g)&&g.l` &&
              `ength);if(!groups.length){binding.filter([]);return}const outer=[];for(const group of groups){const inner=[];for(const row of group){const[path,operator,value1,value2]=Array.isArray(row)?row:[];if(typ` &&
              `eof path!=="string"||!FILTER_OPERATORS.has(operator)){Lib.logError(``BINDING_CALL: bad filter row (path '${path}' / operator '${operator}')``);return}inner.push(new Filter(path,FilterOperator[operator` &&
-             `],value1,value2))}outer.push(new Filter(inner,false))}binding.filter([new Filter(outer,true)])}const BINDING_METHODS={filter(binding,params){const[path,operator,value1,value2]=params;if(params.length=` &&
-             `==1&&(Array.isArray(path)||typeof path==="string"&&path.trimStart().startsWith("["))){buildFilterGroups(binding,path);return}if(isEmpty(value1)&&isEmpty(value2)){binding.filter([]);return}if(!FILTER_O` &&
-             `PERATORS.has(operator)){Lib.logError(``BINDING_CALL: operator '${operator}' not allowed``);return}binding.filter([new Filter(path,FilterOperator[operator],value1,value2)])},sort(binding,[path,descendi` &&
-             `ng,group]){if(isEmpty(path)){binding.sort();return}binding.sort([new Sorter(path,ControlCall.castArg("bool",descending),ControlCall.castArg("bool",group))])}};Object.setPrototypeOf(BINDING_METHODS,nul` &&
-             `l);function evBindingCall(oController,args){const[,id,aggregation,method]=args;const build=BINDING_METHODS[method];if(!build){Lib.logError(``BINDING_CALL: method '${method}' not allowed``);return}cons` &&
-             `t binding=ViewSlots.resolveById(oController?.ctx,id)?.getBinding?.(aggregation);if(!binding||typeof binding[method]!=="function"){Lib.logError(``BINDING_CALL: no '${aggregation}' binding with '${metho` &&
-             `d}' on control '${id}'``);return}build(binding,args.slice(4))}const handlers={BINDING_CALL:evBindingCall};return{handlers}});` && |\n| &&
+             `],value1,value2))}outer.push(new Filter(inner,false))}binding.filter([new Filter(outer,true)])}const BINDING_METHODS={filter(binding,params){const[path,operator]=params;const[value1,value2]=params.sli` &&
+             `ce(2,4).map(value=>ControlCall.castArg("string",value));if(params.length===1&&(Array.isArray(path)||typeof path==="string"&&path.trimStart().startsWith("["))){buildFilterGroups(binding,path);return}if` &&
+             `(isEmpty(value1)&&isEmpty(value2)){binding.filter([]);return}if(!FILTER_OPERATORS.has(operator)){Lib.logError(``BINDING_CALL: operator '${operator}' not allowed``);return}binding.filter([new Filter(pa` &&
+             `th,FilterOperator[operator],value1,value2)])},sort(binding,[path,descending,group]){if(isEmpty(path)){binding.sort();return}binding.sort([new Sorter(path,ControlCall.castArg("bool",descending),Control` &&
+             `Call.castArg("bool",group))])}};Object.setPrototypeOf(BINDING_METHODS,null);function evBindingCall(oController,args){const[,id,aggregation,method]=args;const build=BINDING_METHODS[method];if(!build){L` &&
+             `ib.logError(``BINDING_CALL: method '${method}' not allowed``);return}const binding=ViewSlots.resolveById(oController?.ctx,id)?.getBinding?.(aggregation);if(!binding||typeof binding[method]!=="function` &&
+             `"){Lib.logError(``BINDING_CALL: no '${aggregation}' binding with '${method}' on control '${id}'``);return}build(binding,args.slice(4))}const handlers={BINDING_CALL:evBindingCall};return{handlers}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Browser.js": function(){sap.ui.define(["sap/m/MessageBox","sap/m/library","sap/ui/util/Storage","z2ui5/core/Router","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(MessageBox,mobil` &&
@@ -11676,50 +11804,52 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `wner=byId(m[1]);if(!owner||typeof owner.getAggregation!=="function"){Lib.logError(``aggregation item '${raw}': no control '${m[1]}'``);return null}const items=owner.getAggregation(m[2]);if(!Array.isAr` &&
              `ray(items)){Lib.logError(``aggregation item '${raw}': '${m[2]}' is no multiple aggregation of ${m[1]}``);return null}const item=items[Number(m[3])];if(!item){Lib.logError(``aggregation item '${raw}': ` &&
              `${m[2]} has ${items.length} item(s)``);return null}return item}function resolveControlOrNull(raw,view,ctx){if(raw===""||raw===undefined||raw===null)return null;return resolveControl(raw,view,ctx)||nul` &&
-             `l}function castArg(kind,raw,view,ctx){switch(kind){case"int":return Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;case"controlId":return resolveControl(raw,view,ctx);case"pageId":{` &&
-             `const page=resolveControl(raw,view,ctx);if(page&&typeof page.getId==="function")return page.getId();Lib.logError(``CONTROL_CALL: no control '${raw}' for the page argument``);return raw}case"controlIdO` &&
-             `rNull":return resolveControlOrNull(raw,view,ctx);case"anchor":return resolveControl(raw,view,ctx);case"within":return resolveControlOrNull(raw,view,ctx);case"object":if(raw&&typeof raw==="object")retu` &&
-             `rn raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_CALL: malformed object argument '${raw}' - not called``);return MALFORMED}default:return raw}}function castArgAuto(raw){if(raw==="X"||raw` &&
-             `==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}function setsStringProperty(control,method){if(!control||typeof method!=="string"||!/^set[A-Z]/.test(method))return ` &&
-             `false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLowerCase()+method.slice(4)];if(!prop)return false;const primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.()` &&
-             `;return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["controlIdOrNull","within"];const MALFORMED=Object.freeze({});function castArgs(kinds,rawArgs,view,target,ctx){if(kind` &&
-             `s===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepString?raw:castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NUL`.
+             `l}function textArg(raw){if(raw===null||typeof raw!=="object")return raw;const proto=Object.getPrototypeOf(raw);const isData=Array.isArray(raw)||proto===null||Object.getPrototypeOf(proto)===null;return` &&
+             ` isData?JSON.stringify(raw):raw}function castArg(kind,raw,view,ctx){switch(kind){case"string":return textArg(raw);case"int":return Number(raw);case"bool":return raw==="true"||raw==="X"||raw===true;cas` &&
+             `e"controlId":return resolveControl(raw,view,ctx);case"pageId":{const page=resolveControl(raw,view,ctx);if(page&&typeof page.getId==="function")return page.getId();Lib.logError(``CONTROL_CALL: no contr` &&
+             `ol '${raw}' for the page argument``);return raw}case"controlIdOrNull":return resolveControlOrNull(raw,view,ctx);case"anchor":return resolveControl(raw,view,ctx);case"within":return resolveControlOrNul` &&
+             `l(raw,view,ctx);case"object":if(raw&&typeof raw==="object")return raw;try{return JSON.parse(raw)}catch{Lib.logError(``CONTROL_CALL: malformed object argument '${raw}' - not called``);return MALFORMED}` &&
+             `default:return raw}}function castArgAuto(raw){if(raw==="X"||raw==="true")return true;if(raw===""||raw===" "||raw==="false")return false;return raw}function setsStringProperty(control,method){if(!contr` &&
+             `ol||typeof method!=="string"||!/^set[A-Z]/.test(method))return false;const prop=control.getMetadata?.()?.getAllProperties?.()[method.charAt(3).toLowerCase()+method.slice(4)];if(!prop)return false;cons` &&
+             `t primitive=prop.getType?.()?.getPrimitiveType?.()?.getName?.();return primitive?primitive==="string":prop.type==="string"}const NULLABLE_KINDS=["controlIdOrNull","within"];const MALFORMED=Object.free`.
     result = result &&
-             `LABLE_KINDS.includes(kinds[count]))count++;const cast=kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx));return cast.includes(MALFORMED)?null:cast}const registeredIconFonts=new Set;` &&
-             `function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a fontFamily AND a fontURI");return}if(registeredIconFonts.has(fontFamily))` &&
-             `return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,fontURI:uri});registeredIconFonts.add(fontFamily)}function selectedIndicesOf` &&
-             `(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedItems==="function"&&typeof control.indexOfItem==="function"){return contro` &&
-             `l.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oController,fn){const guarded=()=>{if(!Lib.isControllerAlive(oController))retur` &&
-             `n;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}function pseudoToggleBy({control,id,view,kinds,args,oController}){if(!contr` &&
-             `ol||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[` &&
-             `0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseudoOpenBy({control,id,view,kinds,args,oController}){if(!control||typeof co` &&
-             `ntrol.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${id}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,o` &&
-             `Controller?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);else control.open(false,anchor,"begin top","begin bottom",anchor)})}functi` &&
-             `on pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``CONTROL_BY_ID: css property '${args[4]}' not allowed (allowed: ${CSS_PROP` &&
-             `ERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has no DOM ref``);return}el.style.setProperty(prop,String(args[5]??""))}func` &&
-             `tion pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof control[op]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callab` &&
-             `le on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${method}' - control '${id}' exposes no selection``);return}if(indices.length` &&
-             `)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const isAllowed=URL_POLICIES[policy];if(!isAllowed){Lib.logError(``CONTROL_BY_` &&
-             `ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.setAsyncURLHandler!=="function"){Lib.logError(``CONTROL_BY_ID: 'setAsyncURL` &&
-             `Handler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllowed(config.url),id:config.id})})}function isRootPrototypeMethod(obj,metho` &&
-             `d){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPrototypeOf(owner)}return!!owner&&Object.getPrototypeOf(owner)===null}const` &&
-             ` PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseudoExpandCollapse,collapseSelected:pseudoExpandCollapse,setAsyncURLHandle` &&
-             `r:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[method];if(!kinds){if(!isSafeControlMethod(method)){Lib.logError(``CONTR` &&
-             `OL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMoveFocus(ctx))return;const control=resolveControl(id,view,ctx);const pseu` &&
-             `do=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``CONTROL_BY_ID: no control '${id}'${view?`` in view '${view}'``:""} - '${` &&
-             `method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof control[method]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}'` &&
-             ` not callable on control '${id}'``);return}const cast=castArgs(kinds,args.slice(4),view,{control,method},ctx);if(cast)control[method](...cast)}function announceInvisible(oController,method,aArgs){cons` &&
-             `t name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInstance?.()` &&
-             `;if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{const cast=castArgs(kinds,aArgs,undefined,undefined,oController?.ctx);if(cast)obj[method` &&
-             `](...cast)}}catch(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``,e);resolve()})});return announced}` &&
-             `function evControlCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.prototype.hasOwnProperty.call(target.methods,method)?target.methods[metho` &&
-             `d]:undefined;if(!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);ret` &&
-             `urn}let raw=args.slice(3);let mOptions;if(target.display){const last=raw[raw.length-1];if(last&&typeof last==="object"){mOptions=last;raw=raw.slice(0,-1)}}if(kinds.length===1&&kinds[0]==="string"&&raw` &&
-             `.length>1){raw=[formatTemplate(String(raw[0]),raw.slice(1))]}if(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTRO` &&
-             `L_GLOBAL: '${name}.${method}' not available``);return}const cast=castArgs(kinds,raw,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}function formatTemplate(tpl,values){return tpl.re` &&
-             `place(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/g,(m,i,tText,fText)=>{const n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|un` &&
-             `defined|null)$/i.test(v);return truthy?tText:fText})}const handlers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oContr` &&
-             `oller,args)=>evControlCall(oController,["CONTROL_GLOBAL",...args])}return{handlers,castArg}});` && |\n| &&
+             `ze({});function castArgs(kinds,rawArgs,view,target,ctx){if(kinds===null){const keepString=setsStringProperty(target?.control,target?.method);return rawArgs.map((raw,i)=>i===0&&keepString?textArg(raw):` &&
+             `castArgAuto(raw))}let count=rawArgs.length;while(count<kinds.length&&NULLABLE_KINDS.includes(kinds[count]))count++;const cast=kinds.slice(0,count).map((kind,i)=>castArg(kind,rawArgs[i],view,ctx));retu` &&
+             `rn cast.includes(MALFORMED)?null:cast}const registeredIconFonts=new Set;function registerIconFont(IconPool,fontFamily,fontURI){if(!fontFamily||!fontURI){Lib.logError("ICON_POOL: registerFont needs a f` &&
+             `ontFamily AND a fontURI");return}if(registeredIconFonts.has(fontFamily))return;const uri=/^(?:[a-z]+:)?\/\//i.test(fontURI)?fontURI:sap.ui.require.toUrl(fontURI);IconPool.registerFont({fontFamily,font` &&
+             `URI:uri});registeredIconFonts.add(fontFamily)}function selectedIndicesOf(control){if(typeof control.getSelectedIndices==="function"){return control.getSelectedIndices()}if(typeof control.getSelectedIt` &&
+             `ems==="function"&&typeof control.indexOfItem==="function"){return control.getSelectedItems().map(item=>control.indexOfItem(item)).filter(i=>i>=0)}return null}function whenAnchorRendered(anchor,oContro` &&
+             `ller,fn){const guarded=()=>{if(!Lib.isControllerAlive(oController))return;fn()};if(anchor&&typeof anchor.getDomRef==="function"){Lib.whenRendered(anchor,oController,guarded,"open")}else{guarded()}}fun` &&
+             `ction pseudoToggleBy({control,id,view,kinds,args,oController}){if(!control||typeof control.openBy!=="function"){Lib.logError(``CONTROL_BY_ID: 'toggleBy' not callable on control '${id}'``);return}const` &&
+             ` anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(control.isOpen?.())control.close();else control.openBy(anchor)})}function pseud` &&
+             `oOpenBy({control,id,view,kinds,args,oController}){if(!control||typeof control.openBy!=="function"&&typeof control.open!=="function"){Lib.logError(``CONTROL_BY_ID: 'openBy' not callable on control '${i` &&
+             `d}'``);return}const anchor=castArgs(kinds,args.slice(4),view,undefined,oController?.ctx)?.[0];whenAnchorRendered(anchor,oController,()=>{if(typeof control.openBy==="function")control.openBy(anchor);el` &&
+             `se control.open(false,anchor,"begin top","begin bottom",anchor)})}function pseudoCss({control,id,args}){const prop=String(args[4]??"").toLowerCase();if(!CSS_PROPERTIES.includes(prop)){Lib.logError(``C` &&
+             `ONTROL_BY_ID: css property '${args[4]}' not allowed (allowed: ${CSS_PROPERTIES.join(", ")})``);return}const el=control?.getDomRef?.();if(!el){Lib.logError(``CONTROL_BY_ID: 'css' - control '${id}' has ` &&
+             `no DOM ref``);return}el.style.setProperty(prop,String(args[5]??""))}function pseudoExpandCollapse({control,id,method}){const op=method==="expandSelected"?"expand":"collapse";if(!control||typeof contro` &&
+             `l[op]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callable on control '${id}'``);return}const indices=selectedIndicesOf(control);if(indices===null){Lib.logError(``CONTROL_BY_ID: '${met` &&
+             `hod}' - control '${id}' exposes no selection``);return}if(indices.length)control[op](indices)}function pseudoSetAsyncURLHandler({control,id,args}){const policy=String(args[4]??"").toUpperCase();const ` &&
+             `isAllowed=URL_POLICIES[policy];if(!isAllowed){Lib.logError(``CONTROL_BY_ID: unknown URL policy '${args[4]}' (allowed: ${Object.keys(URL_POLICIES).join(", ")})``);return}if(!control||typeof control.set` &&
+             `AsyncURLHandler!=="function"){Lib.logError(``CONTROL_BY_ID: 'setAsyncURLHandler' not callable on control '${id}'``);return}control.setAsyncURLHandler(config=>{config?.promise?.resolve({allowed:isAllow` &&
+             `ed(config.url),id:config.id})})}function isRootPrototypeMethod(obj,method){let owner=obj;while(owner!==null&&owner!==undefined&&!Object.prototype.hasOwnProperty.call(owner,method)){owner=Object.getPro` &&
+             `totypeOf(owner)}return!!owner&&Object.getPrototypeOf(owner)===null}const PSEUDO_METHODS=Object.assign(Object.create(null),{toggleBy:pseudoToggleBy,openBy:pseudoOpenBy,css:pseudoCss,expandSelected:pseu` &&
+             `doExpandCollapse,collapseSelected:pseudoExpandCollapse,setAsyncURLHandler:pseudoSetAsyncURLHandler});function evControlCallById(oController,args){const[,id,view,method]=args;let kinds=CONTROL_METHODS[` &&
+             `method];if(!kinds){if(!isSafeControlMethod(method)){Lib.logError(``CONTROL_BY_ID: method '${method}' not allowed``);return}kinds=null}const ctx=oController?.ctx;if(method==="focus"&&!ScrollFocus.mayMo` &&
+             `veFocus(ctx))return;const control=resolveControl(id,view,ctx);const pseudo=PSEUDO_METHODS[method];if(pseudo){pseudo({control,id,view,method,kinds,args,oController});return}if(!control){Lib.logError(``` &&
+             `CONTROL_BY_ID: no control '${id}'${view?`` in view '${view}'``:""} - '${method}' not called``);return}const inherited=method==="constructor"||isRootPrototypeMethod(control,method);if(inherited||typeof` &&
+             ` control[method]!=="function"){Lib.logError(``CONTROL_BY_ID: '${method}' not callable on control '${id}'``);return}const cast=castArgs(kinds,args.slice(4),view,{control,method},ctx);if(cast)control[me` &&
+             `thod](...cast)}function announceInvisible(oController,method,aArgs){const name="INVISIBLE_MESSAGE";const kinds=GLOBAL_TARGETS[name].methods[method];const announced=new Promise(resolve=>{sap.ui.require` &&
+             `(["sap/ui/core/InvisibleMessage"],IM=>{try{const obj=IM?.getInstance?.();if(typeof obj?.[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``)}else{const cast=castA` &&
+             `rgs(kinds,aArgs,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}}catch(e){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' failed``,e)}resolve()},e=>{Lib.logError(``CONTROL_GLOBAL` &&
+             `: '${name}.${method}' not available``,e);resolve()})});return announced}function evControlCall(oController,args){const[,name,method]=args;const target=GLOBAL_TARGETS[name];const kinds=target&&Object.p` &&
+             `rototype.hasOwnProperty.call(target.methods,method)?target.methods[method]:undefined;if(!kinds){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not allowed``);return}const obj=target.get();if(!obj)` &&
+             `{Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);return}let raw=args.slice(3);let mOptions;if(target.display){const last=raw.length>1?raw[raw.length-1]:undefined;if(last&&typeof la` &&
+             `st==="object"&&!Array.isArray(last)){mOptions=last;raw=raw.slice(0,-1)}raw=raw.map(textArg)}if(kinds.length===1&&kinds[0]==="string"&&raw.length>1){raw=[formatTemplate(String(raw[0]),raw.slice(1))]}if` &&
+             `(target.display){return target.display(oController,method,raw,mOptions||{},obj)}if(typeof obj[method]!=="function"){Lib.logError(``CONTROL_GLOBAL: '${name}.${method}' not available``);return}const cas` &&
+             `t=castArgs(kinds,raw,undefined,undefined,oController?.ctx);if(cast)obj[method](...cast)}function formatTemplate(tpl,values){return tpl.replace(/\{(\d+)(?:\?([^:}]*):([^}]*))?\}/g,(m,i,tText,fText)=>{c` &&
+             `onst n=Number(i);if(n>=values.length)return m;const v=String(values[n]);if(tText===undefined)return v;const truthy=v!==""&&!/^(false|0|undefined|null)$/i.test(v);return truthy?tText:fText})}const hand` &&
+             `lers={CONTROL_BY_ID:evControlCallById,CONTROL_GLOBAL:evControlCall};for(const name of Object.keys(GLOBAL_TARGETS)){handlers[name]=(oController,args)=>evControlCall(oController,["CONTROL_GLOBAL",...arg` &&
+             `s])}return{handlers,castArg}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Launchpad.js": function(){sap.ui.define(["sap/m/library","z2ui5/core/Lib","z2ui5/core/ViewSlots"],(mobileLibrary,Lib,ViewSlots)=>{"use strict";const _URLHelper=mobileLibrary.` &&
@@ -11755,10 +11885,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `shiftKey)mods.push("shift");if(oEvent.altKey)mods.push("alt");if(oEvent.metaKey)mods.push("meta");return[...mods,key].join("+")}function shortcutCandidates(oEvent){const exact=shortcutFromEvent(oEvent` &&
              `);const key=String(oEvent.key??"");if(exact===""||!oEvent.shiftKey||key.length!==1||key===" "||key.toLowerCase()!==key.toUpperCase()){return[exact]}return[exact,shortcutFromEvent({key:oEvent.key,ctrlK` &&
              `ey:oEvent.ctrlKey,shiftKey:false,altKey:oEvent.altKey,metaKey:oEvent.metaKey})]}const SHORTCUT_SLOTS=["POPOVER","POPUP","NEST2","NEST","MAIN"];const SHORTCUT_GLOBAL="";function scopeControlOpen(ctx,id` &&
-             `){const c=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,` &&
-             `key){const view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!O` &&
-             `bject.prototype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))contin`.
+             `){const c=ViewSlots.resolveById(ctx,id);if(!c)return false;if(typeof c.isOpen==="function")return!!c.isOpen();return typeof c.getVisible==="function"?c.getVisible()!==false:true}function slotOpen(ctx,`.
     result = result &&
+             `key){const view=ViewSlots.getView(ctx,key);if(!view)return false;return typeof view.isOpen==="function"?!!view.isOpen():true}function shortcutEntry(ctx,combo){const shortcuts=ctx.state.shortcuts;if(!O` &&
+             `bject.prototype.hasOwnProperty.call(shortcuts,combo)){return undefined}const scopes=shortcuts[combo];for(const key of Object.keys(scopes)){if(key===SHORTCUT_GLOBAL||SHORTCUT_SLOTS.includes(key))contin` &&
              `ue;if(scopeControlOpen(ctx,key))return scopes[key]}for(const key of SHORTCUT_SLOTS){if(scopes[key]&&slotOpen(ctx,key)){const own=ViewSlots.getController(ctx,key);return own?{...scopes[key],controller:` &&
              `own}:scopes[key]}}return scopes[SHORTCUT_GLOBAL]}function commitFocusedValue(){if(typeof document==="undefined")return;const active=document.activeElement;if(!active||active===document.body)return;try` &&
              `{const control=ScrollFocus.closestUi5Element(active);if(control?.isA?.("sap.m.InputBase")&&typeof control.onChange==="function"){control.onChange()}}catch(e){Lib.logError("KEYBOARD_SHORTCUT: committin` &&
@@ -11767,14 +11897,14 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `tring(oEvent.key??"").toLowerCase().includes("arrow")}function installShortcutListener(ctx){if(ctx.shortcuts.listener||typeof document==="undefined")return;const listener=oEvent=>{try{if(oEvent.isComp` &&
              `osing)return;if(!ownsKeystroke(ctx,oEvent.target))return;if(isArrowInTextField(oEvent))return;let entry;for(const combo of shortcutCandidates(oEvent)){entry=shortcutEntry(ctx,combo);if(entry)break}if(` &&
              `!entry)return;if(!Lib.isControllerAlive(entry.controller))return;oEvent.preventDefault();const wasBusy=ctx.state.isBusy;commitFocusedValue();const aEvent=entry.app?[entry.event,{app:entry.app}]:[entry` &&
-             `.event];if(!wasBusy&&ctx.state.isBusy){const controller=entry.controller;Lib.afterRoundtrip(controller,()=>setTimeout(()=>{if(Lib.isControllerAlive(controller)){controller.eB(aEvent)}},0));return}entr` &&
-             `y.controller.eB(aEvent)}catch(e){Lib.logError("KEYBOARD_SHORTCUT: dispatch failed",e)}};ctx.shortcuts.listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener` &&
-             `=ctx?.shortcuts?.listener;if(!listener||typeof document==="undefined")return;document.removeEventListener("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){` &&
-             `const ctx=oController?.ctx;if(!ctx){Lib.logError("KEYBOARD_SHORTCUT: no context to register in");return}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}'` &&
-             ` names no key to bind (modifiers only?)``);return}const raw=String(args[3]??"");const upper=raw.toUpperCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;i` &&
-             `f(combo in Object.prototype){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' is not a key combination``);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete` &&
-             ` scopes[scope];if(Object.keys(scopes).length===0)delete shortcuts[combo];return}const app=ctx.state.oResponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controlle` &&
-             `r:oController};installShortcutListener(ctx)}const handlers={KEYBOARD_SHORTCUT:evKeyboardShortcut};return{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
+             `.event];if(!wasBusy&&ctx.state.isBusy){Lib.dispatchWhenIdle(entry.controller,[aEvent]);return}entry.controller.eB(aEvent)}catch(e){Lib.logError("KEYBOARD_SHORTCUT: dispatch failed",e)}};ctx.shortcuts.` &&
+             `listener=listener;document.addEventListener("keydown",listener)}function reset(ctx){const listener=ctx?.shortcuts?.listener;if(!listener||typeof document==="undefined")return;document.removeEventListe` &&
+             `ner("keydown",listener);ctx.shortcuts.listener=null}function evKeyboardShortcut(oController,args){const ctx=oController?.ctx;if(!ctx){Lib.logError("KEYBOARD_SHORTCUT: no context to register in");retur` &&
+             `n}const combo=normalizeShortcut(args[1]);if(!combo){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' names no key to bind (modifiers only?)``);return}const raw=String(args[3]??"");const upper=raw.toUppe` &&
+             `rCase();const scope=SHORTCUT_SLOTS.includes(upper)?upper:raw;const shortcuts=ctx.state.shortcuts;if(combo in Object.prototype){Lib.logError(``KEYBOARD_SHORTCUT: '${args[1]}' is not a key combination``` &&
+             `);return}const scopes=shortcuts[combo]??(shortcuts[combo]=Object.create(null));if(!args[2]){delete scopes[scope];if(Object.keys(scopes).length===0)delete shortcuts[combo];return}const app=ctx.state.oR` &&
+             `esponse?.APP;scopes[scope]=app?{event:args[2],controller:oController,app}:{event:args[2],controller:oController};installShortcutListener(ctx)}const handlers={KEYBOARD_SHORTCUT:evKeyboardShortcut};retu` &&
+             `rn{handlers,reset,normalizeShortcut,shortcutFromEvent,shortcutCandidates}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/core/actions/Slots.js": function(){sap.ui.define(["sap/ui/core/mvc/XMLView","sap/ui/core/Fragment","sap/ui/model/json/JSONModel","z2ui5/core/Lib","z2ui5/core/Env","z2ui5/core/ViewSlots","` &&
@@ -11832,10 +11962,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `lId)}catch(e){leavePage(ctx,oOld,aOldClients);throw e}if(!bPlaced)leavePage(ctx,oOld,aOldClients);return bPlaced})}function displayStandalone(ctx,slotKey,xml,mOptions,seq){return chainBuild(ctx,seq,()` &&
              `=>{ViewSlots.destroy(ctx,slotKey);if(slotKey==="POPUP")return displayFragment(ctx,xml,seq);return displayPopover(ctx,xml,mOptions.openById,seq)})}function reshapedTable(path,before,after){const cell=/` &&
              `^\/([^/]+)\/(\d+)\/([^/]+)$/.exec(path);if(cell&&!Array.isArray(before)&&Array.isArray(before?.[cell[1]])&&!/^\d+$/.test(cell[3])){const next=after?.[cell[1]];if(Array.isArray(next)&&next.length===bef` &&
-             `ore[cell[1]].length)return undefined;return{table:``/${cell[1]}``,row:cell[2]}}const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if` &&
-             `(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}` &&
-             ```,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function applyPatchPlan(tracked,next,plan,pending){const bindings=tracked.ge`.
+             `ore[cell[1]].length)return undefined;return{table:``/${cell[1]}``,row:cell[2]}}const segments=String(path).split("/").filter(Boolean);let old=before;let now=after;for(let i=0;i<segments.length;i++){if`.
     result = result &&
+             `(old===null||typeof old!=="object")return undefined;if(Array.isArray(old)&&/^\d+$/.test(segments[i])){if(!Array.isArray(now)||now.length!==old.length){return{table:``/${segments.slice(0,i).join("/")}` &&
+             ```,row:segments[i]}}}old=old[segments[i]];now=now!==null&&typeof now==="object"?now[segments[i]]:undefined}return undefined}function applyPatchPlan(tracked,next,plan,pending){const bindings=tracked.ge` &&
              `tBindings?.();const tables=new Set(plan.tables.map(t=>"/"+t.name));const direct=!pending?.size&&Array.isArray(bindings)&&bindings.every(b=>b.isA?.("sap.ui.model.json.JSONPropertyBinding")&&b.getPath()` &&
              `.startsWith("/")&&b.getPath()!=="/"&&!tables.has(b.getPath())&&typeof b.checkUpdate==="function");const paths=new Set;for(const{name,edits,cells}of plan.tables){const rows=direct?next[name]:next[name]` &&
              `.slice();for(const[index,row]of edits){rows[index]=row;paths.add("/"+name+"/"+index)}next[name]=rows;if(direct)for(const[i,column]of cells)paths.add("/"+name+"/"+i+"/"+column)}if(!direct)return false;` &&
@@ -11906,10 +12036,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `ey]);const fire=()=>{delete timers[timerKey];if(!Lib.isControllerAlive(oController))return;if(oController.ctx.state.isBusy){const cancel=Lib.afterRoundtrip(oController,()=>{timers[timerKey]=setTimeout` &&
              `(fire,0)});if(!(timerKey in timers))timers[timerKey]=cancel;return}if(oController.ctx.state.oTickQueuedEvent){timers[timerKey]=setTimeout(fire,TICK_WAIT_MS);return}oController.eB([callbackEvent,flags]` &&
              `)};timers[timerKey]=setTimeout(fire,delay)}function evStopTimer(oController){const state=oController.ctx.state;state.timerRepeat=null;Lib.cancelTimer(state.timers[TIMER_KEY]);delete state.timers[TIMER` &&
-             `_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)return;if(state.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.` &&
-             `controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timerRepeat=null;return}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.even` &&
-             `t,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.resolveById(oController?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);retur`.
+             `_KEY]}function resumeRepeatTimer(ctx){const state=ctx?.state;const repeat=state?.timerRepeat;if(!repeat)return;if(state.isBusy||repeat.timerKey in state.timers)return;if(!Lib.isControllerAlive(repeat.`.
     result = result &&
+             `controller)){const main=ViewSlots.getController(ctx,"MAIN");if(!Lib.isControllerAlive(main)){state.timerRepeat=null;return}repeat.controller=main}armTimer(repeat.controller,repeat.timerKey,repeat.even` &&
+             `t,repeat.delay,repeat.noBusy)}function resolveTarget(oController,action,id){const oElement=ViewSlots.resolveById(oController?.ctx,id);if(!oElement)Lib.logError(``${action}: no control '${id}'``);retur` &&
              `n oElement}function evSetFocus(oController,args){const oElement=resolveTarget(oController,"SET_FOCUS",args[1]);if(!oElement)return;const applyFocus=()=>{try{const info=oElement.getFocusInfo();const st` &&
              `art=Lib.toCaretIndex(args[2]);const end=Lib.toCaretIndex(args[3]);if(start!==null)info.selectionStart=start;if(end!==null)info.selectionEnd=end;oElement.applyFocusInfo(info);const from=start??end;cons` &&
              `t to=end??start;const field=oElement.getFocusDomRef?.();const caret=from===null?null:Lib.readCaret(field);if(caret&&document.activeElement===field&&(caret.start!==from||caret.end!==to)){field.setSelec` &&
@@ -11979,10 +12109,10 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `f(!DeveloperTools||!record.keydown)return null;if(!record.tools){const tools=new DeveloperTools;tools.ctx=ctx;record.tools=tools}return record.tools})}function toggle(ctx){return get(ctx).then(tools=>` &&
              `tools?.toggle())}function show(ctx,tabKey){return get(ctx).then(tools=>tools?.show(tabKey))}function searchParams(){try{return new URLSearchParams(window.location.search)}catch{return null}}function i` &&
              `sAutoOpenRequested(){return Boolean(searchParams()?.has(AUTO_OPEN_PARAM))}function autoOpenTab(){const value=searchParams()?.get(AUTO_OPEN_PARAM);if(value===null||value===undefined)return"";const key=` &&
-             `value.toUpperCase();return key==="1"||key==="X"?"":key}function onErrorDetails(ctx){const reopen=dialog=>{if(dialog)dialog.reopenErrorOnClose=false;ErrorView.reopenErrorDialog(ctx)};return get(ctx).ca` &&
-             `tch(e=>{Lib.logError("DevTools: the error details could not be opened",e);return null}).then(dialog=>{if(!dialog){reopen(null);return undefined}dialog.reopenErrorOnClose=true;return Promise.resolve().` &&
-             `then(()=>dialog.show("ERROR")).then(()=>{if(dialog._showPending)return;if(!dialog.oDialog?.isOpen?.())reopen(dialog)},e=>{Lib.logError("DevTools: the error details could not be opened",e);reopen(dialo`.
+             `value.toUpperCase();return key==="1"||key==="X"?"":key}function onErrorDetails(ctx){const reopen=dialog=>{if(dialog)dialog.reopenErrorOnClose=false;ErrorView.reopenErrorDialog(ctx)};return get(ctx).ca`.
     result = result &&
+             `tch(e=>{Lib.logError("DevTools: the error details could not be opened",e);return null}).then(dialog=>{if(!dialog){reopen(null);return undefined}dialog.reopenErrorOnClose=true;return Promise.resolve().` &&
+             `then(()=>dialog.show("ERROR")).then(()=>{if(dialog._showPending)return;if(!dialog.oDialog?.isOpen?.())reopen(dialog)},e=>{Lib.logError("DevTools: the error details could not be opened",e);reopen(dialo` &&
              `g)})})}function install(ctx){const record=recordOf(ctx);if(!record||record.keydown)return;Recorder.install(ctx);if(ctx.state?.ownsPage){record.detailsHidden=()=>ctx.state?.errorDetailsHidden===true;Co` &&
              `nsole.install(record.detailsHidden);record.console=true;record.onConsoleError=()=>{if(record.tools?.oDialog?.isOpen?.())return;show(ctx,"LOG")};Console.addOnError(record.onConsoleError)}record.errorDe` &&
              `tailsHook=()=>onErrorDetails(ctx);Lib.registerCallback(ctx,"onErrorDetails",record.errorDetailsHook);record.keydown=event=>{if(event.ctrlKey&&event.key==="F12")toggle(ctx)};document.addEventListener("` &&
@@ -12001,46 +12131,47 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/devtools/Recorder.js": function(){sap.ui.define(["z2ui5/core/Lib","z2ui5/devtools/Persist"],(Lib,Persist)=>{"use strict";const MAX_RECORDS=50;const PAYLOAD_BUDGET_BYTES=2*1024*1024;const ` &&
-             `PAYLOAD_FLAG_KEY="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;function recorderOf(ctx){` &&
-             `return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:null,onPageHide:null}}function ` &&
-             `backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeof performance!=="undefined"?p` &&
-             `erformance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now(){return typeof performance!` &&
-             `=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime;rec.unpaired.push({start:ent` &&
-             `ry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh=[];try{for(const entry of re` &&
-             `c.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTime-b.startTime);for(const ent` &&
-             `ry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=performance.getEntriesByName(u` &&
-             `rl,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRendered){const unpaired=rec.un` &&
-             `paired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered){index=i;break}}if(index===-1)return null;const stale=unpaired.slice(0,index);const match=unpaired[index];rec.un` &&
-             `paired=unpaired.slice(index+1);for(const entry of stale)pushUnrendered(rec,entry);return match}function flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIRED_FLUSH_MS;cons` &&
-             `t stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpaired.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entry)}function push` &&
-             `Unrendered(rec,entry){pushRecord(rec,{ts:wallClockIso(entry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.start),renderMs:null` &&
-             `,totalMs:null,viewCount:0,actionCount:0,messages:[],rendered:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){const custom=resp` &&
-             `onse?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[];const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):item;const target=` &&
-             `call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BOX")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_CHARS)}...``}out.` &&
-             `push({target,method:call[1]||"",text})}return out}function recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return(record.reqBytes` &&
-             `||0)+(resp||0)}function enforcePayloadBudget(rec){for(const record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.payloadBytes-=reco` &&
-             `rdBytes(record);record.request=null;record.response=null;record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+=recordBytes(rec` &&
-             `ord);while(rec.records.length>MAX_RECORDS){const dropped=rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Persist.readFlag(PAY` &&
-             `LOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled){Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec)return;for(cons` &&
-             `t record of rec.records){record.request=null;record.response=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(typeof known==="` &&
-             `function")return known();if(typeof known==="number")return known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!response)return null` &&
-             `;try{return Lib.byteLength(JSON.stringify(response))}catch{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendered=now();sweepEnt` &&
-             `ries(ctx,rec);const net=takeNetworkFor(rec,tRendered);const response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRequest(ctx,state.` &&
-             `oBody);const respBytes=net?.bytes??null;pushRecord(rec,{ts:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",app:sFront?.APP|` &&
-             `|"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&respBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered-net.end):null,t` &&
-             `otalMs:net?Math.round(tRendered-net.start):null,viewCount:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,request:keepPayl` &&
-             `oads?state.oBody:null,response:keepPayloads?response:null});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(record){const copy={` &&
-             `...record};delete copy.request;delete copy.response;delete copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...withoutPayloads(re` &&
-             `cord),previousLoad:true}));Persist.saveList(RELOAD_KEY,slim)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_MAX_RECORDS);rec.` &&
-             `nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}function install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);rec.afterRenderi` &&
-             `ngHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>{if(ctx.state?.errorDetailsHidden===true)return;try{sweepEntries(ctx,rec);for(co` &&
-             `nst entry of rec.unpaired.splice(0))pushUnrendered(rec,entry)}catch(e){Lib.logError("DevTools Recorder: flushing on pagehide failed",e)}persist(rec)};window.addEventListener("pagehide",rec.onPageHide)` &&
-             `;if(typeof PerformanceObserver==="undefined")return;try{rec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.getEntries()){if(entry.name===url)a` &&
-             `cceptEntry(rec,entry)}});rec.observer.observe({type:"resource",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return;ctx.devtools.recorder=null;Lib.` &&
-             `unregisterCallback(ctx,"onAfterRendering",rec.afterRenderingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);rec.onPageHide=null}if(rec.observ` &&
-             `er){try{rec.observer.disconnect()}catch{}rec.observer=null}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.records}function payloadBytes(ctx){re` &&
-             `turn recorderOf(ctx)?.payloadBytes||0}function displayedXml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[slotKey]?.XML;return typeof xml==="string"?xml:""}return{install,uninstall,getRecords` &&
-             `,isRecordingPayloads,setRecordingPayloads,extractMessages,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BUDGET_BYTES,_internals:{MAX_RECORDS,PAYLOAD_BUDGET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
+             `PAYLOAD_FLAG_KEY="z2ui5.devtools.recordPayloads";const RELOAD_KEY="z2ui5.devtools.history";const RELOAD_MAX_RECORDS=30;const UNPAIRED_FLUSH_MS=5e3;const MAX_MESSAGE_CHARS=500;const renderedStarts=new ` &&
+             `Set;function recorderOf(ctx){return ctx?.devtools?.recorder||null}function createRecorder(){return{records:[],nextSeq:1,unpaired:[],lastEntryStart:-1,payloadBytes:0,observer:null,afterRenderingHook:nu` &&
+             `ll,onPageHide:null}}function backendUrl(ctx){const url=ctx?.state?.url;if(!url)return"";try{return new URL(url,window.location.href).href}catch{return""}}function wallClockIso(mark){const origin=typeo` &&
+             `f performance!=="undefined"?performance.timeOrigin:undefined;if(typeof origin==="number"&&typeof mark==="number"){return new Date(origin+mark).toISOString()}return(new Date).toISOString()}function now` &&
+             `(){return typeof performance!=="undefined"&&performance.now?performance.now():0}function acceptEntry(rec,entry){if(!entry||entry.startTime<=rec.lastEntryStart)return;rec.lastEntryStart=entry.startTime` &&
+             `;rec.unpaired.push({start:entry.startTime,end:entry.responseEnd||entry.startTime,bytes:entry.decodedBodySize||null})}function sweepEntries(ctx,rec){const url=backendUrl(ctx);if(!url)return;const fresh` &&
+             `=[];try{for(const entry of rec.observer?.takeRecords?.()||[]){if(entry.name===url&&entry.startTime>rec.lastEntryStart){fresh.push(entry)}}}catch{}sweepBuffer(url,rec,fresh);fresh.sort((a,b)=>a.startTi` &&
+             `me-b.startTime);for(const entry of fresh)acceptEntry(rec,entry)}function sweepBuffer(url,rec,fresh){if(typeof performance==="undefined"||!performance.getEntriesByName){return}let entries;try{entries=p` &&
+             `erformance.getEntriesByName(url,"resource")}catch{return}for(let i=entries.length-1;i>=0;i-=1){if(entries[i].startTime<=rec.lastEntryStart)break;fresh.push(entries[i])}}function takeNetworkFor(rec,tRe` &&
+             `ndered){const unpaired=rec.unpaired;let index=-1;for(let i=unpaired.length-1;i>=0;i--){if(unpaired[i].end<=tRendered&&!renderedStarts.has(unpaired[i].start)){index=i;break}}if(index===-1)return null;c` &&
+             `onst stale=unpaired.slice(0,index);const match=unpaired[index];rec.unpaired=unpaired.slice(index+1);renderedStarts.add(match.start);for(const entry of stale)pushUnrendered(rec,entry);return match}func` &&
+             `tion flushStaleUnpaired(rec){if(!rec.unpaired.length)return;const cutoff=now()-UNPAIRED_FLUSH_MS;const stale=rec.unpaired.filter(entry=>entry.end<cutoff);if(!stale.length)return;rec.unpaired=rec.unpai` &&
+             `red.filter(entry=>entry.end>=cutoff);for(const entry of stale)pushUnrendered(rec,entry)}function pushUnrendered(rec,entry){if(renderedStarts.has(entry.start))return;pushRecord(rec,{ts:wallClockIso(ent` &&
+             `ry.start),event:"",idSent:"",idReceived:"",app:"",reqBytes:null,respBytes:entry.bytes,backendMs:Math.round(entry.end-entry.start),renderMs:null,totalMs:null,viewCount:0,actionCount:0,messages:[],rende` &&
+             `red:false,request:null,response:null});rec.records.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:0)}function extractMessages(response){const custom=response?.S_FRONT?.ACTIONS;if(!Array.isArray(custom))return[]` &&
+             `;const out=[];for(const item of custom){if(!Array.isArray(item))continue;const call=item[0]==="CONTROL_GLOBAL"?item.slice(1):item;const target=call[0];if(target!=="MESSAGE_TOAST"&&target!=="MESSAGE_BO` &&
+             `X")continue;let text=typeof call[2]==="string"?call[2]:"";if(text.length>MAX_MESSAGE_CHARS){text=``${text.slice(0,MAX_MESSAGE_CHARS)}...``}out.push({target,method:call[1]||"",text})}return out}functio` &&
+             `n recordBytes(record){if(!record.request&&!record.response)return 0;const resp=record.respBytes??record.respPayloadBytes;return(record.reqBytes||0)+(resp||0)}function enforcePayloadBudget(rec){for(con` &&
+             `st record of rec.records){if(rec.payloadBytes<=PAYLOAD_BUDGET_BYTES)return;if(!record.request&&!record.response)continue;rec.payloadBytes-=recordBytes(record);record.request=null;record.response=null;` &&
+             `record.payloadEvicted=true}}function pushRecord(rec,record){record.seq=rec.nextSeq++;rec.records.push(record);rec.payloadBytes+=recordBytes(record);while(rec.records.length>MAX_RECORDS){const dropped=` &&
+             `rec.records.shift();rec.payloadBytes-=recordBytes(dropped)}enforcePayloadBudget(rec)}function isRecordingPayloads(){return Persist.readFlag(PAYLOAD_FLAG_KEY)}function setRecordingPayloads(ctx,enabled)` &&
+             `{Persist.writeFlag(PAYLOAD_FLAG_KEY,enabled);if(!enabled)dropAllPayloads(recorderOf(ctx))}function dropAllPayloads(rec){if(!rec)return;for(const record of rec.records){record.request=null;record.respo` &&
+             `nse=null}rec.payloadBytes=0}function measureRequest(ctx,oBody){if(!oBody)return null;const known=ctx.state.lastRequestBytes;if(typeof known==="function")return known();if(typeof known==="number")retur` &&
+             `n known;try{return Lib.byteLength(JSON.stringify({value:oBody}))}catch{return null}}function measureResponse(response){if(!response)return null;try{return Lib.byteLength(JSON.stringify(response))}catc` &&
+             `h{return null}}function onAfterRendering(ctx){try{const rec=recorderOf(ctx);if(!rec)return;const state=ctx.state;const tRendered=now();sweepEntries(ctx,rec);const net=takeNetworkFor(rec,tRendered);con` &&
+             `st response=state.responseData;const sFront=response?.S_FRONT;const keepPayloads=isRecordingPayloads();const reqBytes=measureRequest(ctx,state.oBody);const respBytes=net?.bytes??null;pushRecord(rec,{t` &&
+             `s:(new Date).toISOString(),event:state.oBody?.S_FRONT?.EVENT||"",idSent:state.oBody?.S_FRONT?.ID||"",idReceived:sFront?.ID||"",app:sFront?.APP||"",reqBytes,respBytes,respPayloadBytes:keepPayloads&&res` &&
+             `pBytes===null?measureResponse(response):null,backendMs:net?Math.round(net.end-net.start):null,renderMs:net?Math.round(tRendered-net.end):null,totalMs:net?Math.round(tRendered-net.start):null,viewCount` &&
+             `:Object.keys(sFront?.VIEWS||{}).length,actionCount:sFront?.ACTIONS?.length||0,messages:extractMessages(response),rendered:true,request:keepPayloads?state.oBody:null,response:keepPayloads?response:null` &&
+             `});flushStaleUnpaired(rec)}catch(e){Lib.logError("DevTools Recorder: onAfterRendering failed",e)}}function withoutPayloads(record){const copy={...record};delete copy.request;delete copy.response;delet` &&
+             `e copy.respPayloadBytes;return copy}function persist(rec){const slim=rec.records.slice(-RELOAD_MAX_RECORDS).map(record=>({...withoutPayloads(record),previousLoad:true}));Persist.saveList(RELOAD_KEY,sl` &&
+             `im)}function restore(rec){const stored=Persist.takeList(RELOAD_KEY);if(!stored.length)return;rec.records=stored.slice(-RELOAD_MAX_RECORDS);rec.nextSeq=(rec.records[rec.records.length-1]?.seq||0)+1}fun` &&
+             `ction install(ctx){if(!ctx?.devtools||recorderOf(ctx))return;const rec=createRecorder();ctx.devtools.recorder=rec;restore(rec);rec.afterRenderingHook=()=>onAfterRendering(ctx);Lib.registerCallback(ctx` &&
+             `,"onAfterRendering",rec.afterRenderingHook);rec.onPageHide=()=>{if(ctx.state?.errorDetailsHidden===true)return;try{sweepEntries(ctx,rec);for(const entry of rec.unpaired.splice(0))pushUnrendered(rec,en` &&
+             `try)}catch(e){Lib.logError("DevTools Recorder: flushing on pagehide failed",e)}persist(rec)};window.addEventListener("pagehide",rec.onPageHide);if(typeof PerformanceObserver==="undefined")return;try{r` &&
+             `ec.observer=new PerformanceObserver(list=>{const url=backendUrl(ctx);if(!url)return;for(const entry of list.getEntries()){if(entry.name===url)acceptEntry(rec,entry)}});rec.observer.observe({type:"reso` &&
+             `urce",buffered:true})}catch{rec.observer=null}}function uninstall(ctx){const rec=recorderOf(ctx);if(!rec)return;ctx.devtools.recorder=null;Lib.unregisterCallback(ctx,"onAfterRendering",rec.afterRender` &&
+             `ingHook);rec.afterRenderingHook=null;if(rec.onPageHide){window.removeEventListener("pagehide",rec.onPageHide);rec.onPageHide=null}if(rec.observer){try{rec.observer.disconnect()}catch{}rec.observer=nul` &&
+             `l}}function getRecords(ctx){const rec=recorderOf(ctx);if(!rec)return[];flushStaleUnpaired(rec);return rec.records}function payloadBytes(ctx){return recorderOf(ctx)?.payloadBytes||0}function displayedX` &&
+             `ml(response,slotKey){const xml=response?.S_FRONT?.VIEWS?.[slotKey]?.XML;return typeof xml==="string"?xml:""}return{install,uninstall,getRecords,isRecordingPayloads,setRecordingPayloads,extractMessages` &&
+             `,displayedXml,withoutPayloads,payloadBytes,MAX_RECORDS,PAYLOAD_BUDGET_BYTES,_internals:{MAX_RECORDS,PAYLOAD_BUDGET_BYTES,PAYLOAD_FLAG_KEY}}});` && |\n| &&
              `` && |\n| &&
              `},` && |\n| &&
              `      "z2ui5/manifest.json": '{  "_version": "1.65.0",  "sap.app": {    "id": "z2ui5",    "type": "application",    "applicationVersion": {      "version": "0.0.1"    },    "title": "abap2UI5",    "de` &&
@@ -12048,11 +12179,11 @@ CLASS z2ui5_cl_ui5f_bundle IMPLEMENTATION.
              `     "type": "JSON"      }    }  },  "sap.ui": {    "technology": "UI5",    "deviceTypes": {      "desktop": true,      "tablet": true,      "phone": true    }  },  "sap.ui5": {    "flexEnabled": fals` &&
              `e,    "dependencies": {      "minUI5Version": "1.71.0",      "libs": {        "sap.m": {},        "sap.ui.core": {}      }    },    "contentDensities": {      "compact": true,      "cozy": true    }, ` &&
              `   "services": {      "ShellUIService": {        "factoryName": "sap.ushell.ui5service.ShellUIService",        "lazy": true      }    },    "rootView": {      "viewName": "z2ui5.view.App",      "type"` &&
-             `: "XML",      "async": true,      "id": "App"    },    "resourceRoots": {      "z2ui5_cci": "../z2ui5_cci/",      "z2ui5_ccc": "../z2ui5_ccc/"    }  }}',` && |\n| &&
+             `: "XML",      "async": true,      "id": "App"    },    "resourceRoots": {      "z2ui5_cci": "../z2ui5_cci/",      "z2ui5_ccc": "../z2ui5_ccc/"    }  }}',` && |\n|.
+    result = result &&
              `      "z2ui5/model/clipboard.js": function(){sap.ui.define(["sap/base/strings/formatMessage"],formatMessage=>{"use strict";const pathsByColumn=new WeakMap;function bindingPaths(column,bindings){const ` &&
              `key=String(bindings);const cached=pathsByColumn.get(column);if(cached?.key===key)return cached.paths;const paths=key.split(",").map(path=>path.trim()).filter(Boolean);pathsByColumn.set(column,{key,pat` &&
-             `hs});return paths}function toCellValue(v){return v===undefined||v===null?"":v}function escapeHtml(v){const text=String(v);if(!/[&<>"']/.test(text))return text;return text.replace(/&/g,"&amp;").replace`.
-    result = result &&
+             `hs});return paths}function toCellValue(v){return v===undefined||v===null?"":v}function escapeHtml(v){const text=String(v);if(!/[&<>"']/.test(text))return text;return text.replace(/&/g,"&amp;").replace` &&
              `(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function contextOf(oContextOrRow){if(!oContextOrRow)return null;if(typeof oContextOrRow.getBindingContext==="function"){` &&
              `return oContextOrRow.getBindingContext()||null}if(typeof oContextOrRow.getProperty==="function")return oContextOrRow;return null}return{extractData(oContextOrRow,oColumn,bIncludeHtmlMimeType){const sB` &&
              `indings=oColumn&&typeof oColumn.data==="function"?oColumn.data("bindings"):null;if(!sBindings)return undefined;const oContext=contextOf(oContextOrRow);const aCellData=bindingPaths(oColumn,sBindings).m` &&
@@ -17482,11 +17613,20 @@ delta_apply_field( EXPORTING io_delta    = io_delta
               EXPORTING
                 val = |MODEL_VALUE_REFUSED - '{ lv_value }' is no timestamp the model can read (only Z and +hh:mm offsets)|.
           ENDIF.
+          lv_ts = instant_fraction( iv_value = lv_value
+                                    iv_stamp = lv_ts ).
           <comp> = lv_ts.
           " rounded up: the target has no decimals - take the whole second
           IF <comp> > lv_ts.
             <comp> = trunc( lv_ts ).
           ENDIF.
+          RETURN.
+        ENDIF.
+        " a number with an exponent is read through a decimal float - an
+        " overflow raises here and is the cell's refusal like any other
+        IF packed_exponent_apply( io_json = io_delta
+                                  iv_path = iv_path
+                                  ir_comp = ir_comp ) = abap_true.
           RETURN.
         ENDIF.
 
@@ -17540,6 +17680,28 @@ delta_apply_field( EXPORTING io_delta    = io_delta
 
   ENDMETHOD.
 
+  METHOD instant_fraction.
+
+    result = iv_stamp.
+    DATA lv_rest TYPE string.
+    lv_rest = substring( val = iv_value
+                               off = 19 ).
+    IF lv_rest IS INITIAL OR lv_rest(1) <> `.`.
+      RETURN.
+    ENDIF.
+    " the point and seven digits - what stands behind them the type has no
+    " place for. A shorter fraction may still carry its Z
+    lv_rest = substring_before( val = |{ lv_rest }Z|
+                                sub = `Z` ).
+    IF strlen( lv_rest ) > 8.
+      lv_rest = lv_rest(8).
+    ENDIF.
+    DATA lv_fraction TYPE timestampl.
+    lv_fraction = |0{ lv_rest }|.
+    result = trunc( iv_stamp ) + lv_fraction.
+
+  ENDMETHOD.
+
   METHOD date_time_digits.
 
     " Only an empty field or its blank wire representation clears a
@@ -17574,6 +17736,29 @@ delta_apply_field( EXPORTING io_delta    = io_delta
       RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
         EXPORTING val = |MODEL_VALUE_REFUSED - '{ iv_value }' is no valid time|.
     ENDIF.
+
+  ENDMETHOD.
+
+  METHOD check_date_time_held.
+
+    FIELD-SYMBOLS <comp> TYPE any.
+    DATA lv_held TYPE string.
+    DATA lv_wire TYPE string.
+    ASSIGN ir_comp->* TO <comp>.
+    lv_held = <comp>.
+    IF lv_held CN `0123456789`.
+      RETURN.
+    ENDIF.
+    IF iv_type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_date.
+      IF strlen( lv_held ) = 8.
+        lv_wire = |{ lv_held(4) }-{ lv_held+4(2) }-{ lv_held+6(2) }|.
+      ENDIF.
+    ELSEIF strlen( lv_held ) = 6.
+      lv_wire = |{ lv_held(2) }:{ lv_held+2(2) }:{ lv_held+4(2) }|.
+    ENDIF.
+    DATA temp18 TYPE xsdboolean.
+    temp18 = boolc( lv_wire IS NOT INITIAL AND iv_value = lv_wire ).
+    result = temp18.
 
   ENDMETHOD.
 
@@ -17822,10 +18007,10 @@ delta_apply_field( EXPORTING io_delta    = io_delta
        AND iv_type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
       RETURN.
     ENDIF.
-    DATA temp18 TYPE xsdboolean.
-    temp18 = boolc( iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-object
+    DATA temp19 TYPE xsdboolean.
+    temp19 = boolc( iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-object
 AND iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-array ).
-    result = temp18.
+    result = temp19.
 
   ENDMETHOD.
 
@@ -17968,8 +18153,26 @@ AND iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-array ).
                                     ir_ref      = ir_ref
                                     iv_keep     = abap_true
                           CHANGING  ct_col_kind = lt_col_kind ).
-    io_json->to_abap( EXPORTING iv_corresponding = abap_true
-                      IMPORTING ev_container     = <val> ).
+    DATA lv_namespaced TYPE abap_bool.
+    lv_namespaced = z2ui5_cl_ui5_util_context=>rtti_check_namespaced( ir_ref ).
+    DATA li_plain LIKE io_json.
+    li_plain = io_json.
+    IF lv_namespaced = abap_true.
+      DATA lt_keyed TYPE string_table.
+      json_ns_keyed_paths( EXPORTING io_json = io_json
+                                     iv_path = ``
+                                     ir_ref  = ir_ref
+                           CHANGING  ct_path = lt_keyed ).
+      IF lt_keyed IS NOT INITIAL.
+        li_plain = io_json->clone( ).
+        DATA lv_keyed LIKE LINE OF lt_keyed.
+        LOOP AT lt_keyed INTO lv_keyed.
+          li_plain->delete( lv_keyed ).
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+    li_plain->to_abap( EXPORTING iv_corresponding = abap_true
+                       IMPORTING ev_container     = <val> ).
     " the references to_abap( ) cleared with the rest of the target
     DATA temp114 LIKE LINE OF lt_keep.
     DATA lr_keep LIKE REF TO temp114.
@@ -17982,7 +18185,7 @@ AND iv_node_type <> z2ui5_if_ui5_ajs_types=>node_type-array ).
     " writes `/ABC/FIELD` as member FIELD of an object ABC (json_ns_text):
     " to_abap skips that object and leaves the component initial. Filled
     " here - only for a type that has such a component at all
-    IF z2ui5_cl_ui5_util_context=>rtti_check_namespaced( ir_ref ) = abap_true.
+    IF lv_namespaced = abap_true.
       json_ns_to_abap( io_json = io_json
                        iv_path = ``
                        ir_ref  = ir_ref ).
@@ -18112,6 +18315,12 @@ json_to_abap_member( io_json      = io_json
         IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-string.
           RETURN.
         ENDIF.
+        " what the field already holds is no edit and is not judged
+        IF check_date_time_held( iv_value     = io_json->get_string( iv_path )
+                                 ir_comp      = ir_comp
+                                 iv_type_kind = iv_type_kind ) = abap_true.
+          RETURN.
+        ENDIF.
         DATA lv_digits TYPE string.
         lv_digits = date_time_digits( iv_value     = io_json->get_string( iv_path )
                                             iv_type_kind = iv_type_kind ).
@@ -18131,6 +18340,9 @@ json_to_abap_member( io_json      = io_json
         json_to_abap_instant( io_json = io_json
                               iv_path = iv_path
                               ir_comp = ir_comp ).
+        json_to_abap_exponent( io_json = io_json
+                               iv_path = iv_path
+                               ir_comp = ir_comp ).
 
       WHEN c_type_kind_char
           OR z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_num.
@@ -18162,9 +18374,9 @@ json_to_abap_member( io_json      = io_json
     ENDIF.
     DATA temp117 TYPE REF TO cl_abap_tabledescr.
     temp117 ?= lo_type.
-    DATA temp19 TYPE xsdboolean.
-    temp19 = boolc( temp117->table_kind = cl_abap_tabledescr=>tablekind_sorted ).
-    result = temp19.
+    DATA temp20 TYPE xsdboolean.
+    temp20 = boolc( temp117->table_kind = cl_abap_tabledescr=>tablekind_sorted ).
+    result = temp20.
 
   ENDMETHOD.
 
@@ -18190,11 +18402,71 @@ json_to_abap_member( io_json      = io_json
     " the target to_abap( ) is about to fill anyway
     FIELD-SYMBOLS <comp> TYPE any.
     ASSIGN ir_comp->* TO <comp>.
+    lv_ts = instant_fraction( iv_value = lv_instant
+                              iv_stamp = lv_ts ).
     <comp> = lv_ts.
     IF <comp> <> lv_ts.
       io_json->set_string( iv_path = iv_path
                            iv_val  = |{ lv_instant(19) }Z| ).
+    ELSE.
+      " as the number it is: read as a text again it would lose the last
+      " digit of the fraction (instant_fraction)
+      io_json->set( iv_path      = iv_path
+                    iv_val       = |{ lv_ts }|
+                    iv_node_type = z2ui5_if_ui5_ajs_types=>node_type-number ).
     ENDIF.
+
+  ENDMETHOD.
+
+  METHOD json_to_abap_exponent.
+
+    " read the way a cell is (delta_apply_scalar), into the target
+    " to_abap( ) is about to fill anyway or the scratch line of a table,
+    " and handed on in the notation a packed field takes from a text. What
+    " does not convert - a number the field has no room for - is
+    " to_abap( )'s to refuse
+    FIELD-SYMBOLS <comp> TYPE any.
+    TRY.
+        IF packed_exponent_apply( io_json = io_json
+                                  iv_path = iv_path
+                                  ir_comp = ir_comp ) = abap_false.
+          RETURN.
+        ENDIF.
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    ASSIGN ir_comp->* TO <comp>.
+    io_json->set( iv_path      = iv_path
+                  iv_val       = |{ <comp> }|
+                  iv_node_type = z2ui5_if_ui5_ajs_types=>node_type-number ).
+
+  ENDMETHOD.
+
+  METHOD packed_exponent_apply.
+
+    " A number with an exponent is what JSON.stringify( ) writes below 1e-6
+    " and from 1e21 on (`5e-7`, `1e+21`), so what a small factor comes back
+    " as. By the conversion rules a packed field takes mathematical and
+    " commercial notation from a text and no scientific one
+    " (CX_SY_CONVERSION_NO_NUMBER, the value refused - read from the rules,
+    " the transpiled runtime converts it); a decimal float takes all three
+    " and converts into the field with the rounding and the overflow check
+    " of any number. Only a JSON number: a text somebody typed (`1e5` in an
+    " Input) stays what it was, for the field to judge
+    IF io_json->get_node_type( iv_path ) <> z2ui5_if_ui5_ajs_types=>node_type-number.
+      RETURN.
+    ENDIF.
+    DATA lv_number TYPE string.
+    lv_number = io_json->get_string( iv_path ).
+    IF lv_number NA `eE`.
+      RETURN.
+    ENDIF.
+    FIELD-SYMBOLS <comp> TYPE any.
+    DATA lv_dec TYPE decfloat34.
+    ASSIGN ir_comp->* TO <comp>.
+    lv_dec = lv_number.
+    <comp> = lv_dec.
+    result = abap_true.
 
   ENDMETHOD.
 
@@ -18332,6 +18604,75 @@ json_ns_to_abap( io_json = io_json
 
   ENDMETHOD.
 
+  METHOD json_ns_keyed_paths.
+
+    FIELD-SYMBOLS <val>  TYPE any.
+    FIELD-SYMBOLS <comp> TYPE any.
+    FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
+    DATA lr_line TYPE REF TO data.
+    ASSIGN ir_ref->* TO <val>.
+
+    CASE io_json->get_node_type( iv_path ).
+
+      WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
+        IF z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> )
+            <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
+          RETURN.
+        ENDIF.
+        IF z2ui5_cl_ui5_util_context=>rtti_check_table_standard( ir_ref ) = abap_false.
+          INSERT iv_path INTO TABLE ct_path.
+          RETURN.
+        ENDIF.
+        ASSIGN ir_ref->* TO <tab>.
+        CREATE DATA lr_line LIKE LINE OF <tab>.
+        DATA lt_item TYPE string_table.
+        lt_item = io_json->members( iv_path ).
+        DATA lv_item LIKE LINE OF lt_item.
+        LOOP AT lt_item INTO lv_item.
+          json_ns_keyed_paths( EXPORTING io_json = io_json
+                                         iv_path = |{ iv_path }/{ lv_item }|
+                                         ir_ref  = lr_line
+                               CHANGING  ct_path = ct_path ).
+        ENDLOOP.
+
+      WHEN z2ui5_if_ui5_ajs_types=>node_type-object.
+        DATA lv_kind TYPE string.
+        lv_kind = z2ui5_cl_ui5_util_context=>rtti_get_type_kind( <val> ).
+        IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+            AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2.
+          RETURN.
+        ENDIF.
+        " the components json_ns_to_abap_struc goes down into - what is
+        " below a namespaced one has a json_to_abap( ) of its own there
+        DATA lt_comp TYPE abap_component_tab.
+        lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
+        DATA temp122 LIKE LINE OF lt_comp.
+        DATA lr_comp LIKE REF TO temp122.
+        LOOP AT lt_comp REFERENCE INTO lr_comp.
+          IF lr_comp->name CS `/`
+              OR lr_comp->type->kind = z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem
+              OR lr_comp->type->kind = z2ui5_cl_ui5_util_context=>cv_typedescr_kind_ref.
+            CONTINUE.
+          ENDIF.
+          ASSIGN COMPONENT lr_comp->name OF STRUCTURE <val> TO <comp>.
+          DATA temp123 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp123.
+IF sy-subrc <> 0
+              OR z2ui5_cl_ui5_util_context=>rtti_check_namespaced( temp123 ) = abap_false.
+            CONTINUE.
+          ENDIF.
+          DATA temp124 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp124.
+json_ns_keyed_paths( EXPORTING io_json = io_json
+                                         iv_path = |{ iv_path }/{ lr_comp->name }|
+                                         ir_ref  = temp124
+                               CHANGING  ct_path = ct_path ).
+        ENDLOOP.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
   METHOD json_ns_to_abap_keyed.
 
     FIELD-SYMBOLS <tab>  TYPE ANY TABLE.
@@ -18356,16 +18697,19 @@ json_ns_to_abap( io_json = io_json
     IF iv_path IS NOT INITIAL.
       li_array = io_json->slice( iv_path ).
     ENDIF.
-    li_array->to_abap( EXPORTING iv_corresponding = abap_true
-                       IMPORTING ev_container     = <rows> ).
-    json_ns_to_abap( io_json = li_array
-                     iv_path = ``
-                     ir_ref  = lr_rows ).
+    json_to_abap( io_json = li_array
+                  ir_ref  = lr_rows ).
 
     CLEAR <tab>.
     FIELD-SYMBOLS <row> TYPE ANY.
     LOOP AT <rows> ASSIGNING <row>.
       INSERT <row> INTO TABLE <tab>.
+      IF sy-subrc <> 0.
+        " refused as to_abap( ) refuses it - the old value stands, traced
+        RAISE EXCEPTION TYPE z2ui5_cx_ui5_util_error
+          EXPORTING
+            val = `MODEL_VALUE_REFUSED - two rows with the same unique key`.
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -18378,8 +18722,8 @@ json_ns_to_abap( io_json = io_json
 
     DATA lt_comp TYPE abap_component_tab.
     lt_comp = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( <val> ).
-    DATA temp122 LIKE LINE OF lt_comp.
-    DATA lr_comp LIKE REF TO temp122.
+    DATA temp125 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp125.
     LOOP AT lt_comp REFERENCE INTO lr_comp.
       ASSIGN COMPONENT lr_comp->name OF STRUCTURE <val> TO <comp>.
       IF sy-subrc <> 0.
@@ -18395,17 +18739,17 @@ json_ns_to_abap( io_json = io_json
         " namespaced one further down
         DATA lv_sub TYPE string.
         lv_sub = |{ iv_path }/{ lr_comp->name }|.
-        DATA temp123 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp123.
+        DATA temp126 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp126.
 IF lr_comp->type->kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem
             AND lr_comp->type->kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_ref
             AND io_json->exists( lv_sub ) = abap_true
-            AND z2ui5_cl_ui5_util_context=>rtti_check_namespaced( temp123 ) = abap_true.
-          DATA temp124 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp124.
+            AND z2ui5_cl_ui5_util_context=>rtti_check_namespaced( temp126 ) = abap_true.
+          DATA temp127 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp127.
 json_ns_to_abap( io_json = io_json
                            iv_path = lv_sub
-                           ir_ref  = temp124 ).
+                           ir_ref  = temp127 ).
         ENDIF.
         CONTINUE.
       ENDIF.
@@ -18423,17 +18767,17 @@ json_ns_to_abap( io_json = io_json
       " component the object does not carry
       IF lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-object
           OR lv_node_type = z2ui5_if_ui5_ajs_types=>node_type-array.
-        DATA temp125 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp125.
+        DATA temp128 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp128.
 json_to_abap( io_json = io_json->slice( lv_sub )
-                      ir_ref  = temp125 ).
+                      ir_ref  = temp128 ).
       ELSEIF lv_node_type IS NOT INITIAL.
-        DATA temp126 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp126.
+        DATA temp129 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp129.
 scalar_apply( io_model     = io_json
                       iv_path      = lv_sub
                       iv_node_type = lv_node_type
-                      ir_ref       = temp126 ).
+                      ir_ref       = temp129 ).
       ENDIF.
     ENDLOOP.
 
@@ -18453,11 +18797,11 @@ scalar_apply( io_model     = io_json
     " delta_apply_field). The refused value is quoted when the node carries
     " one - a scalar does; an object, an array and the table node of a
     " delta path do not, so the entry names the attribute alone there
-    DATA temp127 TYPE z2ui5_if_client=>ty_s_model_skip.
-    CLEAR temp127.
-    temp127-name = iv_name.
-    DATA ls_skip LIKE temp127.
-    ls_skip = temp127.
+    DATA temp130 TYPE z2ui5_if_client=>ty_s_model_skip.
+    CLEAR temp130.
+    temp130-name = iv_name.
+    DATA ls_skip LIKE temp130.
+    ls_skip = temp130.
     TRY.
         ls_skip-value = io_model->get_string( iv_path ).
       CATCH cx_root ##NO_HANDLER.
@@ -18473,24 +18817,75 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
 
     mo_model = model.
     mt_attri = model->mt_attri.
-    mo_app   = model->mo_app.
 
   ENDMETHOD.
 
   METHOD main_attri_db_load.
 
+    " asked before the payloads: a reference bound by now belongs to a live
+    " instance (main_attri_db_load_resolve says why it is the newer state)
+    DATA lt_live TYPE string_table.
+    lt_live = shared_refs_bound( ).
+
     main_attri_db_load_resolve( ).
 
-    DATA temp128 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp128.
+    DATA temp131 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp131.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS NOT INITIAL.
       CASE lr_attri->type_kind.
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
           main_attri_db_load_table( lr_attri ).
         WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-          main_attri_db_load_dref( lr_attri ).
+          IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_false.
+            main_attri_db_load_dref( lr_attri ).
+          ENDIF.
       ENDCASE.
+    ENDLOOP.
+
+    " a reference that shares an ANONYMOUS object with another one names
+    " `<owner>->*` (z2ui5_cl_ui5_srv_model=>entry_refs_pair_shared), and is
+    " pointed at that object last: the owner has its object back from the
+    " payload by now, and when the way to the owner leads through an alias
+    " of the loop above, that alias points at its own owner again. Not on a
+    " live instance, whose references still point where the callee left
+    " them: one it gave an object of its own would lose that object
+    LOOP AT mt_attri->* REFERENCE INTO lr_attri          "#EC CI_SORTSEQ
+         WHERE name_ref IS NOT INITIAL
+               AND type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+      DATA temp132 LIKE sy-subrc.
+      READ TABLE lt_live WITH KEY table_line = lr_attri->name TRANSPORTING NO FIELDS.
+      temp132 = sy-subrc.
+      IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_true
+          AND NOT temp132 = 0. "#EC CI_SORTSEQ
+        main_attri_db_load_dref( lr_attri ).
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD shared_refs_bound.
+
+    FIELD-SYMBOLS <ref> TYPE any.
+
+    DATA temp133 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp133.
+    LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
+         WHERE name_ref IS NOT INITIAL
+               AND type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+      IF mo_model->check_alias_capable( lr_attri->name_ref ) = abap_false.
+        CONTINUE.
+      ENDIF.
+      TRY.
+          DATA lr_ref TYPE REF TO data.
+          lr_ref = mo_model->attri_get_val_ref( lr_attri->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_ref->* TO <ref>.
+      IF <ref> IS NOT INITIAL.
+        INSERT lr_attri->name INTO TABLE result.
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -18503,8 +18898,8 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " (attri_get_val_ref). Visiting every row without an owner would cost
     " a dynamic ASSIGN and an RTTI call each, only to rebuild a descriptor
     " the prefilter does not read.
-    DATA temp129 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp129.
+    DATA temp134 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp134.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS INITIAL
                AND srtti_data IS NOT INITIAL.
@@ -18675,8 +19070,10 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     " every bound row, and the chain of parents above it: the method used
     " to look one level down only, while its promise (and the restore that
     " decides on it) is about every dissolved child
-    DATA temp130 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp130.
+    DATA lv_object TYPE string.
+    lv_object = |{ iv_name }->*|.
+    DATA temp135 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp135.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE bind = abap_true.
       DATA lv_name LIKE lr_attri->name.
@@ -18691,6 +19088,13 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
              WITH TABLE KEY name = lv_name.
         IF sy-subrc <> 0.
           EXIT.
+        ENDIF.
+        " ...or a row of that chain reads the object iv_name OWNS: the
+        " `->*` row of a table alias, a reference that shares the object
+        " of this one - both name `<owner>->*`
+        IF lr_up->name_ref = lv_object.
+          result = abap_true.
+          RETURN.
         ENDIF.
         lv_name = lr_up->name_parent.
       ENDWHILE.
@@ -18737,15 +19141,15 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " IS ASSIGNED, not sy-subrc, after a dynamic ASSIGN (#1937); the symbols
-    " are declared in this method, so a failed ASSIGN leaves them unassigned
-    DATA lv_parent_path TYPE string.
-    lv_parent_path = |MO_APP->{ lr_attri_parent->name }|.
-    FIELD-SYMBOLS <parent_ref> TYPE any.
-    ASSIGN (lv_parent_path) TO <parent_ref>.
-    IF <parent_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
+    " through the model's own resolution - see main_attri_db_load_dref
+    DATA lr_parent TYPE REF TO data.
+    TRY.
+        lr_parent = mo_model->attri_get_val_ref( lr_attri_parent->name ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    FIELD-SYMBOLS <parent_ref> TYPE data.
+    ASSIGN lr_parent->* TO <parent_ref>.
 
     " the owner's data object itself - the reference attri_get_val_ref
     " answered points at it already. A down-cast: the parent may be a typed
@@ -18770,30 +19174,44 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " IS ASSIGNED, not sy-subrc - see main_attri_db_load_table
-    DATA lv_source_path TYPE string.
-    lv_source_path = |MO_APP->{ ir_attri->name_ref }|.
-    FIELD-SYMBOLS <source_ref> TYPE any.
-    ASSIGN (lv_source_path) TO <source_ref>.
-    IF <source_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
-
-    DATA lv_target_path TYPE string.
-    lv_target_path = |MO_APP->{ ir_attri->name }|.
-    FIELD-SYMBOLS <parent_ref> TYPE any.
-    ASSIGN (lv_target_path) TO <parent_ref>.
-    IF <parent_ref> IS NOT ASSIGNED.
-      RETURN.
-    ENDIF.
-    " through a REF TO data variable, then by down-cast: REF #( ) straight
-    " into the field symbol TYPE any (the dynamic ASSIGN above) has no type
-    " to infer the reference from - a system refuses that with "Unexpected
-    " operator REF", abaplint's check_syntax too (2.120.125) - and the
-    " attribute may be typed (REF TO ty_t_head), see main_attri_reattach
+    " both ends through the model's own resolution: a path that leads over
+    " an interface-typed object reference has no address for a plain
+    " dynamic ASSIGN on a system (attri_walk_hops), and a reference left
+    " unbound for that reason would be worse than the copy it replaced. An
+    " end that cannot be reached is skipped, as in main_attri_db_load_table
     DATA lr_source TYPE REF TO data.
-    GET REFERENCE OF <source_ref> INTO lr_source.
-    <parent_ref> ?= lr_source.
+    DATA lr_target TYPE REF TO data.
+    FIELD-SYMBOLS <source_ref> TYPE any.
+    FIELD-SYMBOLS <parent_ref> TYPE any.
+    FIELD-SYMBOLS <copy>       TYPE any.
+    TRY.
+        lr_source = mo_model->attri_get_val_ref( ir_attri->name_ref ).
+        lr_target = mo_model->attri_get_val_ref( ir_attri->name ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+    ASSIGN lr_source->* TO <source_ref>.
+    ASSIGN lr_target->* TO <parent_ref>.
+
+    " by down-cast: the attribute may be typed (REF TO ty_t_head), see
+    " main_attri_reattach
+    TRY.
+        <parent_ref> ?= lr_source.
+      CATCH cx_sy_move_cast_error.
+        " a TYPED reference that shares the object of a generic one: the
+        " owner's object came from the payload with a type of its own
+        " (attri_srtti_parse_into), which a system does not cast onto the
+        " declared one. The value then, in an object of the declared type -
+        " the state before the two were paired, and no failed restore
+        DATA lr_copy TYPE REF TO data.
+        lr_copy = z2ui5_cl_ui5_util_context=>rtti_create_data_by_ref_type( <parent_ref> ).
+        IF lr_copy IS NOT BOUND.
+          RETURN.
+        ENDIF.
+        ASSIGN lr_copy->* TO <copy>.
+        <copy> = <source_ref>.
+        <parent_ref> ?= lr_copy.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -18818,19 +19236,22 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
     FIELD-SYMBOLS <dref>      TYPE any.
     FIELD-SYMBOLS <val_deref> TYPE any.
 
-    DATA temp131 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp131.
+    DATA temp136 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp136.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
 
-      DATA lv_path_dref TYPE string.
-      lv_path_dref = |MO_APP->{ lr_attri->name }|.
-      " UNASSIGN + IS ASSIGNED, not sy-subrc - see main_attri_reattach
-      UNASSIGN <dref>.
-      ASSIGN (lv_path_dref) TO <dref>.
-      IF <dref> IS NOT ASSIGNED.
-        CONTINUE.
-      ENDIF.
+      " through the model's own resolution: behind an interface-typed object
+      " reference a plain dynamic ASSIGN finds no attribute of the class
+      " (attri_walk_hops) - the reference was then skipped here, went into
+      " the asXML as it is and failed there (APP_SERIALIZATION_ERROR)
+      TRY.
+          DATA lr_dref_var TYPE REF TO data.
+          lr_dref_var = mo_model->attri_get_val_ref( lr_attri->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_dref_var->* TO <dref>.
       " never this row table itself: a public object attribute of the app
       " can lead the dissolve walk back to the container (diss_oref skips
       " the client for that reason), and detaching THIS reference writes an
@@ -18839,12 +19260,12 @@ CLASS z2ui5_cl_ui5_srv_model_db IMPLEMENTATION.
       IF <dref> = mt_attri.
         CONTINUE.
       ENDIF.
-      DATA temp132 TYPE REF TO data.
-GET REFERENCE OF <dref> INTO temp132.
+      DATA temp137 TYPE REF TO data.
+GET REFERENCE OF <dref> INTO temp137.
 DATA temp8 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
 CLEAR temp8.
 temp8-name = lr_attri->name.
-temp8-ref = temp132.
+temp8-ref = temp137.
 INSERT temp8 INTO TABLE lt_dref.
 
       IF dref_check_payload( ir_attri = lr_attri
@@ -18910,19 +19331,19 @@ INSERT temp8 INTO TABLE lt_dref.
     " and clearing the target itself is unnecessary. The reference is kept
     " aside for main_attri_reattach - the live instance gets the same
     " object back instead of a parsed copy
-    DATA temp133 LIKE LINE OF lt_dref.
-    DATA lr_dref LIKE REF TO temp133.
+    DATA temp138 LIKE LINE OF lt_dref.
+    DATA lr_dref LIKE REF TO temp138.
     LOOP AT lt_dref REFERENCE INTO lr_dref.
       ASSIGN lr_dref->ref->* TO <dref>.
       " only a bound reference is written: an initial one has nothing to
       " detach, and a READ-ONLY one that check_raise_read_only let through
       " for being initial must not be written at all
       IF <dref> IS BOUND.
-        DATA temp134 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
-        CLEAR temp134.
-        temp134-name = lr_dref->name.
-        temp134-ref = <dref>.
-        INSERT temp134 INTO TABLE mo_model->mt_detached.
+        DATA temp139 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
+        CLEAR temp139.
+        temp139-name = lr_dref->name.
+        temp139-ref = <dref>.
+        INSERT temp139 INTO TABLE mo_model->mt_detached.
         CLEAR <dref>.
       ENDIF.
     ENDLOOP.
@@ -18963,8 +19384,8 @@ INSERT temp8 INTO TABLE lt_dref.
     " load cannot use - dissolve_run resolves the descriptor of a row
     " afresh from the live attribute when it needs one, and everything the
     " search compares travels as text (type_name, type_kind, kind)
-    DATA temp135 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp135.
+    DATA temp140 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp140.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri.
       IF check_attri_stored( lr_attri ) = abap_false.
         CONTINUE.
@@ -19010,20 +19431,17 @@ INSERT temp8 INTO TABLE lt_dref.
 
     FIELD-SYMBOLS <dref> TYPE any.
 
-    DATA temp136 LIKE LINE OF mo_model->mt_detached.
-    DATA lr_detached LIKE REF TO temp136.
+    DATA temp141 LIKE LINE OF mo_model->mt_detached.
+    DATA lr_detached LIKE REF TO temp141.
     LOOP AT mo_model->mt_detached REFERENCE INTO lr_detached.
-      DATA lv_path TYPE string.
-      lv_path = |MO_APP->{ lr_detached->name }|.
-      " IS ASSIGNED after an UNASSIGN, not sy-subrc: a successful dynamic
-      " ASSIGN does not reset sy-subrc on every release (#1937), and inside
-      " this loop the symbol still points at the previous row's reference
-      " when the ASSIGN fails - see attri_get_val_ref
-      UNASSIGN <dref>.
-      ASSIGN (lv_path) TO <dref>.
-      IF <dref> IS NOT ASSIGNED.
-        CONTINUE.
-      ENDIF.
+      " the way the save reached it - see main_attri_db_save_srtti
+      TRY.
+          DATA lr_dref_var TYPE REF TO data.
+          lr_dref_var = mo_model->attri_get_val_ref( lr_detached->name ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+      ASSIGN lr_dref_var->* TO <dref>.
       " a down-cast, not a MOVE: the row keeps the reference as REF TO data,
       " the attribute is typed (REF TO string, REF TO ty_t_head, ...). On a
       " system `=` between two data references of different static types is
@@ -19035,8 +19453,8 @@ INSERT temp8 INTO TABLE lt_dref.
 
     " the payloads served their purpose in the draft; on the live rows they
     " would only be stale by the next save, which writes them again
-    DATA temp137 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp137.
+    DATA temp142 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp142.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE srtti_data IS NOT INITIAL.
       CLEAR: lr_attri->srtti_data, lr_attri->srtti_type.
@@ -19073,17 +19491,17 @@ INSERT temp8 INTO TABLE lt_dref.
 
     " a payload only for a reference that OWNS its target - an alias
     " (name_ref) is pointed at its owner again on the load
-    DATA temp20 TYPE xsdboolean.
-    temp20 = boolc( ir_attri->name_ref IS INITIAL ).
-    result = temp20.
+    DATA temp21 TYPE xsdboolean.
+    temp21 = boolc( ir_attri->name_ref IS INITIAL ).
+    result = temp21.
 
   ENDMETHOD.
 
   METHOD check_raise_read_only.
 
     FIELD-SYMBOLS <dref> TYPE any.
-    DATA temp138 LIKE LINE OF it_dref.
-    DATA lr_dref LIKE REF TO temp138.
+    DATA temp143 LIKE LINE OF it_dref.
+    DATA lr_dref LIKE REF TO temp143.
     LOOP AT it_dref REFERENCE INTO lr_dref.
       " an initial reference is not written by the detach's CLEAR either
       " (the reattach has nothing to put back) - an app with a READ-ONLY
@@ -19138,11 +19556,11 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     IF sy-subrc = 0.
       lr_idx->ref = ir_ref.
     ELSE.
-      DATA temp139 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
-      CLEAR temp139.
-      temp139-name = iv_name.
-      temp139-ref = ir_ref.
-      INSERT temp139 INTO TABLE mt_ref_idx.
+      DATA temp144 TYPE z2ui5_cl_ui5_srv_model=>ty_s_ref_idx.
+      CLEAR temp144.
+      temp144-name = iv_name.
+      temp144-ref = ir_ref.
+      INSERT temp144 INTO TABLE mt_ref_idx.
     ENDIF.
 
   ENDMETHOD.
@@ -19260,8 +19678,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     " app that re-pointed the reference since is caught here, and the scan
     " below then decides as if there had been no index. A sequential scan
     " on purpose - see ty_t_ref_idx for the key the runtime refuses
-    DATA temp140 LIKE LINE OF mt_ref_idx.
-    DATA lr_idx LIKE REF TO temp140.
+    DATA temp145 LIKE LINE OF mt_ref_idx.
+    DATA lr_idx LIKE REF TO temp145.
     LOOP AT mt_ref_idx REFERENCE INTO lr_idx WHERE ref = val. "#EC CI_SORTSEQ
       DATA lr_hit TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri.
       READ TABLE mt_attri->* REFERENCE INTO lr_hit
@@ -19309,8 +19727,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
     DATA lv_name_val LIKE io_descr->absolute_name.
     lv_name_val = io_descr->absolute_name.
-    DATA temp141 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp141.
+    DATA temp146 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp146.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE name_ref IS INITIAL
                AND type_kind = io_descr->type_kind
@@ -19318,9 +19736,9 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
       " which rows this pass visits - see attri_search
       READ TABLE mt_ref_idx WITH TABLE KEY name = lr_attri->name TRANSPORTING NO FIELDS.
-      DATA temp21 TYPE xsdboolean.
-      temp21 = boolc( sy-subrc = 0 ).
-      IF temp21 <> iv_indexed.
+      DATA temp22 TYPE xsdboolean.
+      temp22 = boolc( sy-subrc = 0 ).
+      IF temp22 <> iv_indexed.
         CONTINUE.
       ENDIF.
 
@@ -19367,14 +19785,14 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
                  ir_ref  = lr_ref ).
     DATA lo_descr TYPE REF TO cl_abap_typedescr.
     lo_descr = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data_ref( lr_ref ).
-    DATA temp142 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-    CLEAR temp142.
-    temp142-name = name.
-    temp142-o_typedescr = lo_descr.
-    temp142-type_name = lo_descr->absolute_name.
-    temp142-type_kind = lo_descr->type_kind.
-    temp142-kind = lo_descr->kind.
-    result = temp142.
+    DATA temp147 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+    CLEAR temp147.
+    temp147-name = name.
+    temp147-o_typedescr = lo_descr.
+    temp147-type_name = lo_descr->absolute_name.
+    temp147-type_kind = lo_descr->type_kind.
+    temp147-kind = lo_descr->kind.
+    result = temp147.
 
   ENDMETHOD.
 
@@ -19403,15 +19821,15 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
 
       WHEN OTHERS.
 
-        DATA temp143 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-        CLEAR temp143.
-        temp143-name = |{ ir_attri->name }->*|.
-        temp143-name_parent = ir_attri->name.
-        temp143-o_typedescr = lo_descr.
-        temp143-type_name = lo_descr->absolute_name.
-        temp143-type_kind = lo_descr->type_kind.
-        temp143-kind = lo_descr->kind.
-        INSERT temp143 INTO TABLE result.
+        DATA temp148 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+        CLEAR temp148.
+        temp148-name = |{ ir_attri->name }->*|.
+        temp148-name_parent = ir_attri->name.
+        temp148-o_typedescr = lo_descr.
+        temp148-type_name = lo_descr->absolute_name.
+        temp148-type_kind = lo_descr->type_kind.
+        temp148-kind = lo_descr->kind.
+        INSERT temp148 INTO TABLE result.
 
     ENDCASE.
 
@@ -19453,17 +19871,17 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     DATA lt_attri TYPE abap_attrdescr_tab.
     lt_attri = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_oref( lr_ref ).
 
-    DATA temp144 TYPE string.
+    DATA temp149 TYPE string.
     IF ir_attri->name IS NOT INITIAL.
-      temp144 = |{ ir_attri->name }->|.
+      temp149 = |{ ir_attri->name }->|.
     ELSE.
-      CLEAR temp144.
+      CLEAR temp149.
     ENDIF.
-    DATA lv_prefix LIKE temp144.
-    lv_prefix = temp144.
+    DATA lv_prefix LIKE temp149.
+    lv_prefix = temp149.
 
-    DATA temp145 LIKE LINE OF lt_attri.
-    DATA lr_attri LIKE REF TO temp145.
+    DATA temp150 LIKE LINE OF lt_attri.
+    DATA lr_attri LIKE REF TO temp150.
     LOOP AT lt_attri REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE visibility   = z2ui5_cl_ui5_util_context=>cv_objectdescr_public
                AND is_interface = abap_false
@@ -19503,8 +19921,8 @@ CLASS z2ui5_cl_ui5_srv_model IMPLEMENTATION.
     TYPES temp9 TYPE STANDARD TABLE OF REF TO data WITH DEFAULT KEY.
 DATA lt_refs TYPE temp9.
 
-    DATA temp146 LIKE LINE OF ct_result.
-    DATA lr_row LIKE REF TO temp146.
+    DATA temp151 LIKE LINE OF ct_result.
+    DATA lr_row LIKE REF TO temp151.
     LOOP AT ct_result REFERENCE INTO lr_row.
       TRY.
           INSERT attri_get_val_ref( lr_row->name ) INTO TABLE lt_refs.
@@ -19512,8 +19930,8 @@ DATA lt_refs TYPE temp9.
       ENDTRY.
     ENDLOOP.
 
-    DATA temp147 LIKE LINE OF it_attri.
-    DATA lr_attri LIKE REF TO temp147.
+    DATA temp152 LIKE LINE OF it_attri.
+    DATA lr_attri LIKE REF TO temp152.
     LOOP AT it_attri REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE visibility   = z2ui5_cl_ui5_util_context=>cv_objectdescr_public
                AND is_interface = abap_true
@@ -19524,10 +19942,10 @@ DATA lt_refs TYPE temp9.
           ls_new = attri_create_new( iv_prefix && lr_attri->name ).
           DATA lr_ref TYPE REF TO data.
           lr_ref = attri_get_val_ref( ls_new-name ).
-          DATA temp148 LIKE sy-subrc.
+          DATA temp153 LIKE sy-subrc.
           READ TABLE lt_refs WITH KEY table_line = lr_ref TRANSPORTING NO FIELDS.
-          temp148 = sy-subrc.
-          IF temp148 = 0. "#EC CI_SORTSEQ
+          temp153 = sy-subrc.
+          IF temp153 = 0. "#EC CI_SORTSEQ
             CONTINUE.
           ENDIF.
           ls_new-name_parent = iv_parent.
@@ -19560,8 +19978,8 @@ DATA lt_refs TYPE temp9.
 
     DATA lt_attri TYPE abap_component_tab.
     lt_attri = z2ui5_cl_ui5_util_context=>rtti_get_t_attri_by_any( lr_ref ).
-    DATA temp149 LIKE LINE OF lt_attri.
-    DATA lr_comp LIKE REF TO temp149.
+    DATA temp154 LIKE LINE OF lt_attri.
+    DATA lr_comp LIKE REF TO temp154.
     LOOP AT lt_attri REFERENCE INTO lr_comp.
       DATA ls_new TYPE z2ui5_if_ui5_types=>ty_s_attri.
       ls_new = attri_create_new( lv_name && lr_comp->name ).
@@ -19589,13 +20007,13 @@ DATA lt_refs TYPE temp9.
       " EXIT, not RETURN - attri_update_entry_refs must still run for the
       " already dissolved rows, otherwise name_ref stays empty and the
       " serialize/deserialize ref de-duplication silently breaks
-      DATA temp150 LIKE sy-subrc.
+      DATA temp155 LIKE sy-subrc.
       IF mt_attri->* IS NOT INITIAL.
         READ TABLE mt_attri->* WITH KEY check_dissolved = abap_false TRANSPORTING NO FIELDS.
-        temp150 = sy-subrc.
+        temp155 = sy-subrc.
       ENDIF.
       IF mt_attri->* IS NOT INITIAL
-          AND NOT temp150 = 0. "#EC CI_SORTSEQ
+          AND NOT temp155 = 0. "#EC CI_SORTSEQ
         EXIT.
       ENDIF.
 
@@ -19626,16 +20044,17 @@ DATA lt_refs TYPE temp9.
     " stored reference is no answer) - and the pairing runs over the
     " resolved list: the same O(n^2) compare as before, on references
     " instead of on ASSIGNs. Tables and structures are owners, the deref
-    " of a reference an alias, the reference itself a struct alias; an
-    " elementary row is none of these, and the name_ref a struct alias's
-    " elementary children carry is written and dropped with the parent
-    " (attri_update_refs_children, entry_refs_recheck)
+    " of a reference an alias, the reference itself a struct alias - or
+    " the alias of another reference at the same anonymous object
+    " (entry_refs_pair_shared); an elementary row is none of these, and
+    " the name_ref an alias's elementary children carry is written and
+    " dropped with the parent (refs_below_set, entry_refs_recheck)
     DATA lt_resolved TYPE ty_t_resolved.
     DATA lt_structs  TYPE ty_t_resolved.
     FIELD-SYMBOLS <ref> TYPE any.
 
-    DATA temp151 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp151.
+    DATA temp156 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp156.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE check_dissolved = abap_true
                AND (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
@@ -19650,14 +20069,14 @@ DATA lt_refs TYPE temp9.
       ENDTRY.
       ref_idx_put( iv_name = lr_attri->name
                    ir_ref  = lr_ref ).
-      DATA temp152 TYPE ty_s_resolved.
-      CLEAR temp152.
-      temp152-name = lr_attri->name.
-      temp152-type_kind = lr_attri->type_kind.
-      temp152-attri = lr_attri.
-      temp152-ref = lr_ref.
-      DATA ls_resolved LIKE temp152.
-      ls_resolved = temp152.
+      DATA temp157 TYPE ty_s_resolved.
+      CLEAR temp157.
+      temp157-name = lr_attri->name.
+      temp157-type_kind = lr_attri->type_kind.
+      temp157-attri = lr_attri.
+      temp157-ref = lr_ref.
+      DATA ls_resolved LIKE temp157.
+      ls_resolved = temp157.
       IF lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
         ASSIGN lr_ref->* TO <ref>.
         ls_resolved-deref = <ref>.
@@ -19667,8 +20086,8 @@ DATA lt_refs TYPE temp9.
 
     " the aliases already known come first: one that no longer holds is
     " dropped here and paired again below
-    DATA temp153 LIKE LINE OF lt_resolved.
-    DATA lr_res LIKE REF TO temp153.
+    DATA temp158 LIKE LINE OF lt_resolved.
+    DATA lr_res LIKE REF TO temp158.
     LOOP AT lt_resolved REFERENCE INTO lr_res.
       " Only structures can own a dereferenced value. Keep name order for
       " equal-length ties and the live attribute references for rechecks.
@@ -19695,6 +20114,9 @@ DATA lt_refs TYPE temp9.
             entry_refs_pair_dref( ir_res      = lr_res
                                   it_resolved = lt_structs ).
           ENDIF.
+          " no attribute owns the object: another reference at it may
+          entry_refs_pair_shared( ir_res      = lr_res
+                                  it_resolved = lt_resolved ).
       ENDCASE.
     ENDLOOP.
 
@@ -19706,8 +20128,8 @@ DATA lt_refs TYPE temp9.
       RETURN.
     ENDIF.
 
-    DATA temp154 LIKE LINE OF it_resolved.
-    DATA lr_other LIKE REF TO temp154.
+    DATA temp159 LIKE LINE OF it_resolved.
+    DATA lr_other LIKE REF TO temp159.
     LOOP AT it_resolved REFERENCE INTO lr_other "#EC CI_SORTSEQ
          WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
                AND ref = ir_res->ref
@@ -19735,20 +20157,28 @@ DATA lt_refs TYPE temp9.
 
     DATA lv_holds TYPE abap_bool.
 
-    DATA lr_owner TYPE REF TO z2ui5_cl_ui5_srv_model=>ty_s_resolved.
-    READ TABLE it_resolved REFERENCE INTO lr_owner
-         WITH TABLE KEY name = ir_res->attri->name_ref.
-    IF sy-subrc = 0.
-      " a table row points at the owner's object; a data reference (the
-      " struct alias) dereferences to it
-      IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
-        DATA temp22 TYPE xsdboolean.
-        temp22 = boolc( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
-        lv_holds = temp22.
-      ELSE.
-        DATA temp23 TYPE xsdboolean.
-        temp23 = boolc( ir_res->ref = lr_owner->ref ).
-        lv_holds = temp23.
+    IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+        AND check_alias_capable( ir_res->attri->name_ref ) = abap_true.
+      " a reference that names `<owner>->*`: the object another reference
+      " points at, which no row stands for
+      lv_holds = entry_refs_check_shared( ir_res      = ir_res
+                                          it_resolved = it_resolved ).
+    ELSE.
+      DATA lr_owner TYPE REF TO z2ui5_cl_ui5_srv_model=>ty_s_resolved.
+      READ TABLE it_resolved REFERENCE INTO lr_owner
+           WITH TABLE KEY name = ir_res->attri->name_ref.
+      IF sy-subrc = 0.
+        " a table row points at the owner's object; a data reference (the
+        " struct alias) dereferences to it
+        IF ir_res->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
+          DATA temp23 TYPE xsdboolean.
+          temp23 = boolc( ir_res->deref IS BOUND AND ir_res->deref = lr_owner->ref ).
+          lv_holds = temp23.
+        ELSE.
+          DATA temp24 TYPE xsdboolean.
+          temp24 = boolc( ir_res->ref = lr_owner->ref ).
+          lv_holds = temp24.
+        ENDIF.
       ENDIF.
     ENDIF.
     IF lv_holds = abap_true.
@@ -19756,8 +20186,9 @@ DATA lt_refs TYPE temp9.
     ENDIF.
 
     CLEAR ir_res->attri->name_ref.
-    " the rows below a struct alias carry `<owner>-<path>` - gone with the
-    " owner; a new owner rewrites them (attri_update_refs_children)
+    " the rows below an alias carry the owner's path - gone with the
+    " owner; a new owner rewrites them (attri_update_refs_children,
+    " entry_refs_pair_shared)
     refs_below_set( iv_parent = ir_res->name
                     iv_from   = |{ ir_res->name }->|
                     iv_to     = `` ).
@@ -19780,9 +20211,9 @@ DATA lt_refs TYPE temp9.
     lv_tail = substring( val = iv_name
                                off = lv_off
                                len = 3 ).
-    DATA temp24 TYPE xsdboolean.
-    temp24 = boolc( lv_tail = `->*` ).
-    result = temp24.
+    DATA temp25 TYPE xsdboolean.
+    temp25 = boolc( lv_tail = `->*` ).
+    result = temp25.
 
   ENDMETHOD.
 
@@ -19792,8 +20223,8 @@ DATA lt_refs TYPE temp9.
       RETURN.
     ENDIF.
 
-    DATA temp155 LIKE LINE OF it_resolved.
-    DATA lr_other LIKE REF TO temp155.
+    DATA temp160 LIKE LINE OF it_resolved.
+    DATA lr_other LIKE REF TO temp160.
     LOOP AT it_resolved REFERENCE INTO lr_other "#EC CI_SORTSEQ
          WHERE ref = ir_res->deref
                AND name <> ir_res->name.
@@ -19820,6 +20251,163 @@ DATA lt_refs TYPE temp9.
 
   ENDMETHOD.
 
+  METHOD entry_refs_pair_shared.
+
+    FIELD-SYMBOLS <target> TYPE any.
+
+    IF ir_res->attri->name_ref IS NOT INITIAL OR ir_res->deref IS NOT BOUND
+        OR check_alias_capable( ir_res->name ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    DATA lv_owner TYPE string.
+    lv_owner = entry_refs_shared_owner( ir_res      = ir_res
+                                              it_resolved = it_resolved ).
+    IF lv_owner IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    " asked only once a second reference is found: a table is paired over
+    " its `->*` rows, and a reference behind the reference has no payload
+    " an owner could carry (main_attri_db_save_srtti)
+    DATA lr_target LIKE ir_res->deref.
+    lr_target = ir_res->deref.
+    ASSIGN lr_target->* TO <target>.
+    DATA lv_kind TYPE c LENGTH 1.
+    lv_kind = z2ui5_cl_ui5_util_context=>rtti_get_typedescr_by_data( <target> )->kind.
+    IF lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_struct
+        AND lv_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_kind_elem.
+      RETURN.
+    ENDIF.
+
+    ir_res->attri->name_ref = |{ lv_owner }->*|.
+    refs_below_set( iv_parent = ir_res->name
+                    iv_from   = |{ ir_res->name }->|
+                    iv_to     = |{ lv_owner }->| ).
+
+  ENDMETHOD.
+
+  METHOD entry_refs_shared_owner.
+
+    DATA lv_last TYPE string.
+
+    DATA lv_me TYPE string.
+    lv_me = |{ ir_res->name }->*|.
+    DATA lv_least TYPE i.
+    lv_least = count( val = ir_res->name
+                            sub = `->` ).
+    DATA temp161 LIKE LINE OF it_resolved.
+    DATA lr_other LIKE REF TO temp161.
+    LOOP AT it_resolved REFERENCE INTO lr_other "#EC CI_SORTSEQ
+         WHERE type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+               AND deref = ir_res->deref
+               AND name <> ir_res->name.
+      " the same VARIABLE under a second name is no second reference - a
+      " component reached through a struct alias (`MR_ALIAS->R_VAL`) and
+      " through its owner (`MS_DATA-R_VAL`)
+      IF lr_other->ref = ir_res->ref.
+        CONTINUE.
+      ENDIF.
+      DATA lv_named LIKE lr_other->attri->name_ref.
+      lv_named = lr_other->attri->name_ref.
+      IF lv_named IS INITIAL.
+        " without an owner so far: the fewest hops, then the last in name
+        " order. One further down than this row names this row instead
+        DATA lv_hops TYPE i.
+        lv_hops = count( val = lr_other->name
+                               sub = `->` ).
+        IF lv_hops <= lv_least AND check_alias_capable( lr_other->name ) = abap_false.
+          lv_least = lv_hops.
+          lv_last  = lr_other->name.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      " the object has an owner already: this row, which therefore names
+      " no other - or the row this one has to name as well
+      IF lv_named = lv_me.
+        CLEAR result.
+        RETURN.
+      ENDIF.
+      IF result IS INITIAL AND check_alias_capable( lv_named ) = abap_true.
+        DATA lv_candidate TYPE string.
+        lv_candidate = substring( val = lv_named
+                                        len = strlen( lv_named ) - 3 ).
+        IF check_shared_owner( ir_res      = ir_res
+                               iv_owner    = lv_candidate
+                               it_resolved = it_resolved ) = abap_true.
+          result = lv_candidate.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    IF result IS INITIAL.
+      result = lv_last.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD entry_refs_check_shared.
+
+    IF ir_res->deref IS NOT BOUND OR check_alias_capable( ir_res->name ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    " `<owner>->*` without its tail
+    DATA lv_named LIKE ir_res->attri->name_ref.
+    lv_named = ir_res->attri->name_ref.
+    DATA lv_owner TYPE string.
+    lv_owner = substring( val = lv_named
+                                len = strlen( lv_named ) - 3 ).
+    IF check_shared_owner( ir_res      = ir_res
+                           iv_owner    = lv_owner
+                           it_resolved = it_resolved ) = abap_false.
+      RETURN.
+    ENDIF.
+
+    DATA temp162 LIKE LINE OF it_resolved.
+    DATA lr_struct LIKE REF TO temp162.
+    LOOP AT it_resolved REFERENCE INTO lr_struct "#EC CI_SORTSEQ
+         WHERE ref = ir_res->deref
+               AND (    type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct1
+                     OR type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_struct2 ).
+      IF lr_struct->attri->name_ref IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    result = abap_true.
+
+  ENDMETHOD.
+
+  METHOD check_shared_owner.
+
+    IF check_alias_capable( iv_owner ) = abap_true.
+      RETURN.
+    ENDIF.
+    DATA lv_hops TYPE i.
+    lv_hops = count( val = iv_owner
+                           sub = `->` ).
+    DATA lv_own TYPE i.
+    lv_own = count( val = ir_res->name
+                          sub = `->` ).
+    IF lv_hops >= max_dissolve_depth AND lv_hops > lv_own.
+      RETURN.
+    ENDIF.
+    DATA lr_owner TYPE REF TO z2ui5_cl_ui5_srv_model=>ty_s_resolved.
+    READ TABLE it_resolved REFERENCE INTO lr_owner
+         WITH TABLE KEY name = iv_owner.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    DATA temp26 TYPE xsdboolean.
+    temp26 = boolc( lr_owner->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
+AND lr_owner->attri->name_ref IS INITIAL
+AND lr_owner->deref = ir_res->deref
+AND lr_owner->ref <> ir_res->ref ).
+    result = temp26.
+
+  ENDMETHOD.
+
   METHOD attri_update_refs_children.
 
     refs_below_set( iv_parent = ir_attri->name
@@ -19830,8 +20418,8 @@ DATA lt_refs TYPE temp9.
 
   METHOD refs_below_set.
 
-    DATA temp156 LIKE LINE OF mt_attri->*.
-    DATA lr_child LIKE REF TO temp156.
+    DATA temp163 LIKE LINE OF mt_attri->*.
+    DATA lr_child LIKE REF TO temp163.
     LOOP AT mt_attri->* REFERENCE INTO lr_child USING KEY parent
          WHERE name_parent = iv_parent.
       IF iv_to IS INITIAL.
@@ -19860,24 +20448,24 @@ DATA lt_refs TYPE temp9.
   METHOD dissolve_run.
 
     IF mt_attri->* IS INITIAL.
-      DATA temp157 TYPE z2ui5_if_ui5_types=>ty_s_attri.
-      CLEAR temp157.
-      DATA ls_attri LIKE temp157.
-      ls_attri = temp157.
-      DATA temp158 LIKE REF TO ls_attri.
-      GET REFERENCE OF ls_attri INTO temp158.
+      DATA temp164 TYPE z2ui5_if_ui5_types=>ty_s_attri.
+      CLEAR temp164.
+      DATA ls_attri LIKE temp164.
+      ls_attri = temp164.
+      DATA temp165 LIKE REF TO ls_attri.
+      GET REFERENCE OF ls_attri INTO temp165.
 DATA lt_init TYPE z2ui5_if_ui5_types=>ty_t_attri.
-lt_init = diss_oref( temp158 ).
+lt_init = diss_oref( temp165 ).
       INSERT LINES OF lt_init INTO TABLE mt_attri->*.
     ENDIF.
 
-    DATA temp159 TYPE z2ui5_if_ui5_types=>ty_t_attri.
-    CLEAR temp159.
-    DATA lt_attri_new LIKE temp159.
-    lt_attri_new = temp159.
+    DATA temp166 TYPE z2ui5_if_ui5_types=>ty_t_attri.
+    CLEAR temp166.
+    DATA lt_attri_new LIKE temp166.
+    lt_attri_new = temp166.
 
-    DATA temp160 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp160.
+    DATA temp167 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp167.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri   "#EC CI_SORTSEQ
          WHERE check_dissolved = abap_false.
 
@@ -19938,8 +20526,8 @@ lt_init = diss_oref( temp158 ).
     " instead of the whole table copied and then the unbound majority
     " deleted from the copy again
     DATA lt_attri TYPE z2ui5_if_ui5_types=>ty_t_attri.
-    DATA temp161 LIKE LINE OF mt_attri->*.
-    DATA lr_bound LIKE REF TO temp161.
+    DATA temp168 LIKE LINE OF mt_attri->*.
+    DATA lr_bound LIKE REF TO temp168.
     LOOP AT mt_attri->* REFERENCE INTO lr_bound   "#EC CI_SORTSEQ
          WHERE bind = abap_true.
       INSERT lr_bound->* INTO TABLE lt_attri.
@@ -19953,8 +20541,8 @@ lt_init = diss_oref( temp158 ).
 
     dissolve( ).
 
-    DATA temp162 LIKE LINE OF lt_attri.
-    DATA lr_old LIKE REF TO temp162.
+    DATA temp169 LIKE LINE OF lt_attri.
+    DATA lr_old LIKE REF TO temp169.
     LOOP AT lt_attri REFERENCE INTO lr_old.
       DATA lr_attri TYPE REF TO z2ui5_if_ui5_types=>ty_s_attri.
       READ TABLE mt_attri->* REFERENCE INTO lr_attri WITH TABLE KEY name = lr_old->name.
@@ -19976,10 +20564,10 @@ lt_init = diss_oref( temp158 ).
     DATA lo_owner TYPE REF TO object.
     FIELD-SYMBOLS <owner> TYPE any.
 
-    DATA temp163 TYPE string.
-    temp163 = iv_name.
-    DATA lv_name LIKE temp163.
-    lv_name = temp163.
+    DATA temp170 TYPE string.
+    temp170 = iv_name.
+    DATA lv_name LIKE temp170.
+    lv_name = temp170.
     DATA lv_owner TYPE string.
     lv_owner = ``.
     DATA lv_cut TYPE i.
@@ -20002,10 +20590,10 @@ lt_init = diss_oref( temp158 ).
     FIELD-SYMBOLS <known> TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
     READ TABLE mt_read_only WITH KEY owner = lv_owner ASSIGNING <known>. "#EC CI_SORTSEQ
     IF <known> IS NOT ASSIGNED.
-      DATA temp164 TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
-      CLEAR temp164.
-      temp164-owner = lv_owner.
-      INSERT temp164 INTO TABLE mt_read_only ASSIGNING <known>.
+      DATA temp171 TYPE z2ui5_cl_ui5_srv_model=>ty_s_read_only.
+      CLEAR temp171.
+      temp171-owner = lv_owner.
+      INSERT temp171 INTO TABLE mt_read_only ASSIGNING <known>.
       TRY.
           IF lv_owner IS INITIAL.
             lo_owner = mo_app.
@@ -20027,9 +20615,9 @@ lt_init = diss_oref( temp158 ).
             DATA ls_attri LIKE LINE OF lt_attri.
             LOOP AT lt_attri INTO ls_attri.
               IF ls_attri-is_read_only = abap_true.
-                DATA temp165 LIKE LINE OF <known>-names.
-                temp165 = ls_attri-name.
-                INSERT temp165 INTO TABLE <known>-names.
+                DATA temp172 LIKE LINE OF <known>-names.
+                temp172 = ls_attri-name.
+                INSERT temp172 INTO TABLE <known>-names.
               ENDIF.
             ENDLOOP.
           ENDIF.
@@ -20038,14 +20626,14 @@ lt_init = diss_oref( temp158 ).
       ENDTRY.
     ENDIF.
 
-    DATA temp166 TYPE string.
-    temp166 = to_upper( lv_name ).
+    DATA temp173 TYPE string.
+    temp173 = to_upper( lv_name ).
     DATA temp9 LIKE sy-subrc.
-    READ TABLE <known>-names WITH KEY table_line = temp166 TRANSPORTING NO FIELDS.
+    READ TABLE <known>-names WITH KEY table_line = temp173 TRANSPORTING NO FIELDS.
     temp9 = sy-subrc.
-    DATA temp25 TYPE xsdboolean.
-    temp25 = boolc( temp9 = 0 ).
-    result = temp25. "#EC CI_SORTSEQ
+    DATA temp27 TYPE xsdboolean.
+    temp27 = boolc( temp9 = 0 ).
+    result = temp27. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
@@ -20072,10 +20660,10 @@ DATA lt_hop TYPE temp10.
         lv_name = |LO_OBJ->{ lv_hop }|.
         ASSIGN (lv_name) TO <cur>.
       ELSE.
-        DATA temp167 TYPE REF TO data.
-GET REFERENCE OF <cur> INTO temp167.
+        DATA temp174 TYPE REF TO data.
+GET REFERENCE OF <cur> INTO temp174.
 DATA lr_next TYPE REF TO data.
-lr_next = attri_step_hop( ir_cur = temp167
+lr_next = attri_step_hop( ir_cur = temp174
                                         iv_hop = lv_hop ).
         UNASSIGN <cur>.
         IF lr_next IS BOUND.
@@ -20154,16 +20742,16 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
   METHOD box_resolve.
 
     IF ct_box_type IS INITIAL.
-      DATA temp168 TYPE string_table.
-      CLEAR temp168.
-      INSERT `show` INTO TABLE temp168.
-      INSERT `alert` INTO TABLE temp168.
-      INSERT `confirm` INTO TABLE temp168.
-      INSERT `information` INTO TABLE temp168.
-      INSERT `warning` INTO TABLE temp168.
-      INSERT `error` INTO TABLE temp168.
-      INSERT `success` INTO TABLE temp168.
-      ct_box_type = temp168.
+      DATA temp175 TYPE string_table.
+      CLEAR temp175.
+      INSERT `show` INTO TABLE temp175.
+      INSERT `alert` INTO TABLE temp175.
+      INSERT `confirm` INTO TABLE temp175.
+      INSERT `information` INTO TABLE temp175.
+      INSERT `warning` INTO TABLE temp175.
+      INSERT `error` INTO TABLE temp175.
+      INSERT `success` INTO TABLE temp175.
+      ct_box_type = temp175.
     ENDIF.
 
     " MESSAGES FIRST. A BAPIRET2 table, a RAP response, a log object, an
@@ -20176,9 +20764,9 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     lv_is_msg = abap_false.
     IF z2ui5_cl_ui5_util_context=>rtti_check_clike( text ) = abap_false.
       result = box_format_msg( text ).
-      DATA temp26 TYPE xsdboolean.
-      temp26 = boolc( result-skip = abap_false ).
-      lv_is_msg = temp26.
+      DATA temp28 TYPE xsdboolean.
+      temp28 = boolc( result-skip = abap_false ).
+      lv_is_msg = temp28.
     ENDIF.
 
     IF lv_is_msg = abap_true.
@@ -20233,10 +20821,10 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     " that is no MessageBox display method would be rejected there and the box
     " would not appear at all - a requested box is never dropped silently, it
     " falls back to a plain show( )
-    DATA temp170 LIKE sy-subrc.
+    DATA temp177 LIKE sy-subrc.
     READ TABLE ct_box_type WITH KEY table_line = result-type TRANSPORTING NO FIELDS.
-    temp170 = sy-subrc.
-    IF NOT temp170 = 0. "#EC CI_SORTSEQ
+    temp177 = sy-subrc.
+    IF NOT temp177 = 0. "#EC CI_SORTSEQ
       result-type = `show`.
     ENDIF.
 
@@ -20249,8 +20837,8 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
 
     " an error that names itself as a message and still has no text gets
     " the standard one - before the entries without a text are dropped
-    DATA temp171 LIKE LINE OF lt_msg.
-    DATA lr_text LIKE REF TO temp171.
+    DATA temp178 LIKE LINE OF lt_msg.
+    DATA lr_text LIKE REF TO temp178.
     LOOP AT lt_msg REFERENCE INTO lr_text WHERE text IS INITIAL. "#EC CI_SORTSEQ
       lr_text->text = text_default( lr_text->* ).
     ENDLOOP.
@@ -20279,21 +20867,21 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     lv_type = ``.
     DATA lv_rank TYPE i.
     lv_rank = -1.
-    DATA temp172 LIKE LINE OF lt_msg.
-    DATA lr_type LIKE REF TO temp172.
+    DATA temp179 LIKE LINE OF lt_msg.
+    DATA lr_type LIKE REF TO temp179.
     LOOP AT lt_msg REFERENCE INTO lr_type.
       DATA lv_type_row TYPE string.
       lv_type_row = z2ui5_cl_ui5_util_context=>ui5_get_msg_type( lr_type->type ).
-      DATA temp173 TYPE i.
+      DATA temp180 TYPE i.
       IF lv_type_row = z2ui5_cl_ui5_util_context=>cs_ui5_msg_type-e.
-        temp173 = 2.
+        temp180 = 2.
       ELSEIF lv_type_row = z2ui5_cl_ui5_util_context=>cs_ui5_msg_type-w.
-        temp173 = 1.
+        temp180 = 1.
       ELSE.
-        temp173 = 0.
+        temp180 = 0.
       ENDIF.
-      DATA lv_rank_row LIKE temp173.
-      lv_rank_row = temp173.
+      DATA lv_rank_row LIKE temp180.
+      lv_rank_row = temp180.
       IF lv_rank_row > lv_rank.
         lv_rank = lv_rank_row.
         lv_type = lv_type_row.
@@ -20303,15 +20891,15 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     result-type  = to_lower( lv_type ).
 
     IF lv_lines = 1.
-      FIELD-SYMBOLS <temp174> LIKE LINE OF lt_msg.
-      DATA temp175 LIKE sy-tabix.
-      temp175 = sy-tabix.
-      READ TABLE lt_msg INDEX 1 ASSIGNING <temp174>.
-      sy-tabix = temp175.
+      FIELD-SYMBOLS <temp181> LIKE LINE OF lt_msg.
+      DATA temp182 LIKE sy-tabix.
+      temp182 = sy-tabix.
+      READ TABLE lt_msg INDEX 1 ASSIGNING <temp181>.
+      sy-tabix = temp182.
       IF sy-subrc <> 0.
         ASSERT 1 = 0.
       ENDIF.
-      result-text = <temp174>-text.
+      result-text = <temp181>-text.
       RETURN.
     ENDIF.
 
@@ -20322,12 +20910,12 @@ CLASS z2ui5_cl_ui5_srv_message IMPLEMENTATION.
     " the texts are data inside markup, escaped like every sibling renderer
     " escapes its values: unescaped, `Enter a value for <MATNR>` would lose its
     " token to the frontend sanitizer, which drops an unknown element
-    DATA temp176 LIKE LINE OF lt_msg.
-    DATA lr_msg LIKE REF TO temp176.
+    DATA temp183 LIKE LINE OF lt_msg.
+    DATA lr_msg LIKE REF TO temp183.
     LOOP AT lt_msg REFERENCE INTO lr_msg.
-      DATA temp177 LIKE LINE OF lt_detail_items.
-      temp177 = |<li>{ z2ui5_cl_ui5_util_context=>c_escape_html( lr_msg->text ) }</li>|.
-      INSERT temp177 INTO TABLE lt_detail_items.
+      DATA temp184 LIKE LINE OF lt_detail_items.
+      temp184 = |<li>{ z2ui5_cl_ui5_util_context=>c_escape_html( lr_msg->text ) }</li>|.
+      INSERT temp184 INTO TABLE lt_detail_items.
     ENDLOOP.
     result-details = |<ul>{ concat_lines_of( lt_detail_items ) }</ul>|.
 
@@ -20387,11 +20975,11 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       IF lines( gt_flat_cache ) >= c_flat_cache_max.
         DELETE gt_flat_cache INDEX 1.
       ENDIF.
-      DATA temp178 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_flat_cache.
-      CLEAR temp178.
-      temp178-o_type = lo_type.
-      temp178-t_comp = result.
-      INSERT temp178 INTO TABLE gt_flat_cache.
+      DATA temp185 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_flat_cache.
+      CLEAR temp185.
+      temp185-o_type = lo_type.
+      temp185-t_comp = result.
+      INSERT temp185 INTO TABLE gt_flat_cache.
     ENDIF.
 
   ENDMETHOD.
@@ -20422,12 +21010,12 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       ASSIGN ir_after->* TO <new>.
       DATA lv_count TYPE i.
       lv_count = lines( <new> ).
-      FIELD-SYMBOLS <temp179> TYPE any.
-      DATA temp180 LIKE sy-tabix.
+      FIELD-SYMBOLS <temp186> TYPE any.
+      DATA temp187 LIKE sy-tabix.
       IF NOT ( lines( <old> ) <> lv_count ) AND lv_count >= 8.
-        temp180 = sy-tabix.
-        READ TABLE <old> INDEX lv_count ASSIGNING <temp179>.
-        sy-tabix = temp180.
+        temp187 = sy-tabix.
+        READ TABLE <old> INDEX lv_count ASSIGNING <temp186>.
+        sy-tabix = temp187.
         IF sy-subrc <> 0.
           ASSERT 1 = 0.
         ENDIF.
@@ -20442,7 +21030,7 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
           ASSERT 1 = 0.
         ENDIF.
       ENDIF.
-      IF lines( <old> ) <> lv_count OR ( lv_count >= 8 AND <temp179> <> <temp10> ).
+      IF lines( <old> ) <> lv_count OR ( lv_count >= 8 AND <temp186> <> <temp10> ).
         result = abap_true.
         RETURN.
       ENDIF.
@@ -20451,9 +21039,9 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     ASSIGN ir_before->* TO <before>.
     FIELD-SYMBOLS <after> TYPE data.
     ASSIGN ir_after->* TO <after>.
-    DATA temp27 TYPE xsdboolean.
-    temp27 = boolc( <before> <> <after> ).
-    result = temp27.
+    DATA temp29 TYPE xsdboolean.
+    temp29 = boolc( <before> <> <after> ).
+    result = temp29.
 
   ENDMETHOD.
 
@@ -20463,8 +21051,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     FIELD-SYMBOLS <copy> TYPE any.
     DATA ls_snapshot TYPE ty_s_snapshot.
 
-    DATA temp181 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp181.
+    DATA temp188 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp188.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE bind = abap_true
                AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
@@ -20512,8 +21100,8 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
     lv_collect = iv_collect.
     DATA lt_cells TYPE string_table.
 
-    DATA temp182 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp182.
+    DATA temp189 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp189.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE bind = abap_true
                AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
@@ -20530,9 +21118,9 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       DATA lr_snap TYPE REF TO z2ui5_cl_ui5_srv_mdl_out=>ty_s_snapshot.
       READ TABLE snapshot REFERENCE INTO lr_snap WITH TABLE KEY name = lr_attri->name.
       DATA lv_in_snapshot TYPE abap_bool.
-      DATA temp28 TYPE xsdboolean.
-      temp28 = boolc( sy-subrc = 0 ).
-      lv_in_snapshot = temp28.
+      DATA temp30 TYPE xsdboolean.
+      temp30 = boolc( sy-subrc = 0 ).
+      lv_in_snapshot = temp30.
       TRY.
           DATA lr_ref TYPE REF TO data.
           lr_ref = mo_model->attri_get_val_ref( lr_attri->name ).
@@ -20563,24 +21151,24 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
         ENDIF.
         " A submitted table may contain conversions made before the snapshot.
         " Echo that root in full, even if main changed a different column.
-        DATA temp183 LIKE sy-subrc.
-        DATA temp184 LIKE sy-subrc.
+        DATA temp190 LIKE sy-subrc.
+        DATA temp191 LIKE sy-subrc.
         IF iv_cells = abap_true AND lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table.
-          temp184 = sy-subrc.
+          temp191 = sy-subrc.
           READ TABLE it_submitted WITH KEY table_line = lr_attri->name TRANSPORTING NO FIELDS.
-          temp183 = sy-subrc.
-          sy-subrc = temp184.
+          temp190 = sy-subrc.
+          sy-subrc = temp191.
         ENDIF.
         IF iv_cells = abap_true AND lr_attri->type_kind = z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_table
-            AND NOT temp183 = 0. "#EC CI_SORTSEQ
+            AND NOT temp190 = 0. "#EC CI_SORTSEQ
           DATA lv_delta TYPE string.
           lv_delta = json_cells( ir_before = lr_snap->o_data
                                        ir_after  = lr_ref ).
           IF lv_delta IS NOT INITIAL.
             INSERT lr_attri->name INTO TABLE result-skip.
-            DATA temp185 LIKE LINE OF lt_cells.
-            temp185 = |"{ lr_attri->name }":{ lv_delta }|.
-            INSERT temp185 INTO TABLE lt_cells.
+            DATA temp192 LIKE LINE OF lt_cells.
+            temp192 = |"{ lr_attri->name }":{ lv_delta }|.
+            INSERT temp192 INTO TABLE lt_cells.
           ENDIF.
         ENDIF.
       ELSEIF lv_collect = abap_true.
@@ -20588,14 +21176,14 @@ CLASS z2ui5_cl_ui5_srv_mdl_out IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
     " A later binding can still invalidate the entire partial update.
-    DATA temp186 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_changes-cells.
+    DATA temp193 TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_changes-cells.
     IF lv_collect = abap_true.
-      temp186 = concat_lines_of( table = lt_cells
+      temp193 = concat_lines_of( table = lt_cells
 sep = `,` ).
     ELSE.
-      CLEAR temp186.
+      CLEAR temp193.
     ENDIF.
-    result-cells = temp186.
+    result-cells = temp193.
   ENDMETHOD.
 
   METHOD json_cells.
@@ -20618,8 +21206,8 @@ sep = `,` ).
     IF lt_comp IS INITIAL.
       RETURN.
     ENDIF.
-    DATA temp187 LIKE LINE OF lt_comp.
-    DATA lr_field LIKE REF TO temp187.
+    DATA temp194 LIKE LINE OF lt_comp.
+    DATA lr_field LIKE REF TO temp194.
     LOOP AT lt_comp REFERENCE INTO lr_field.
       IF lr_field->name CS `/`.
         RETURN.
@@ -20666,8 +21254,8 @@ sep = `,` ).
     FIELD-SYMBOLS <after> TYPE any.
 
     ev_ok = abap_false.
-    DATA temp188 LIKE LINE OF it_comp.
-    DATA lr_field LIKE REF TO temp188.
+    DATA temp195 LIKE LINE OF it_comp.
+    DATA lr_field LIKE REF TO temp195.
     LOOP AT it_comp REFERENCE INTO lr_field.
       ASSIGN COMPONENT lr_field->name OF STRUCTURE is_before TO <before>.
       IF sy-subrc <> 0.
@@ -20687,9 +21275,9 @@ sep = `,` ).
       DATA lv_value TYPE string.
       lv_value = json_cell( iv_cell = <after>
                                   iv_kind = lr_field->json_kind ).
-      DATA temp189 LIKE LINE OF ct_set.
-      temp189 = |[{ iv_index - 1 },"{ lr_field->name }",{ lv_value }]|.
-      INSERT temp189 INTO TABLE ct_set.
+      DATA temp196 LIKE LINE OF ct_set.
+      temp196 = |[{ iv_index - 1 },"{ lr_field->name }",{ lv_value }]|.
+      INSERT temp196 INTO TABLE ct_set.
     ENDLOOP.
     ev_ok = abap_true.
   ENDMETHOD.
@@ -20733,8 +21321,8 @@ sep = `,` ).
           CATCH cx_root.
             RETURN.
         ENDTRY.
-        DATA temp190 LIKE LINE OF lt_comp.
-        DATA lr_comp LIKE REF TO temp190.
+        DATA temp197 LIKE LINE OF lt_comp.
+        DATA lr_comp LIKE REF TO temp197.
         LOOP AT lt_comp REFERENCE INTO lr_comp.
           CASE lr_comp->type->type_kind.
             WHEN z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref.
@@ -20747,9 +21335,9 @@ sep = `,` ).
               IF <comp> IS NOT ASSIGNED.
                 CONTINUE.
               ENDIF.
-              DATA temp191 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp191.
-result = check_holds_reference( ir_val   = temp191
+              DATA temp198 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp198.
+result = check_holds_reference( ir_val   = temp198
                                               iv_depth = iv_depth + 1 ).
               IF result = abap_true.
                 RETURN.
@@ -20779,17 +21367,17 @@ result = check_holds_reference( ir_val   = temp191
       CATCH cx_root.
         RETURN.
     ENDTRY.
-    DATA temp192 LIKE LINE OF lt_comp.
-    DATA lr_comp LIKE REF TO temp192.
+    DATA temp199 LIKE LINE OF lt_comp.
+    DATA lr_comp LIKE REF TO temp199.
     LOOP AT lt_comp REFERENCE INTO lr_comp.
       UNASSIGN <comp>.
       ASSIGN COMPONENT lr_comp->name OF STRUCTURE <struct> TO <comp>.
       IF <comp> IS NOT ASSIGNED.
         CONTINUE.
       ENDIF.
-      DATA temp193 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp193.
-IF check_holds_reference( temp193 ) = abap_true.
+      DATA temp200 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp200.
+IF check_holds_reference( temp200 ) = abap_true.
         INSERT lr_comp->name INTO TABLE result.
       ENDIF.
     ENDLOOP.
@@ -20844,15 +21432,15 @@ IF check_holds_reference( temp193 ) = abap_true.
         LOOP AT <tab> ASSIGNING <row>.
           IF lt_name IS INITIAL.
             " the line itself is the reference, or a table of them
-            DATA temp194 TYPE REF TO data.
-GET REFERENCE OF <row> INTO temp194.
-snapshot_refs_collect( EXPORTING ir_val   = temp194
+            DATA temp201 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp201.
+snapshot_refs_collect( EXPORTING ir_val   = temp201
                                              iv_depth = iv_depth + 1
                                    CHANGING  ct_ref   = ct_ref ).
           ELSE.
-            DATA temp195 TYPE REF TO data.
-GET REFERENCE OF <row> INTO temp195.
-snapshot_refs_struct( EXPORTING ir_struct = temp195
+            DATA temp202 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp202.
+snapshot_refs_struct( EXPORTING ir_struct = temp202
                                             it_name   = lt_name
                                             iv_depth  = iv_depth + 1
                                   CHANGING  ct_ref    = ct_ref ).
@@ -20886,9 +21474,9 @@ snapshot_refs_struct( EXPORTING ir_struct = temp195
       IF <comp> IS NOT ASSIGNED.
         CONTINUE.
       ENDIF.
-      DATA temp196 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp196.
-snapshot_refs_collect( EXPORTING ir_val   = temp196
+      DATA temp203 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp203.
+snapshot_refs_collect( EXPORTING ir_val   = temp203
                                        iv_depth = iv_depth
                              CHANGING  ct_ref   = ct_ref ).
     ENDLOOP.
@@ -20900,8 +21488,8 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
     FIELD-SYMBOLS <target> TYPE any.
     FIELD-SYMBOLS <copy>   TYPE any.
 
-    DATA temp197 LIKE LINE OF it_ref.
-    DATA lr_behind LIKE REF TO temp197.
+    DATA temp204 LIKE LINE OF it_ref.
+    DATA lr_behind LIKE REF TO temp204.
     LOOP AT it_ref REFERENCE INTO lr_behind.
       UNASSIGN <target>.
       ASSIGN lr_behind->o_ref->* TO <target>.
@@ -20930,10 +21518,10 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
         " same either way; the path leaf (name_client) is upper case by
         " construction (attribute names come from RTTI), so the mapping is
         " a no-op on it
-        DATA temp198 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp198 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-        DATA li_ajson_result LIKE temp198.
-        li_ajson_result = temp198.
+        DATA temp205 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp205 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+        DATA li_ajson_result LIKE temp205.
+        li_ajson_result = temp205.
         " the scratch instance for a filtered attribute - created when the
         " first such attribute asks for it
         DATA li_ajson_default TYPE REF TO z2ui5_if_ui5_ajs.
@@ -20945,19 +21533,19 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
         DATA lt_json_path TYPE string_table.
         lt_json_path = json_bound_paths( ).
 
-        DATA temp199 LIKE LINE OF mt_attri->*.
-        DATA lr_attri LIKE REF TO temp199.
+        DATA temp206 LIKE LINE OF mt_attri->*.
+        DATA lr_attri LIKE REF TO temp206.
         LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
              WHERE bind = abap_true
                    AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_dref
                    AND type_kind <> z2ui5_cl_ui5_util_context=>cv_typedescr_typekind_oref.
 
-          DATA temp200 LIKE sy-subrc.
+          DATA temp207 LIKE sy-subrc.
           IF it_skip IS NOT INITIAL.
             READ TABLE it_skip WITH KEY table_line = lr_attri->name TRANSPORTING NO FIELDS.
-            temp200 = sy-subrc.
+            temp207 = sy-subrc.
           ENDIF.
-          IF it_skip IS NOT INITIAL AND temp200 = 0. "#EC CI_SORTSEQ
+          IF it_skip IS NOT INITIAL AND temp207 = 0. "#EC CI_SORTSEQ
             CONTINUE.
           ENDIF.
           TRY.
@@ -21137,8 +21725,8 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
 
   METHOD json_bound_paths.
 
-    DATA temp201 LIKE LINE OF mt_attri->*.
-    DATA lr_attri LIKE REF TO temp201.
+    DATA temp208 LIKE LINE OF mt_attri->*.
+    DATA lr_attri LIKE REF TO temp208.
     LOOP AT mt_attri->* REFERENCE INTO lr_attri "#EC CI_SORTSEQ
          WHERE bind = abap_true AND check_json = abap_true.
       INSERT lr_attri->name_client INTO TABLE result.
@@ -21174,13 +21762,13 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
     IF cs_fast-uuid IS INITIAL.
       cs_fast-uuid = z2ui5_cl_ui5_util_context=>uuid_get_c32( ).
     ENDIF.
-    DATA temp202 TYPE ty_s_fast.
-    CLEAR temp202.
-    temp202-token = |z2ui5-fast-{ cs_fast-uuid }-{ lines( cs_fast-t_token ) + 1 }|.
-    temp202-json = iv_json.
-    temp202-path = iv_path.
-    DATA ls_token LIKE temp202.
-    ls_token = temp202.
+    DATA temp209 TYPE ty_s_fast.
+    CLEAR temp209.
+    temp209-token = |z2ui5-fast-{ cs_fast-uuid }-{ lines( cs_fast-t_token ) + 1 }|.
+    temp209-json = iv_json.
+    temp209-path = iv_path.
+    DATA ls_token LIKE temp209.
+    ls_token = temp209.
     INSERT ls_token INTO TABLE cs_fast-t_token.
     io_result->set( iv_path = iv_path
                     iv_val  = ls_token-token ).
@@ -21201,10 +21789,10 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
     ASSIGN ir_ref->* TO <val>.
     " the scratch is the result's twin - the same mapping, the same
     " options - so every node is the one the result would have held
-    DATA temp203 TYPE REF TO z2ui5_if_ui5_ajs.
-    temp203 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-    DATA li_scratch LIKE temp203.
-    li_scratch = temp203.
+    DATA temp210 TYPE REF TO z2ui5_if_ui5_ajs.
+    temp210 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+    DATA li_scratch LIKE temp210.
+    li_scratch = temp210.
     li_scratch->set( iv_ignore_empty = abap_false
                      iv_path         = `/`
                      iv_val          = <val> ).
@@ -21265,9 +21853,9 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
                         CHANGING  ct_buffer = ct_buffer ).
         INSERT `}` INTO TABLE ct_buffer.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-string.
-        DATA temp204 LIKE LINE OF ct_buffer.
-        temp204 = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( is_node-value ) }"|.
-        INSERT temp204 INTO TABLE ct_buffer.
+        DATA temp211 LIKE LINE OF ct_buffer.
+        temp211 = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( is_node-value ) }"|.
+        INSERT temp211 INTO TABLE ct_buffer.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-null.
         INSERT `null` INTO TABLE ct_buffer.
       WHEN OTHERS.
@@ -21285,8 +21873,8 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
     DATA lt_member TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_t_ns_member.
     lt_member = json_ns_object_members( it_tree = it_tree
                                               iv_path = iv_path ).
-    DATA temp205 LIKE LINE OF lt_member.
-    DATA lr_member LIKE REF TO temp205.
+    DATA temp212 LIKE LINE OF lt_member.
+    DATA lr_member LIKE REF TO temp212.
     LOOP AT lt_member REFERENCE INTO lr_member.
       " the members are sorted by key and sub, so a namespace's members
       " follow each other and its object closes at the first other key
@@ -21299,18 +21887,18 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
       ENDIF.
       lv_first = abap_false.
       IF lr_member->sub IS INITIAL.
-        DATA temp206 LIKE LINE OF ct_buffer.
-        temp206 = |"{ lr_member->key }":|.
-        INSERT temp206 INTO TABLE ct_buffer.
+        DATA temp213 LIKE LINE OF ct_buffer.
+        temp213 = |"{ lr_member->key }":|.
+        INSERT temp213 INTO TABLE ct_buffer.
       ELSEIF lr_member->key = lv_group.
-        DATA temp207 LIKE LINE OF ct_buffer.
-        temp207 = |"{ lr_member->sub }":|.
-        INSERT temp207 INTO TABLE ct_buffer.
+        DATA temp214 LIKE LINE OF ct_buffer.
+        temp214 = |"{ lr_member->sub }":|.
+        INSERT temp214 INTO TABLE ct_buffer.
       ELSE.
         lv_group = lr_member->key.
-        DATA temp208 LIKE LINE OF ct_buffer.
-        temp208 = |"{ lr_member->key }":\{"{ lr_member->sub }":|.
-        INSERT temp208 INTO TABLE ct_buffer.
+        DATA temp215 LIKE LINE OF ct_buffer.
+        temp215 = |"{ lr_member->key }":\{"{ lr_member->sub }":|.
+        INSERT temp215 INTO TABLE ct_buffer.
       ENDIF.
       json_ns_node( EXPORTING it_tree   = it_tree
                               is_node   = lr_member->node
@@ -21361,8 +21949,8 @@ snapshot_refs_collect( EXPORTING ir_val   = temp196
     TYPES temp12 TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
 DATA lt_ns TYPE temp12.
 
-    DATA temp209 LIKE LINE OF ct_member.
-    DATA lr_member LIKE REF TO temp209.
+    DATA temp216 LIKE LINE OF ct_member.
+    DATA lr_member LIKE REF TO temp216.
     LOOP AT ct_member REFERENCE INTO lr_member WHERE sub IS NOT INITIAL. "#EC CI_SORTSEQ
       INSERT lr_member->key INTO TABLE lt_ns.
     ENDLOOP.
@@ -21392,8 +21980,8 @@ DATA lt_ns TYPE temp12.
     DATA lt_segment TYPE string_table.
     DATA lv_path    TYPE string.
 
-    DATA temp210 LIKE LINE OF cs_fast-t_token.
-    DATA lr_fast LIKE REF TO temp210.
+    DATA temp217 LIKE LINE OF cs_fast-t_token.
+    DATA lr_fast LIKE REF TO temp217.
     LOOP AT cs_fast-t_token REFERENCE INTO lr_fast.
       IF io_result->get_string( lr_fast->path ) <> lr_fast->token.
         lr_fast->lost = abap_true.
@@ -21599,29 +22187,29 @@ DATA lt_used  TYPE temp13.
           result = |"{ z2ui5_cl_ui5_util_context=>c_escape_json( result ) }"|.
         ENDIF.
       WHEN `D`.
-        DATA temp211 TYPE string.
+        DATA temp218 TYPE string.
         IF iv_cell IS INITIAL.
-          temp211 = `""`.
+          temp218 = `""`.
         ELSE.
-          temp211 = |"{ result(4) }-{ result+4(2) }-{ result+6(2) }"|.
+          temp218 = |"{ result(4) }-{ result+4(2) }-{ result+6(2) }"|.
         ENDIF.
-        result = temp211.
+        result = temp218.
       WHEN `T`.
-        DATA temp212 TYPE string.
+        DATA temp219 TYPE string.
         IF iv_cell IS INITIAL.
-          temp212 = `""`.
+          temp219 = `""`.
         ELSE.
-          temp212 = |"{ result(2) }:{ result+2(2) }:{ result+4(2) }"|.
+          temp219 = |"{ result(2) }:{ result+2(2) }:{ result+4(2) }"|.
         ENDIF.
-        result = temp212.
+        result = temp219.
       WHEN `B`.
-        DATA temp213 TYPE string.
+        DATA temp220 TYPE string.
         IF iv_cell IS NOT INITIAL.
-          temp213 = `true`.
+          temp220 = `true`.
         ELSE.
-          temp213 = `false`.
+          temp220 = `false`.
         ENDIF.
-        result = temp213.
+        result = temp220.
       WHEN `U`.
         " a packed field typed timestamp or timestampl: ajson's
         " format_timestamp / format_timestampl, an ISO instant in UTC -
@@ -21675,9 +22263,9 @@ DATA lt_used  TYPE temp13.
                             sub = `0` ).
     lv_digits = shift_right( val = lv_digits
                              sub = `0` ).
-    DATA temp29 TYPE xsdboolean.
-    temp29 = boolc( strlen( lv_digits ) > 15 ).
-    result = temp29.
+    DATA temp31 TYPE xsdboolean.
+    temp31 = boolc( strlen( lv_digits ) > 15 ).
+    result = temp31.
 
   ENDMETHOD.
 
@@ -21756,11 +22344,11 @@ DATA lt_used  TYPE temp13.
                                     sub = `/` ) >= 0.
             CONTINUE.
           ENDIF.
-          DATA temp214 TYPE REF TO data.
-GET REFERENCE OF <comp> INTO temp214.
+          DATA temp221 TYPE REF TO data.
+GET REFERENCE OF <comp> INTO temp221.
 json_quote_lossy( io_json = io_json
                             iv_path = |{ iv_path }/{ lv_member }|
-                            ir_ref  = temp214 ).
+                            ir_ref  = temp221 ).
         ENDLOOP.
 
       WHEN z2ui5_if_ui5_ajs_types=>node_type-array.
@@ -21776,11 +22364,11 @@ json_quote_lossy( io_json = io_json
         FIELD-SYMBOLS <row> TYPE ANY.
         LOOP AT <tab> ASSIGNING <row>.
           lv_index = lv_index + 1.
-          DATA temp215 TYPE REF TO data.
-GET REFERENCE OF <row> INTO temp215.
+          DATA temp222 TYPE REF TO data.
+GET REFERENCE OF <row> INTO temp222.
 json_quote_lossy( io_json = io_json
                             iv_path = |{ iv_path }/{ lv_index }|
-                            ir_ref  = temp215 ).
+                            ir_ref  = temp222 ).
         ENDLOOP.
 
     ENDCASE.
@@ -21789,8 +22377,8 @@ json_quote_lossy( io_json = io_json
 
   METHOD json_ns_members.
 
-    DATA temp216 LIKE LINE OF it_comp.
-    DATA lr_comp LIKE REF TO temp216.
+    DATA temp223 LIKE LINE OF it_comp.
+    DATA lr_comp LIKE REF TO temp223.
     LOOP AT it_comp REFERENCE INTO lr_comp.
       DATA ls_member TYPE z2ui5_cl_ui5_srv_mdl_out=>ty_s_ns_member.
       ls_member = ns_member( lr_comp->name ).
@@ -21810,8 +22398,8 @@ json_quote_lossy( io_json = io_json
     DATA lt_inner  TYPE string_table.
     DATA lv_group  TYPE string.
 
-    DATA temp217 LIKE LINE OF it_member.
-    DATA lr_member LIKE REF TO temp217.
+    DATA temp224 LIKE LINE OF it_member.
+    DATA lr_member LIKE REF TO temp224.
     LOOP AT it_member REFERENCE INTO lr_member.
       ASSIGN COMPONENT lr_member->name OF STRUCTURE is_row TO <cell>.
       IF sy-subrc <> 0.
@@ -21826,28 +22414,28 @@ json_quote_lossy( io_json = io_json
       " the members are sorted by key and sub, so a namespace's columns
       " follow each other and its object closes at the first other key
       IF lv_group IS NOT INITIAL AND lr_member->key <> lv_group.
-        DATA temp218 LIKE LINE OF lt_member.
-        temp218 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
+        DATA temp225 LIKE LINE OF lt_member.
+        temp225 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
 sep = `,` ) }\}|.
-        INSERT temp218 INTO TABLE lt_member.
+        INSERT temp225 INTO TABLE lt_member.
         CLEAR: lv_group, lt_inner.
       ENDIF.
       IF lr_member->sub IS INITIAL.
-        DATA temp219 LIKE LINE OF lt_member.
-        temp219 = |"{ lr_member->key }":{ lv_text }|.
-        INSERT temp219 INTO TABLE lt_member.
+        DATA temp226 LIKE LINE OF lt_member.
+        temp226 = |"{ lr_member->key }":{ lv_text }|.
+        INSERT temp226 INTO TABLE lt_member.
       ELSE.
         lv_group = lr_member->key.
-        DATA temp220 LIKE LINE OF lt_inner.
-        temp220 = |"{ lr_member->sub }":{ lv_text }|.
-        INSERT temp220 INTO TABLE lt_inner.
+        DATA temp227 LIKE LINE OF lt_inner.
+        temp227 = |"{ lr_member->sub }":{ lv_text }|.
+        INSERT temp227 INTO TABLE lt_inner.
       ENDIF.
     ENDLOOP.
     IF lv_group IS NOT INITIAL.
-      DATA temp221 LIKE LINE OF lt_member.
-      temp221 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
+      DATA temp228 LIKE LINE OF lt_member.
+      temp228 = |"{ lv_group }":\{{ concat_lines_of( table = lt_inner
 sep = `,` ) }\}|.
-      INSERT temp221 INTO TABLE lt_member.
+      INSERT temp228 INTO TABLE lt_member.
     ENDIF.
     result = |\{{ concat_lines_of( table = lt_member
                                    sep   = `,` ) }\}|.
@@ -21862,10 +22450,10 @@ sep = `,` ) }\}|.
     " app filled it, a card manifest loaded later
     " assigned first, not tested inline: a built-in in an IS INITIAL
     " operand does not compile after the 7.02 downport (#2664)
-    DATA temp222 TYPE string.
-    temp222 = iv_json.
+    DATA temp229 TYPE string.
+    temp229 = iv_json.
     DATA lv_json TYPE string.
-    lv_json = condense( temp222 ).
+    lv_json = condense( temp229 ).
     IF lv_json IS INITIAL.
       io_result->set_null( iv_path ).
       RETURN.
@@ -21902,9 +22490,9 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
       lv_func = z2ui5_if_ui5_types=>cs_ui5-event_backend_function.
     ENDIF.
 
-    DATA temp223 TYPE string.
-    temp223 = val.
-    result = |{ lv_func }({ lv_event_arg }['{ z2ui5_cl_ui5_util_context=>ui5_escape_handler_string( temp223 ) }'|.
+    DATA temp230 TYPE string.
+    temp230 = val.
+    result = |{ lv_func }({ lv_event_arg }['{ z2ui5_cl_ui5_util_context=>ui5_escape_handler_string( temp230 ) }'|.
 
     " The event array is ['NAME'] or ['NAME', { options }] - the name, and
     " behind it the flags of the wire as ONE object View1.eB reads by key:
@@ -21914,14 +22502,14 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     " with its own expression parser, as it does an object an app passes as
     " an argument (a map literal, in 1.71 as well).
     IF s_cnt-check_queue_last = abap_true OR s_cnt-check_no_busy = abap_true OR s_cnt-debounce_ms > 0.
-      DATA temp224 TYPE string.
+      DATA temp231 TYPE string.
       IF s_cnt-check_queue_last = abap_true.
-        temp224 = `queueLast:true`.
+        temp231 = `queueLast:true`.
       ELSE.
-        CLEAR temp224.
+        CLEAR temp231.
       ENDIF.
-      DATA lv_opt LIKE temp224.
-      lv_opt = temp224.
+      DATA lv_opt LIKE temp231.
+      lv_opt = temp231.
       IF s_cnt-check_no_busy = abap_true.
         IF lv_opt IS NOT INITIAL.
           lv_opt = |{ lv_opt },|.
@@ -21955,10 +22543,10 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
 
   METHOD map_client_event.
 
-    DATA temp225 TYPE string.
-    temp225 = val.
-    DATA lv_val LIKE temp225.
-    lv_val = temp225.
+    DATA temp232 TYPE string.
+    temp232 = val.
+    DATA lv_val LIKE temp232.
+    lv_val = temp232.
     DATA lt_arg LIKE t_arg.
     lt_arg = t_arg.
 
@@ -21977,18 +22565,18 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " are formatted as the one VIEW_SLOTS call here, so the frontend has
         " a single teardown path
         " rather than a second handler that happens to do the same thing.
-        DATA temp226 TYPE string_table.
-        CLEAR temp226.
-        INSERT z2ui5_if_ui5_types=>cs_slot_action-target INTO TABLE temp226.
-        INSERT z2ui5_if_ui5_types=>cs_slot_action-destroy INTO TABLE temp226.
+        DATA temp233 TYPE string_table.
+        CLEAR temp233.
+        INSERT z2ui5_if_ui5_types=>cs_slot_action-target INTO TABLE temp233.
+        INSERT z2ui5_if_ui5_types=>cs_slot_action-destroy INTO TABLE temp233.
         DATA temp12 TYPE string.
         IF lv_val = z2ui5_if_client=>cs_event-popup_close.
           temp12 = z2ui5_if_client=>cs_view-popup.
         ELSE.
           temp12 = z2ui5_if_client=>cs_view-popover.
         ENDIF.
-        INSERT temp12 INTO TABLE temp226.
-        lt_arg = temp226.
+        INSERT temp12 INTO TABLE temp233.
+        lt_arg = temp233.
         lv_val = z2ui5_if_client=>cs_event-control_global.
 
       WHEN z2ui5_if_client=>cs_event-control_by_id.
@@ -21997,16 +22585,16 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " args = id, view, method, ... . cs_view-main maps to the empty slot,
         " keeping the default where the id resolves across all open views
         " (resolveById); a concrete view scopes the lookup to that slot.
-        DATA temp228 TYPE string.
+        DATA temp235 TYPE string.
         IF view = z2ui5_if_client=>cs_view-main.
-          temp228 = ``.
+          temp235 = ``.
         ELSE.
           DATA temp13 TYPE string.
           temp13 = view.
-          temp228 = temp13.
+          temp235 = temp13.
         ENDIF.
-        DATA lv_view_slot LIKE temp228.
-        lv_view_slot = temp228.
+        DATA lv_view_slot LIKE temp235.
+        lv_view_slot = temp235.
         " an INSERT at index 2 into an EMPTY table is a no-op (sy-subrc 4)
         " and the view went missing from the wire; a wire without an id
         " keeps the empty id slot in front of the view instead
@@ -22022,15 +22610,15 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         " argument, so strip the braces here to a plain path ('/MT_TAB') that
         " get_t_arg then quotes. The slot is the follow_up_action view
         " parameter.
-        DATA temp229 TYPE string.
-        CLEAR temp229.
-        DATA temp230 TYPE string.
-        READ TABLE t_arg INTO temp230 INDEX 2.
+        DATA temp236 TYPE string.
+        CLEAR temp236.
+        DATA temp237 TYPE string.
+        READ TABLE t_arg INTO temp237 INDEX 2.
         IF sy-subrc = 0.
-          temp229 = temp230.
+          temp236 = temp237.
         ENDIF.
-        DATA lv_bind_path LIKE temp229.
-        lv_bind_path = temp229.
+        DATA lv_bind_path LIKE temp236.
+        lv_bind_path = temp236.
         lv_bind_path = replace( val  = lv_bind_path
                                 sub  = `{`
                                 with = ``
@@ -22047,11 +22635,11 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
           lv_bind_path = substring( val = lv_bind_path
                                     off = 1 ).
         ENDIF.
-        DATA temp231 TYPE string_table.
-        CLEAR temp231.
-        DATA temp14 LIKE LINE OF temp231.
+        DATA temp238 TYPE string_table.
+        CLEAR temp238.
+        DATA temp14 LIKE LINE OF temp238.
         temp14 = view.
-        INSERT temp14 INTO TABLE temp231.
+        INSERT temp14 INTO TABLE temp238.
         DATA temp15 TYPE string.
         CLEAR temp15.
         DATA temp16 TYPE string.
@@ -22059,9 +22647,9 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
         IF sy-subrc = 0.
           temp15 = temp16.
         ENDIF.
-        INSERT temp15 INTO TABLE temp231.
-        INSERT lv_bind_path INTO TABLE temp231.
-        lt_arg = temp231.
+        INSERT temp15 INTO TABLE temp238.
+        INSERT lv_bind_path INTO TABLE temp238.
+        lt_arg = temp238.
 
       WHEN OTHERS.
         " every other event travels as the app wrote it
@@ -22092,10 +22680,10 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     ls_event-t_arg = args_trim_trailing( ls_event-t_arg ).
 
     TRY.
-        DATA temp233 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp233 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_json LIKE temp233.
-        li_json = temp233.
+        DATA temp240 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp240 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_json LIKE temp240.
+        li_json = temp240.
         li_json->touch_array( `/` ).
         li_json->push( iv_path = `/`
                        iv_val  = ls_event-val ).
@@ -22141,15 +22729,15 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     DATA lv_index TYPE i.
     lv_index = lines( result ).
     WHILE lv_index > 0.
-      FIELD-SYMBOLS <temp234> LIKE LINE OF result.
-      DATA temp235 LIKE sy-tabix.
-      temp235 = sy-tabix.
-      READ TABLE result INDEX lv_index ASSIGNING <temp234>.
-      sy-tabix = temp235.
+      FIELD-SYMBOLS <temp241> LIKE LINE OF result.
+      DATA temp242 LIKE sy-tabix.
+      temp242 = sy-tabix.
+      READ TABLE result INDEX lv_index ASSIGNING <temp241>.
+      sy-tabix = temp242.
       IF sy-subrc <> 0.
         ASSERT 1 = 0.
       ENDIF.
-      IF <temp234> IS NOT INITIAL.
+      IF <temp241> IS NOT INITIAL.
         EXIT.
       ENDIF.
       DELETE result INDEX lv_index.
@@ -22163,9 +22751,9 @@ CLASS z2ui5_cl_ui5_srv_event IMPLEMENTATION.
     DATA lv_new TYPE string.
     " which empty arguments travel is args_trim_trailing's decision - what
     " is left here is an empty one BETWEEN filled ones, an empty literal
-    DATA temp236 TYPE string_table.
-    temp236 = args_trim_trailing( val ).
-    LOOP AT temp236 INTO lv_new.
+    DATA temp243 TYPE string_table.
+    temp243 = args_trim_trailing( val ).
+    LOOP AT temp243 INTO lv_new.
 
       IF lv_new IS INITIAL.
         result = |{ result }, ''|.
@@ -22256,10 +22844,10 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     " after a few hours), and every write path (one INSERT per roundtrip)
     " would pay for an index on TIMESTAMPL/UNAME on every click. Do not add
     " one, and do not "optimize" these statements around the missing index.
-    DATA temp237 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp237.
-    DATA ls_config LIKE temp237.
-    ls_config = temp237.
+    DATA temp244 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp244.
+    DATA ls_config LIKE temp244.
+    ls_config = temp244.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
 
     " z2ui5_cl_ui5_user_exit=>set_config_http_post clamps the expiry into
@@ -22291,17 +22879,17 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
     DATA lv_uname TYPE z2ui5_cl_ui5_util_context=>ty_s_sy-uname.
     lv_uname = z2ui5_cl_ui5_util_context=>sy_get( )-uname.
 
-    DATA temp238 TYPE ty_s_db.
-    CLEAR temp238.
-    temp238-id = draft-id.
-    temp238-id_prev = draft-id_prev.
-    temp238-id_prev_app = draft-id_prev_app.
-    temp238-id_prev_app_stack = draft-id_prev_app_stack.
-    temp238-uname = lv_uname.
-    temp238-timestampl = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
-    temp238-data = model_xml.
-    DATA ls_db LIKE temp238.
-    ls_db = temp238.
+    DATA temp245 TYPE ty_s_db.
+    CLEAR temp245.
+    temp245-id = draft-id.
+    temp245-id_prev = draft-id_prev.
+    temp245-id_prev_app = draft-id_prev_app.
+    temp245-id_prev_app_stack = draft-id_prev_app_stack.
+    temp245-uname = lv_uname.
+    temp245-timestampl = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
+    temp245-data = model_xml.
+    DATA ls_db LIKE temp245.
+    ls_db = temp245.
 
     " INSERT first; only a key that already exists asks who owns it. On an
     " event roundtrip the id is always a fresh uuid, so a SELECT before
@@ -22410,10 +22998,10 @@ CLASS z2ui5_cl_ui5_srv_draft IMPLEMENTATION.
 
     " existence is owner-scoped (see read( )): a draft owned by another user
     " counts as non-existent here.
-    DATA temp30 TYPE xsdboolean.
-    temp30 = boolc( sy-subrc = 0
+    DATA temp32 TYPE xsdboolean.
+    temp32 = boolc( sy-subrc = 0
 AND ls_row-uname = lv_uname ).
-    result = temp30.
+    result = temp32.
 
   ENDMETHOD.
 
@@ -22449,11 +23037,11 @@ AND ls_row-uname = lv_uname ).
     " what the walk passed is kept as well - a chain that a leave closed
     " into a circle (the caller resumes under its hop-time id) must not
     " lead back to a draft inside the window
-    DATA temp239 TYPE string_table.
-    CLEAR temp239.
-    INSERT draft-id INTO TABLE temp239.
-    DATA lt_seen LIKE temp239.
-    lt_seen = temp239.
+    DATA temp246 TYPE string_table.
+    CLEAR temp246.
+    INSERT draft-id INTO TABLE temp246.
+    DATA lt_seen LIKE temp246.
+    lt_seen = temp246.
 
     DATA lv_id LIKE draft-id_prev.
     lv_id = draft-id_prev.
@@ -22513,19 +23101,19 @@ AND ls_row-uname = lv_uname ).
       RETURN.
     ENDIF.
     " a handful of ids each - a sequential read is the cheap one here
-    DATA temp241 LIKE sy-subrc.
+    DATA temp248 LIKE sy-subrc.
     READ TABLE t_stop WITH KEY table_line = id TRANSPORTING NO FIELDS.
-    temp241 = sy-subrc.
-    DATA temp31 TYPE xsdboolean.
-    temp31 = boolc( temp241 = 0 ).
-    result = temp31. "#EC CI_SORTSEQ
+    temp248 = sy-subrc.
+    DATA temp33 TYPE xsdboolean.
+    temp33 = boolc( temp248 = 0 ).
+    result = temp33. "#EC CI_SORTSEQ
     IF result = abap_false.
-      DATA temp242 LIKE sy-subrc.
+      DATA temp249 LIKE sy-subrc.
       READ TABLE t_seen WITH KEY table_line = id TRANSPORTING NO FIELDS.
-      temp242 = sy-subrc.
-      DATA temp32 TYPE xsdboolean.
-      temp32 = boolc( temp242 = 0 ).
-      result = temp32. "#EC CI_SORTSEQ
+      temp249 = sy-subrc.
+      DATA temp34 TYPE xsdboolean.
+      temp34 = boolc( temp249 = 0 ).
+      result = temp34. "#EC CI_SORTSEQ
     ENDIF.
 
   ENDMETHOD.
@@ -22538,10 +23126,10 @@ AND ls_row-uname = lv_uname ).
     lv_now = z2ui5_cl_ui5_util_context=>time_get_timestampl( ).
 
     " owner-scoped like every read: another user's draft keeps its age
-    DATA temp243 TYPE string.
-    temp243 = id.
+    DATA temp250 TYPE string.
+    temp250 = id.
     UPDATE /z2ui5/t_99 SET timestampl = lv_now
-      WHERE id = temp243 AND uname = lv_uname.
+      WHERE id = temp250 AND uname = lv_uname.
     IF sy-subrc = 0.
       COMMIT WORK AND WAIT.
     ENDIF.
@@ -22745,11 +23333,11 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
     ENDIF.
 
     result = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( ir_ref ).
-    DATA temp244 TYPE z2ui5_cl_ui5_srv_bind=>ty_s_impl_name.
-    CLEAR temp244.
-    temp244-ref = ir_ref.
-    temp244-name = result.
-    INSERT temp244 INTO TABLE mt_impl_names.
+    DATA temp251 TYPE z2ui5_cl_ui5_srv_bind=>ty_s_impl_name.
+    CLEAR temp251.
+    temp251-ref = ir_ref.
+    temp251-name = result.
+    INSERT temp251 INTO TABLE mt_impl_names.
 
   ENDMETHOD.
 
@@ -22945,12 +23533,12 @@ CLASS z2ui5_cl_ui5_srv_bind IMPLEMENTATION.
     " options without a word, which the _bind( ) doc does not promise.
     " check_json stays with the cell
     " and has no effect there - a property of the table's rows, see the doc
-    DATA temp245 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
-    CLEAR temp245.
-    temp245-path_only = abap_true.
-    temp245-custom_filter = config-custom_filter.
+    DATA temp252 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
+    CLEAR temp252.
+    temp252-path_only = abap_true.
+    temp252-custom_filter = config-custom_filter.
     result = bind_attri( val    = config-tab
-                         config = temp245 ).
+                         config = temp252 ).
     ms_config = config.
 
     result = bind_tab_cell( iv_name = result
@@ -23500,10 +24088,10 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
             " one call into the exit's POST config: the monitor switch, the
             " draft cleanup and the error response read the same answer
             " (z2ui5_cl_ui5_user_exit=>config_http_post)
-            DATA temp246 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-            CLEAR temp246.
-            DATA ls_config_post LIKE temp246.
-            ls_config_post = temp246.
+            DATA temp253 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+            CLEAR temp253.
+            DATA ls_config_post LIKE temp253.
+            ls_config_post = temp253.
             z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
 
             IF check_csrf_rejected_request( ls_config_post ) = abap_true.
@@ -23638,14 +24226,14 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
 
     " prefer Origin (sent on every cross-origin POST and on same-origin
     " fetch), fall back to Referer when Origin is absent
-    DATA temp247 TYPE string.
+    DATA temp254 TYPE string.
     IF origin IS NOT INITIAL.
-      temp247 = origin.
+      temp254 = origin.
     ELSE.
-      temp247 = referer.
+      temp254 = referer.
     ENDIF.
-    DATA lv_source LIKE temp247.
-    lv_source = temp247.
+    DATA lv_source LIKE temp254.
+    lv_source = temp254.
 
     " lenient: nothing to compare -> allow (do not lock out proxies/old
     " clients that strip these headers); only an explicit mismatch is blocked
@@ -23653,9 +24241,9 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
       RETURN.
     ENDIF.
 
-    DATA temp33 TYPE xsdboolean.
-    temp33 = boolc( z2ui5_cl_ui5_util_context=>url_get_authority( lv_source ) <> z2ui5_cl_ui5_util_context=>url_get_authority( host ) ).
-    result = temp33.
+    DATA temp35 TYPE xsdboolean.
+    temp35 = boolc( z2ui5_cl_ui5_util_context=>url_get_authority( lv_source ) <> z2ui5_cl_ui5_util_context=>url_get_authority( host ) ).
+    result = temp35.
 
   ENDMETHOD.
 
@@ -23739,23 +24327,23 @@ MOVE-CORRESPONDING mo_server->get_req_info( ) TO ms_req.
     " revalidate the same way, each under its own tag - and so does a file
     " of the community controls (?z2ui5-bundle=cci), under the addon's
     DATA lv_bundle TYPE abap_bool.
-    DATA temp34 TYPE xsdboolean.
-    temp34 = boolc( ms_req-method = `GET`
+    DATA temp36 TYPE xsdboolean.
+    temp36 = boolc( ms_req-method = `GET`
 AND z2ui5_cl_ui5_http_get=>_is_bundle_request( ms_req-t_params ) = abap_true ).
-    lv_bundle = temp34.
+    lv_bundle = temp36.
     DATA lv_etag_get TYPE string.
     lv_etag_get = ``.
     IF ms_req-method = `GET` AND ( ms_res-status_code = 200 OR ms_res-status_code = 304 ).
-      DATA temp248 TYPE string.
+      DATA temp255 TYPE string.
       IF lv_bundle = abap_true AND z2ui5_cl_ui5_http_get=>_is_cci_request( ms_req-t_params ) = abap_true.
-        temp248 = z2ui5_cl_ui5_http_get=>_cci_etag( ms_req-t_params ).
+        temp255 = z2ui5_cl_ui5_http_get=>_cci_etag( ms_req-t_params ).
       ELSEIF lv_bundle = abap_true.
-        temp248 = z2ui5_cl_ui5_http_get=>_bundle_etag( iv_devtools = z2ui5_cl_ui5_http_get=>_is_devtools_request( ms_req-t_params )
+        temp255 = z2ui5_cl_ui5_http_get=>_bundle_etag( iv_devtools = z2ui5_cl_ui5_http_get=>_is_devtools_request( ms_req-t_params )
 iv_cc = z2ui5_cl_ui5_http_get=>_is_cc_request( ms_req-t_params ) ).
       ELSE.
-        temp248 = z2ui5_cl_ui5_http_get=>sv_get_etag.
+        temp255 = z2ui5_cl_ui5_http_get=>sv_get_etag.
       ENDIF.
-      lv_etag_get = temp248.
+      lv_etag_get = temp255.
     ENDIF.
     IF lv_etag_get IS NOT INITIAL AND ms_res-status_code = 200
         AND z2ui5_cl_ui5_util_context=>http_check_etag_match(
@@ -23780,20 +24368,20 @@ iv_cc = z2ui5_cl_ui5_http_get=>_is_cc_request( ms_req-t_params ) ).
     " (or one that raises, which costs its headers) dropped it from every
     " response, the 500 bodies with exception text included. It is never
     " wrong for any of these bodies; the exit's headers below still follow.
-    DATA temp249 TYPE string.
+    DATA temp256 TYPE string.
     IF ms_res-status_code >= 400.
-      temp249 = `text/plain; charset=UTF-8`.
+      temp256 = `text/plain; charset=UTF-8`.
     ELSEIF lv_bundle = abap_true AND z2ui5_cl_ui5_http_get=>_is_css_request( ms_req-t_params ) = abap_true.
-      temp249 = `text/css; charset=UTF-8`.
+      temp256 = `text/css; charset=UTF-8`.
     ELSEIF lv_bundle = abap_true.
-      temp249 = `application/javascript; charset=UTF-8`.
+      temp256 = `application/javascript; charset=UTF-8`.
     ELSEIF ms_req-method = `GET`.
-      temp249 = `text/html; charset=UTF-8`.
+      temp256 = `text/html; charset=UTF-8`.
     ELSE.
-      temp249 = `application/json; charset=UTF-8`.
+      temp256 = `application/json; charset=UTF-8`.
     ENDIF.
-    DATA lv_content_type LIKE temp249.
-    lv_content_type = temp249.
+    DATA lv_content_type LIKE temp256.
+    lv_content_type = temp256.
     mo_server->set_header_field( n = `content-type`
                                  v = lv_content_type ).
     mo_server->set_header_field( n = `X-Content-Type-Options`
@@ -23942,9 +24530,9 @@ iv_cc = z2ui5_cl_ui5_http_get=>_is_cc_request( ms_req-t_params ) ).
     " z2ui5_cl_ui5_handler->mv_session_sticky); the app switches the session
     " on again with set_session_stateful( ), which a stale flag would turn
     " into a no-op
-    DATA temp35 TYPE xsdboolean.
-    temp35 = boolc( so_sticky_handler IS BOUND ).
-    lo_post->mv_session_sticky = temp35.
+    DATA temp37 TYPE xsdboolean.
+    temp37 = boolc( so_sticky_handler IS BOUND ).
+    lo_post->mv_session_sticky = temp37.
     " ... and on ABAP Cloud there is none to switch on: the app is told so
     " through the handler and stays stateless (see
     " z2ui5_cl_ui5_handler->mv_session_stateless_only)
@@ -24072,10 +24660,10 @@ MOVE-CORRESPONDING lo_post->main( ) TO result.
     " The request's POST config, which the exit has usually answered
     " already (the CSRF gate) - then this is no call into customer code at
     " all. An exit that raised was not remembered and is asked again here.
-    DATA temp250 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp250.
-    DATA ls_config_post LIKE temp250.
-    ls_config_post = temp250.
+    DATA temp257 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp257.
+    DATA ls_config_post LIKE temp257.
+    ls_config_post = temp257.
     TRY.
         z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
       CATCH cx_root ##NO_HANDLER.
@@ -24147,14 +24735,14 @@ MOVE-CORRESPONDING lo_post->main( ) TO result.
 
     " a failure before the request was read (get_req_info) knows no method
     " yet - the line then says so instead of leaving a gap in its place
-    DATA temp251 TYPE string.
+    DATA temp258 TYPE string.
     IF method IS INITIAL.
-      temp251 = `an HTTP request`.
+      temp258 = `an HTTP request`.
     ELSE.
-      temp251 = |a { method } request|.
+      temp258 = |a { method } request|.
     ENDIF.
-    DATA lv_request LIKE temp251.
-    lv_request = temp251.
+    DATA lv_request LIKE temp258.
+    lv_request = temp258.
     result = |abap2UI5 { z2ui5_if_app=>version } - unhandled exception in { lv_request }| &&
              lv_nl && lv_nl && z2ui5_cx_ui5_util_error=>get_text_full( val ).
 
@@ -24350,8 +24938,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " name - letters, digits, `_ . - :`, not starting with a digit or one of
     " `. - :` (the XML name rule the view builder holds its names to) - and
     " a row whose name is not one is left out
-    DATA temp252 LIKE LINE OF t_add_config.
-    DATA lr_config LIKE REF TO temp252.
+    DATA temp259 LIKE LINE OF t_add_config.
+    DATA lr_config LIKE REF TO temp259.
     LOOP AT t_add_config REFERENCE INTO lr_config.
       DATA lv_name LIKE lr_config->n.
       lv_name = lr_config->n.
@@ -24456,8 +25044,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " nothing breaks without it - the component still loads sap.m when it
     " is created.
     " Attribute names are case-insensitive, hence to_lower.
-    DATA temp253 LIKE LINE OF t_add_config.
-    DATA lr_config LIKE REF TO temp253.
+    DATA temp260 LIKE LINE OF t_add_config.
+    DATA lr_config LIKE REF TO temp260.
     LOOP AT t_add_config REFERENCE INTO lr_config.
       DATA lv_name TYPE string.
       lv_name = to_lower( lr_config->n ).
@@ -24497,8 +25085,8 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
                          |{ strlen( ls_config-styles_css ) }:{ ls_config-styles_css }| &&
                          |{ strlen( lv_bundle_preload ) }:{ lv_bundle_preload }| &&
                          |{ strlen( lv_libs ) }:{ lv_libs }|.
-    DATA temp254 LIKE LINE OF ls_config-t_add_config.
-    DATA lr_config_key LIKE REF TO temp254.
+    DATA temp261 LIKE LINE OF ls_config-t_add_config.
+    DATA lr_config_key LIKE REF TO temp261.
     LOOP AT ls_config-t_add_config REFERENCE INTO lr_config_key.
       lv_cache_key = lv_cache_key &&
                      |{ strlen( lr_config_key->n ) }:{ lr_config_key->n }| &&
@@ -24668,36 +25256,36 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     " the name only - the parameter carries no value worth reading (the
     " names come lower-cased from url_param_get_tab); a handful of URL
     " parameters, read sequentially
-    DATA temp255 LIKE sy-subrc.
+    DATA temp262 LIKE sy-subrc.
     READ TABLE it_params WITH KEY n = c_bundle_param TRANSPORTING NO FIELDS.
-    temp255 = sy-subrc.
-    DATA temp36 TYPE xsdboolean.
-    temp36 = boolc( temp255 = 0 ).
-    result = temp36. "#EC CI_SORTSEQ
+    temp262 = sy-subrc.
+    DATA temp38 TYPE xsdboolean.
+    temp38 = boolc( temp262 = 0 ).
+    result = temp38. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
   METHOD _bundle_kind.
 
     " a handful of URL parameters, read sequentially
-    DATA temp256 LIKE sy-subrc.
+    DATA temp263 LIKE sy-subrc.
     READ TABLE it_params WITH KEY n = c_bundle_param TRANSPORTING NO FIELDS.
-    temp256 = sy-subrc.
-    IF NOT temp256 = 0. "#EC CI_SORTSEQ
+    temp263 = sy-subrc.
+    IF NOT temp263 = 0. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
-    DATA temp257 TYPE string_table.
-    CLEAR temp257.
-    INSERT c_bundle_devtools INTO TABLE temp257.
-    INSERT c_bundle_cc INTO TABLE temp257.
-    INSERT c_bundle_cci INTO TABLE temp257.
-    DATA lt_kind LIKE temp257.
-    lt_kind = temp257.
+    DATA temp264 TYPE string_table.
+    CLEAR temp264.
+    INSERT c_bundle_devtools INTO TABLE temp264.
+    INSERT c_bundle_cc INTO TABLE temp264.
+    INSERT c_bundle_cci INTO TABLE temp264.
+    DATA lt_kind LIKE temp264.
+    lt_kind = temp264.
     LOOP AT lt_kind INTO result.
-      DATA temp259 LIKE sy-subrc.
+      DATA temp266 LIKE sy-subrc.
       READ TABLE it_params WITH KEY n = c_bundle_param v = result TRANSPORTING NO FIELDS.
-      temp259 = sy-subrc.
-      IF temp259 = 0.         "#EC CI_SORTSEQ
+      temp266 = sy-subrc.
+      IF temp266 = 0.         "#EC CI_SORTSEQ
         RETURN.
       ENDIF.
     ENDLOOP.
@@ -24715,12 +25303,12 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
     DATA lv_kind TYPE string.
     lv_kind = _bundle_kind( it_params ).
     IF lv_kind = c_bundle_cc.
-      DATA temp260 LIKE sy-subrc.
+      DATA temp267 LIKE sy-subrc.
       READ TABLE it_params WITH KEY n = c_bundle_version v = z2ui5_cl_ui5f_preload=>cc_hash TRANSPORTING NO FIELDS.
-      temp260 = sy-subrc.
-      DATA temp37 TYPE xsdboolean.
-      temp37 = boolc( temp260 = 0 ).
-      result = temp37. "#EC CI_SORTSEQ
+      temp267 = sy-subrc.
+      DATA temp39 TYPE xsdboolean.
+      temp39 = boolc( temp267 = 0 ).
+      result = temp39. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
@@ -24732,35 +25320,35 @@ CLASS z2ui5_cl_ui5_http_get IMPLEMENTATION.
       DATA lv_cci_hash TYPE string.
       lv_cci_hash = _cci_call( iv_method = `HASH`
                                      iv_name   = _cci_name( it_params ) ).
-      DATA temp261 LIKE sy-subrc.
+      DATA temp268 LIKE sy-subrc.
       READ TABLE it_params WITH KEY n = c_bundle_version v = lv_cci_hash TRANSPORTING NO FIELDS.
-      temp261 = sy-subrc.
-      DATA temp38 TYPE xsdboolean.
-      temp38 = boolc( lv_cci_hash IS NOT INITIAL
-AND temp261 = 0 ).
-      result = temp38. "#EC CI_SORTSEQ
+      temp268 = sy-subrc.
+      DATA temp40 TYPE xsdboolean.
+      temp40 = boolc( lv_cci_hash IS NOT INITIAL
+AND temp268 = 0 ).
+      result = temp40. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
     " the one parameter with the one value - the hash is lower-case hex.
     " The frontend bundle only: the devtools bundle has no version to be
     " asked by, whatever else its URL carries
-    DATA temp262 LIKE sy-subrc.
+    DATA temp269 LIKE sy-subrc.
     READ TABLE it_params WITH KEY n = c_bundle_param v = z2ui5_cl_ui5f_preload=>build_hash TRANSPORTING NO FIELDS.
-    temp262 = sy-subrc.
-    DATA temp39 TYPE xsdboolean.
-    temp39 = boolc( lv_kind = c_bundle_param
-AND temp262 = 0 ).
-    result = temp39. "#EC CI_SORTSEQ
+    temp269 = sy-subrc.
+    DATA temp41 TYPE xsdboolean.
+    temp41 = boolc( lv_kind = c_bundle_param
+AND temp269 = 0 ).
+    result = temp41. "#EC CI_SORTSEQ
 
   ENDMETHOD.
 
   METHOD _is_devtools_request.
 
     " the one parameter with the one value - see c_bundle_devtools
-    DATA temp40 TYPE xsdboolean.
-    temp40 = boolc( _bundle_kind( it_params ) = c_bundle_devtools ).
-    result = temp40.
+    DATA temp42 TYPE xsdboolean.
+    temp42 = boolc( _bundle_kind( it_params ) = c_bundle_devtools ).
+    result = temp42.
 
   ENDMETHOD.
 
@@ -24768,9 +25356,9 @@ AND temp262 = 0 ).
 
     " the one parameter with the one value - see c_bundle_cc - on a
     " request that asks for no bundle ahead of it (_bundle_kind)
-    DATA temp41 TYPE xsdboolean.
-    temp41 = boolc( _bundle_kind( it_params ) = c_bundle_cc ).
-    result = temp41.
+    DATA temp43 TYPE xsdboolean.
+    temp43 = boolc( _bundle_kind( it_params ) = c_bundle_cc ).
+    result = temp43.
 
   ENDMETHOD.
 
@@ -24778,9 +25366,9 @@ AND temp262 = 0 ).
 
     " the one parameter with the one value - see c_bundle_cci - on a
     " request that asks for no bundle ahead of it (_bundle_kind)
-    DATA temp42 TYPE xsdboolean.
-    temp42 = boolc( _bundle_kind( it_params ) = c_bundle_cci ).
-    result = temp42.
+    DATA temp44 TYPE xsdboolean.
+    temp44 = boolc( _bundle_kind( it_params ) = c_bundle_cci ).
+    result = temp44.
 
   ENDMETHOD.
 
@@ -24800,9 +25388,9 @@ AND temp262 = 0 ).
       RETURN.
     ENDIF.
     lv_len = lv_len - 4.
-    DATA temp43 TYPE xsdboolean.
-    temp43 = boolc( lv_name+lv_len(4) = `.css` ).
-    result = temp43.
+    DATA temp45 TYPE xsdboolean.
+    temp45 = boolc( lv_name+lv_len(4) = `.css` ).
+    result = temp45.
 
   ENDMETHOD.
 
@@ -25007,10 +25595,10 @@ AND temp262 = 0 ).
     " not ask either (devtools/DevTools.js); this is the half that holds
     " when it has not heard of the switch yet. An exit that raises ends in
     " the 500 of _dispatch - closed, like every other reader of it.
-    DATA temp263 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp263.
-    DATA ls_config_post LIKE temp263.
-    ls_config_post = temp263.
+    DATA temp270 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp270.
+    DATA ls_config_post LIKE temp270.
+    ls_config_post = temp270.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config_post ).
     IF ls_config_post-check_hide_error_details = abap_true.
       result-body          = `Forbidden`.
@@ -25171,17 +25759,17 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
       lo_handler = mo_handler.
       lo_handler->mv_request_json = body.
     ELSE.
-      DATA temp264 TYPE string.
-      temp264 = body.
-      CREATE OBJECT lo_handler EXPORTING VAL = temp264.
+      DATA temp271 TYPE string.
+      temp271 = body.
+      CREATE OBJECT lo_handler EXPORTING VAL = temp271.
       " a stateless request starts in a new internal session: no container
       " of an earlier request is buffered there, the app comes back from
       " the draft store
       z2ui5_cl_ui5_app_cont=>db_load_buffer_clear( ).
     ENDIF.
-    DATA temp44 TYPE xsdboolean.
-    temp44 = boolc( mo_handler IS BOUND ).
-    lo_handler->mv_session_sticky = temp44.
+    DATA temp46 TYPE xsdboolean.
+    temp46 = boolc( mo_handler IS BOUND ).
+    lo_handler->mv_session_sticky = temp46.
     lo_handler->mo_app_start = app.
     mo_last = lo_handler.
 
@@ -25212,9 +25800,9 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
       RETURN.
     ENDIF.
     TRY.
-        DATA temp265 TYPE REF TO z2ui5_if_app.
-        temp265 ?= mo_last->mo_action->mo_app->mo_app.
-        result = temp265.
+        DATA temp272 TYPE REF TO z2ui5_if_app.
+        temp272 ?= mo_last->mo_action->mo_app->mo_app.
+        result = temp272.
       CATCH cx_root ##NO_HANDLER.
         " a request that failed before an app was there
     ENDTRY.
@@ -25222,17 +25810,17 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
   ENDMETHOD.
   METHOD check_sticky.
 
-    DATA temp45 TYPE xsdboolean.
-    temp45 = boolc( mo_handler IS BOUND ).
-    result = temp45.
+    DATA temp47 TYPE xsdboolean.
+    temp47 = boolc( mo_handler IS BOUND ).
+    result = temp47.
 
   ENDMETHOD.
   METHOD draft_check.
 
-    DATA temp266 TYPE string.
-    temp266 = id.
+    DATA temp273 TYPE string.
+    temp273 = id.
     DATA lv_id TYPE string.
-    lv_id = condense( temp266 ).
+    lv_id = condense( temp273 ).
     IF lv_id IS INITIAL.
       RETURN.
     ENDIF.
@@ -25241,12 +25829,19 @@ CLASS z2ui5_cl_ui5_headless IMPLEMENTATION.
   ENDMETHOD.
   METHOD draft_read.
 
-    DATA temp267 TYPE string.
-    temp267 = id.
+    " not from the buffer of the request before: the container that request
+    " loaded went on working for it and holds the state of the NEXT draft,
+    " while the buffer still names it by the id of this one
+    z2ui5_cl_ui5_app_cont=>db_load_buffer_clear( ).
+    DATA temp274 TYPE string.
+    temp274 = id.
     DATA lo_cont TYPE REF TO z2ui5_cl_ui5_app_cont.
-    lo_cont = z2ui5_cl_ui5_app_cont=>db_load( condense( temp267 ) ).
+    lo_cont = z2ui5_cl_ui5_app_cont=>db_load( condense( temp274 ) ).
     result-app   = z2ui5_cl_ui5_util_context=>rtti_get_classname_by_ref( lo_cont->mo_app ).
-    result-model = lo_cont->model_json_stringify( ).
+    " the model leaves here past the response's one escape of raw control
+    " characters (z2ui5_cl_ui5_handler): the fast path of a flat table
+    " writes a U+000C as it is, and a JSON parser refuses the whole model
+    result-model = z2ui5_cl_ui5_util_json_fl=>escape_controls( lo_cont->model_json_stringify( ) ).
 
   ENDMETHOD.
 
@@ -25321,23 +25916,23 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp268 TYPE REF TO z2ui5_if_ui5_ajs.
-    temp268 ?= z2ui5_cl_ui5_ajs=>parse( val ).
-    DATA lo_ajson LIKE temp268.
-    lo_ajson = temp268.
+    DATA temp275 TYPE REF TO z2ui5_if_ui5_ajs.
+    temp275 ?= z2ui5_cl_ui5_ajs=>parse( val ).
+    DATA lo_ajson LIKE temp275.
+    lo_ajson = temp275.
 
     " standalone requests arrive wrapped as { "value": <payload> } (see
     " bundle/webapp/core/Server.js), launchpad/gateway proxies may strip the
     " envelope - a keyed lookup detects it, slicing the whole tree only to
     " unwrap it would walk and copy every node of the request
-    DATA temp269 TYPE string.
+    DATA temp276 TYPE string.
     IF lo_ajson->exists( `/value` ) = abap_true.
-      temp269 = `/value`.
+      temp276 = `/value`.
     ELSE.
-      CLEAR temp269.
+      CLEAR temp276.
     ENDIF.
-    DATA lv_root LIKE temp269.
-    lv_root = temp269.
+    DATA lv_root LIKE temp276.
+    lv_root = temp276.
 
     " the whole view model is transported back under the MODEL container
     " (symmetric to the response); the frontend ships only the edited delta.
@@ -25559,9 +26154,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
           INSERT lo_front->slice( |/T_EVENT_ARG/{ lv_arg_index }| )->stringify( ) INTO TABLE result.
         WHEN z2ui5_if_ui5_ajs_types=>node_type-boolean.
           " the string a boolean node became on the to_abap path: X or empty
-          DATA temp270 LIKE LINE OF result.
-          temp270 = io_json->get_boolean( lv_arg_path ).
-          INSERT temp270 INTO TABLE result.
+          DATA temp277 LIKE LINE OF result.
+          temp277 = io_json->get_boolean( lv_arg_path ).
+          INSERT temp277 INTO TABLE result.
         WHEN OTHERS.
           INSERT io_json->get_string( lv_arg_path ) INTO TABLE result.
       ENDCASE.
@@ -25669,28 +26264,28 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     DATA lt_param TYPE z2ui5_cl_ui5_util_context=>ty_t_name_value.
     lt_param = z2ui5_cl_ui5_util_context=>url_param_get_tab( search ).
     DELETE lt_param WHERE n = `app_start`.
-    DATA temp271 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
-    CLEAR temp271.
-    temp271-n = `app_start`.
-    temp271-v = to_lower( classname ).
-    INSERT temp271 INTO TABLE lt_param.
+    DATA temp278 TYPE z2ui5_cl_ui5_util_context=>ty_s_name_value.
+    CLEAR temp278.
+    temp278-n = `app_start`.
+    temp278-v = to_lower( classname ).
+    INSERT temp278 INTO TABLE lt_param.
 
     " only the launchpad shell part of the hash survives into the link; the
     " raw location hash is this caller's input, so a bare intent counts as
     " shell (see hash_get_shell_part's parameter comment)
-    DATA temp272 TYPE string.
-    temp272 = hash.
+    DATA temp279 TYPE string.
+    temp279 = hash.
     DATA lv_shell TYPE string.
-    lv_shell = hash_get_shell_part( iv_hash             = temp272
+    lv_shell = hash_get_shell_part( iv_hash             = temp279
                                           check_bare_is_shell = abap_true ).
-    DATA temp273 TYPE string.
+    DATA temp280 TYPE string.
     IF lv_shell IS NOT INITIAL.
-      temp273 = |#{ lv_shell }|.
+      temp280 = |#{ lv_shell }|.
     ELSE.
-      CLEAR temp273.
+      CLEAR temp280.
     ENDIF.
-    DATA lv_hash LIKE temp273.
-    lv_hash = temp273.
+    DATA lv_hash LIKE temp280.
+    lv_hash = temp280.
 
     result = |{ origin }{ pathname }?| && z2ui5_cl_ui5_util_context=>url_param_create_url( lt_param ) && lv_hash.
 
@@ -25702,10 +26297,10 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " the shared upper-case mapping, not one built here: it is stateless,
         " and this method runs once per response - see
         " z2ui5_cl_ui5_util_json_fl, which holds the one instance
-        DATA temp274 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp274 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
-        DATA li_ajson_result LIKE temp274.
-        li_ajson_result = temp274.
+        DATA temp281 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp281 ?= z2ui5_cl_ui5_ajs=>create_empty( ii_custom_mapping = z2ui5_cl_ui5_util_json_fl=>mapper_upper( ) ).
+        DATA li_ajson_result LIKE temp281.
+        li_ajson_result = temp281.
 
         " Every field by name. The generic conversion of the structure wrote
         " its two references as well - "O_VIEWS":null,"O_NAV":null on every
@@ -25752,24 +26347,24 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
         " than carrying an empty object. Most round-trips are events that
         " change nothing bound, so this is the common case, and the frontend
         " reads a missing MODEL exactly as it read the empty one.
-        DATA temp275 TYPE string.
+        DATA temp282 TYPE string.
         IF val-model_cells IS NOT INITIAL.
-          temp275 = `,"CELLS":{` && val-model_cells && `}`.
+          temp282 = `,"CELLS":{` && val-model_cells && `}`.
         ELSE.
-          CLEAR temp275.
+          CLEAR temp282.
         ENDIF.
-        DATA lv_cells LIKE temp275.
-        lv_cells = temp275.
-        DATA temp276 TYPE string.
+        DATA lv_cells LIKE temp282.
+        lv_cells = temp282.
+        DATA temp283 TYPE string.
         IF ( val-model IS INITIAL OR val-model = `{}` ) AND lv_cells IS INITIAL.
-          temp276 = |\{"S_FRONT":{ lv_frontend }\}|.
+          temp283 = |\{"S_FRONT":{ lv_frontend }\}|.
         ELSEIF val-model_base IS NOT INITIAL.
-          temp276 = |\{"S_FRONT":{ lv_frontend },"MODEL_PATCH":\{| &&
+          temp283 = |\{"S_FRONT":{ lv_frontend },"MODEL_PATCH":\{| &&
 |"BASE_ID":"{ z2ui5_cl_ui5_util_context=>c_escape_json( val-model_base ) }","SET":{ val-model }{ lv_cells }\}\}|.
         ELSE.
-          temp276 = |\{"S_FRONT":{ lv_frontend },"MODEL":{ val-model }\}|.
+          temp283 = |\{"S_FRONT":{ lv_frontend },"MODEL":{ val-model }\}|.
         ENDIF.
-        result = temp276.
+        result = temp283.
 
         " the one door to the browser's JSON.parse: a raw U+0001 in a bound
         " value would make it refuse the whole response - see escape_controls
@@ -25969,11 +26564,11 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     DATA lv_app_start TYPE string.
     lv_app_start = z2ui5_cl_ui5_action=>app_start_safe( ms_request-s_control-app_start ).
 
-    DATA temp277 TYPE string.
+    DATA temp284 TYPE string.
     IF lv_app IS NOT INITIAL.
-      temp277 = | in app { lv_app }|.
+      temp284 = | in app { lv_app }|.
     ELSE.
-      CLEAR temp277.
+      CLEAR temp284.
     ENDIF.
     DATA temp19 TYPE string.
     IF mv_request_parsed = abap_false.
@@ -26002,7 +26597,7 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
       CLEAR temp2.
     ENDIF.
     result = |Request failed| &&
-             temp277 &&
+             temp284 &&
              temp19 &&
              temp4 &&
              temp1 &&
@@ -26078,9 +26673,9 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
     " Legacy JSON offers retain their explicit base and stale-base checks.
     IF ms_request-model_base IS INITIAL AND ( mv_model_patch = `cells` OR mv_model_patch = `roots` ).
       ms_request-model_base = ms_request-s_front-id.
-      DATA temp46 TYPE xsdboolean.
-      temp46 = boolc( mv_model_patch = `cells` ).
-      ms_request-cell_patch = temp46.
+      DATA temp48 TYPE xsdboolean.
+      temp48 = boolc( mv_model_patch = `cells` ).
+      ms_request-cell_patch = temp48.
     ENDIF.
     mv_request_parsed = abap_true.
 
@@ -26115,11 +26710,11 @@ CLASS z2ui5_cl_ui5_handler IMPLEMENTATION.
 
   METHOD launchpad_derive.
 
-    DATA temp47 TYPE xsdboolean.
-    temp47 = boolc( ms_request-s_front-search CS `scenario=LAUNCHPAD`
+    DATA temp49 TYPE xsdboolean.
+    temp49 = boolc( ms_request-s_front-search CS `scenario=LAUNCHPAD`
 OR ms_request-s_front-pathname CS `/ui2/flp`
 OR ms_request-s_front-pathname CS `test/flpSandbox` ).
-    ms_request-s_control-check_launchpad = temp47.
+    ms_request-s_control-check_launchpad = temp49.
 
   ENDMETHOD.
 
@@ -26238,8 +26833,8 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
     ENDIF.
 
     ajson->touch_array( path ).
-    DATA temp278 LIKE LINE OF t_action.
-    DATA lr_action LIKE REF TO temp278.
+    DATA temp285 LIKE LINE OF t_action.
+    DATA lr_action LIKE REF TO temp285.
     LOOP AT t_action REFERENCE INTO lr_action.
       ajson->push( iv_path = path
                    iv_val  = lr_action->o_json ).
@@ -26342,9 +26937,9 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
       " same roundtrip still wins
       IF lo_app->ms_timer_sent IS NOT INITIAL
           OR mo_action->ms_next-check_timer_end = abap_true.
-        DATA temp279 TYPE REF TO z2ui5_cl_ui5_frontend.
-        CREATE OBJECT temp279 TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
-        temp279->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
+        DATA temp286 TYPE REF TO z2ui5_cl_ui5_frontend.
+        CREATE OBJECT temp286 TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
+        temp286->queue_app_event( z2ui5_if_client=>cs_event-stop_timer ).
         DATA ls_stop TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
         FIELD-SYMBOLS <temp20> LIKE LINE OF mo_action->ms_next-s_action-t_custom.
         DATA temp21 LIKE sy-tabix.
@@ -26368,25 +26963,25 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
       RETURN.
     ENDIF.
 
-    DATA temp280 TYPE string_table.
-    CLEAR temp280.
-    INSERT lo_app->ms_timer-event INTO TABLE temp280.
-    DATA temp22 LIKE LINE OF temp280.
+    DATA temp287 TYPE string_table.
+    CLEAR temp287.
+    INSERT lo_app->ms_timer-event INTO TABLE temp287.
+    DATA temp22 LIKE LINE OF temp287.
     temp22 = |{ lo_app->ms_timer-delay_ms }|.
-    INSERT temp22 INTO TABLE temp280.
+    INSERT temp22 INTO TABLE temp287.
     DATA temp23 TYPE string.
     IF lo_app->ms_timer-no_busy = abap_true.
       temp23 = `X`.
     ELSE.
       CLEAR temp23.
     ENDIF.
-    INSERT temp23 INTO TABLE temp280.
-    INSERT `X` INTO TABLE temp280.
+    INSERT temp23 INTO TABLE temp287.
+    INSERT `X` INTO TABLE temp287.
     DATA temp24 TYPE REF TO z2ui5_cl_ui5_frontend.
     CREATE OBJECT temp24 TYPE z2ui5_cl_ui5_frontend EXPORTING ACTION = mo_action.
     temp24->queue_app_event(
         val   = z2ui5_if_client=>cs_event-start_timer
-        t_arg = temp280 ).
+        t_arg = temp287 ).
     lo_app->ms_timer_sent = lo_app->ms_timer.
 
   ENDMETHOD.
@@ -26420,9 +27015,9 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
     DATA temp25 LIKE sy-subrc.
     READ TABLE mo_action->ms_next-t_action_front WITH KEY method = z2ui5_if_ui5_types=>cs_slot_action-display TRANSPORTING NO FIELDS.
     temp25 = sy-subrc.
-    DATA temp48 TYPE xsdboolean.
-    temp48 = boolc( temp25 = 0 ).
-    lv_check_display = temp48. "#EC CI_SORTSEQ
+    DATA temp50 TYPE xsdboolean.
+    temp50 = boolc( temp25 = 0 ).
+    lv_check_display = temp50. "#EC CI_SORTSEQ
     IF lv_check_display = abap_true.
       lv_model = mo_action->mo_app->model_json_stringify( ).
     ELSEIF mv_model_before_taken = abap_true.
@@ -26478,10 +27073,10 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
     " the request's POST config - the exit has usually answered it already
     " (the CSRF gate), then this is no call into customer code. Read before
     " the response is built: check_hide_error_details travels with it
-    DATA temp282 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp282.
-    DATA ls_config LIKE temp282.
-    ls_config = temp282.
+    DATA temp289 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp289.
+    DATA ls_config LIKE temp289.
+    ls_config = temp289.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
 
     CLEAR ms_response.
@@ -26543,9 +27138,9 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
 
   METHOD main_end_save.
 
-    DATA temp283 LIKE sy-subrc.
+    DATA temp290 LIKE sy-subrc.
     READ TABLE mo_action->mo_app->mt_draft_keep WITH KEY table_line = mo_action->mo_app->ms_draft-id TRANSPORTING NO FIELDS.
-    temp283 = sy-subrc.
+    temp290 = sy-subrc.
     IF mv_draft_reused = abap_true.
       " nothing to write - but cleanup( ) counts a draft's age from its
       " write, and a poll that finds nothing new for longer than
@@ -26563,7 +27158,7 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
       mo_action->mo_app->db_save( ).
     ELSEIF mo_action->mo_app->mv_nav_mode = z2ui5_if_client=>cs_nav_mode-keep
         OR mo_action->mo_app->mv_app_state_active = abap_true
-        OR temp283 = 0. "#EC CI_SORTSEQ
+        OR temp290 = 0. "#EC CI_SORTSEQ
       " a sticky app whose route (KEEP) or app-state link carries this
       " draft id: the id is written into the URL and into copied links
       " either way, and without a saved draft every Back/Forward, reload or
@@ -26598,14 +27193,14 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
 
   METHOD main_process.
 
-    DATA temp284 TYPE REF TO z2ui5_if_client.
-    CREATE OBJECT temp284 TYPE z2ui5_cl_ui5_client EXPORTING ACTION = mo_action.
-    DATA li_client LIKE temp284.
-    li_client = temp284.
-    DATA temp285 TYPE REF TO z2ui5_if_app.
-    temp285 ?= mo_action->mo_app->mo_app.
-    DATA li_app LIKE temp285.
-    li_app = temp285.
+    DATA temp291 TYPE REF TO z2ui5_if_client.
+    CREATE OBJECT temp291 TYPE z2ui5_cl_ui5_client EXPORTING ACTION = mo_action.
+    DATA li_client LIKE temp291.
+    li_client = temp291.
+    DATA temp292 TYPE REF TO z2ui5_if_app.
+    temp292 ?= mo_action->mo_app->mo_app.
+    DATA li_app LIKE temp292.
+    li_app = temp292.
 
     " automatic model update: snapshot the bound values AFTER the incoming
     " client deltas were applied (factory_by_frontend) and BEFORE main( )
@@ -26782,9 +27377,9 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
     IF mv_request_parsed = abap_true.
       result-event          = context_info_cap( ms_request-s_front-event ).
       result-draft_id_prev  = context_info_cap( ms_request-s_front-id ).
-      DATA temp49 TYPE xsdboolean.
-      temp49 = boolc( ms_request-s_front-id IS INITIAL ).
-      result-check_start    = temp49.
+      DATA temp51 TYPE xsdboolean.
+      temp51 = boolc( ms_request-s_front-id IS INITIAL ).
+      result-check_start    = temp51.
       result-ms_client_prev = ms_request-s_front-ms_client_prev.
     ENDIF.
 
@@ -26828,14 +27423,14 @@ OR ms_request-s_front-pathname CS `test/flpSandbox` ).
     cs_roundtrip-ms_main = z2ui5_cl_ui5_util_context=>time_diff_milliseconds( time_from = ms_monitor_time-loaded
                                                                              time_to    = ms_monitor_time-render_start ).
 
-    DATA temp286 TYPE timestampl.
+    DATA temp293 TYPE timestampl.
     IF ms_monitor_time-render_end IS INITIAL.
-      temp286 = iv_now.
+      temp293 = iv_now.
     ELSE.
-      temp286 = ms_monitor_time-render_end.
+      temp293 = ms_monitor_time-render_end.
     ENDIF.
-    DATA lv_render_end LIKE temp286.
-    lv_render_end = temp286.
+    DATA lv_render_end LIKE temp293.
+    lv_render_end = temp293.
     cs_roundtrip-ms_render = z2ui5_cl_ui5_util_context=>time_diff_milliseconds( time_from = ms_monitor_time-render_start
                                                                                time_to    = lv_render_end ).
 
@@ -26855,8 +27450,8 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         result = z2ui5_cl_ui5_ajs=>create_empty( ).
         result->touch_array( `/` ).
         " REFERENCE INTO - an argument can be a whole view XML
-        DATA temp287 LIKE LINE OF t_arg.
-        DATA lr_arg LIKE REF TO temp287.
+        DATA temp294 LIKE LINE OF t_arg.
+        DATA lr_arg LIKE REF TO temp294.
         LOOP AT t_arg REFERENCE INTO lr_arg.
           result->push( iv_path = `/`
                         iv_val  = lr_arg->* ).
@@ -26876,10 +27471,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   ENDMETHOD.
   METHOD queue_app.
 
-    DATA temp288 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
-    CLEAR temp288.
-    temp288-o_json = build_global_call( t_arg = t_arg opt = opt ).
-    INSERT temp288
+    DATA temp295 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
+    CLEAR temp295.
+    temp295-o_json = build_global_call( t_arg = t_arg opt = opt ).
+    INSERT temp295
            INTO TABLE mo_action->ms_next-s_action-t_custom.
 
   ENDMETHOD.
@@ -26891,21 +27486,21 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     IF mo_srv_event IS NOT BOUND.
       CREATE OBJECT mo_srv_event.
     ENDIF.
-    DATA temp289 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
-    CLEAR temp289.
-    temp289-o_json = mo_srv_event->get_event_client_ajson( val = val view = view t_arg = t_arg ).
-    INSERT temp289
+    DATA temp296 TYPE z2ui5_if_ui5_types=>ty_s_queued_action.
+    CLEAR temp296.
+    temp296-o_json = mo_srv_event->get_event_client_ajson( val = val view = view t_arg = t_arg ).
+    INSERT temp296
            INTO TABLE mo_action->ms_next-s_action-t_custom.
 
   ENDMETHOD.
   METHOD slot_destroy.
 
     slot_reset( slot ).
-    DATA temp290 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
-    CLEAR temp290.
-    temp290-slot = slot.
-    temp290-method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
-    INSERT temp290
+    DATA temp297 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
+    CLEAR temp297.
+    temp297-slot = slot.
+    temp297-method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
+    INSERT temp297
            INTO TABLE mo_action->ms_next-t_action_front.
 
   ENDMETHOD.
@@ -26933,40 +27528,40 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         " model switch and page transition. An option the caller left alone
         " is absent, never sent as an empty value - so a frontend that knows
         " no transition reads a display exactly as before.
-        DATA temp291 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp291 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp291.
-        li_opt = temp291.
-        DATA temp292 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp292.
-        DATA temp293 LIKE LINE OF temp292.
-        temp293-name = `id`.
-        temp293-val = id.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `methodInsert`.
-        temp293-val = method_insert.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `methodDestroy`.
-        temp293-val = method_destroy.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `openById`.
-        temp293-val = open_by_id.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `switchDefaultModelPath`.
-        temp293-val = switch_default_model_path.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `switchDefaultModelAnnoUri`.
-        temp293-val = switch_default_model_anno_uri.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `transition`.
-        temp293-val = transition.
-        INSERT temp293 INTO TABLE temp292.
-        temp293-name = `appInstance`.
-        temp293-val = app_instance.
-        INSERT temp293 INTO TABLE temp292.
+        DATA temp298 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp298 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp298.
+        li_opt = temp298.
+        DATA temp299 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp299.
+        DATA temp300 LIKE LINE OF temp299.
+        temp300-name = `id`.
+        temp300-val = id.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `methodInsert`.
+        temp300-val = method_insert.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `methodDestroy`.
+        temp300-val = method_destroy.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `openById`.
+        temp300-val = open_by_id.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `switchDefaultModelPath`.
+        temp300-val = switch_default_model_path.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `switchDefaultModelAnnoUri`.
+        temp300-val = switch_default_model_anno_uri.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `transition`.
+        temp300-val = transition.
+        INSERT temp300 INTO TABLE temp299.
+        temp300-name = `appInstance`.
+        temp300-val = app_instance.
+        INSERT temp300 INTO TABLE temp299.
         set_opt_strings(
             json = li_opt
-            opt  = temp292 ).
+            opt  = temp299 ).
         set_opt_bool( json = li_opt
                       name = `transitionBack`
                       val  = transition_back ).
@@ -26974,13 +27569,13 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
                       name = `navBack`
                       val  = nav_back ).
 
-        DATA temp294 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
-        CLEAR temp294.
-        temp294-slot = slot.
-        temp294-method = z2ui5_if_ui5_types=>cs_slot_action-display.
-        temp294-xml = xml.
-        temp294-options = li_opt.
-        INSERT temp294
+        DATA temp301 TYPE z2ui5_if_ui5_types=>ty_s_system_action.
+        CLEAR temp301.
+        temp301-slot = slot.
+        temp301-method = z2ui5_if_ui5_types=>cs_slot_action-display.
+        temp301-xml = xml.
+        temp301-options = li_opt.
+        INSERT temp301
                INTO TABLE mo_action->ms_next-t_action_front.
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -27002,8 +27597,8 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     TRY.
         result = z2ui5_cl_ui5_ajs=>create_empty( ).
         " REFERENCE INTO - a row carries the whole view XML
-        DATA temp295 LIKE LINE OF mo_action->ms_next-t_action_front.
-        DATA lr_action LIKE REF TO temp295.
+        DATA temp302 LIKE LINE OF mo_action->ms_next-t_action_front.
+        DATA lr_action LIKE REF TO temp302.
         LOOP AT mo_action->ms_next-t_action_front REFERENCE INTO lr_action.
           IF lr_action->method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
             result->set_boolean( iv_path = |/{ lr_action->slot }/DESTROY|
@@ -27036,37 +27631,37 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     TRY.
         " only what is actually set travels - an absent option reads exactly
         " like the empty value it would otherwise carry
-        DATA temp296 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp296 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp296.
-        li_opt = temp296.
+        DATA temp303 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp303 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp303.
+        li_opt = temp303.
         set_opt_bool( json = li_opt
                       name = `checkNavAppCall`
                       val  = ls_nav-check_nav_app_call ).
-        DATA temp297 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp297.
-        DATA temp298 LIKE LINE OF temp297.
-        temp298-name = `setPushState`.
-        temp298-val = ls_nav-set_push_state.
-        INSERT temp298 INTO TABLE temp297.
-        temp298-name = `setHashReplace`.
-        temp298-val = ls_nav-hash_replace.
-        INSERT temp298 INTO TABLE temp297.
-        temp298-name = `setNavRouting`.
-        temp298-val = ls_nav-set_nav_routing.
-        INSERT temp298 INTO TABLE temp297.
-        temp298-name = `setHashEvent`.
-        temp298-val = ls_nav-set_hash_listener.
-        INSERT temp298 INTO TABLE temp297.
-        temp298-name = `navAppCallPrevApp`.
-        temp298-val = ls_nav-nav_app_call_prev_app.
-        INSERT temp298 INTO TABLE temp297.
-        temp298-name = `navAppCallPrevId`.
-        temp298-val = ls_nav-nav_app_call_prev_id.
-        INSERT temp298 INTO TABLE temp297.
+        DATA temp304 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp304.
+        DATA temp305 LIKE LINE OF temp304.
+        temp305-name = `setPushState`.
+        temp305-val = ls_nav-set_push_state.
+        INSERT temp305 INTO TABLE temp304.
+        temp305-name = `setHashReplace`.
+        temp305-val = ls_nav-hash_replace.
+        INSERT temp305 INTO TABLE temp304.
+        temp305-name = `setNavRouting`.
+        temp305-val = ls_nav-set_nav_routing.
+        INSERT temp305 INTO TABLE temp304.
+        temp305-name = `setHashEvent`.
+        temp305-val = ls_nav-set_hash_listener.
+        INSERT temp305 INTO TABLE temp304.
+        temp305-name = `navAppCallPrevApp`.
+        temp305-val = ls_nav-nav_app_call_prev_app.
+        INSERT temp305 INTO TABLE temp304.
+        temp305-name = `navAppCallPrevId`.
+        temp305-val = ls_nav-nav_app_call_prev_id.
+        INSERT temp305 INTO TABLE temp304.
         set_opt_strings(
             json = li_opt
-            opt  = temp297 ).
+            opt  = temp304 ).
 
         " no nav intent this roundtrip - no section, the frontend's own
         " per-response sync covers the plain case (it injects the id itself)
@@ -27086,10 +27681,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
   METHOD msg_toast.
 
     TRY.
-        DATA temp299 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp299 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp299.
-        li_opt = temp299.
+        DATA temp306 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp306 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp306.
+        li_opt = temp306.
 
         " Only what the app actually set travels. sap.m.MessageToast owns a
         " default for every option, and it applies its vertical lift ONLY
@@ -27109,14 +27704,14 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
 
         " sap.m.MessageToast is a global object, so the toast rides the
         " generic whitelisted global call
-        DATA temp300 TYPE string_table.
-        CLEAR temp300.
-        INSERT z2ui5_if_ui5_types=>cs_global_target-message_toast INTO TABLE temp300.
-        INSERT `show` INTO TABLE temp300.
-        DATA temp26 LIKE LINE OF temp300.
+        DATA temp307 TYPE string_table.
+        CLEAR temp307.
+        INSERT z2ui5_if_ui5_types=>cs_global_target-message_toast INTO TABLE temp307.
+        INSERT `show` INTO TABLE temp307.
+        DATA temp26 LIKE LINE OF temp307.
         temp26 = text.
-        INSERT temp26 INTO TABLE temp300.
-        queue_app( t_arg = temp300
+        INSERT temp26 INTO TABLE temp307.
+        queue_app( t_arg = temp307
                    opt   = li_opt ).
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -27140,10 +27735,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     ENDIF.
 
     TRY.
-        DATA temp302 TYPE REF TO z2ui5_if_ui5_ajs.
-        temp302 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
-        DATA li_opt LIKE temp302.
-        li_opt = temp302.
+        DATA temp309 TYPE REF TO z2ui5_if_ui5_ajs.
+        temp309 ?= z2ui5_cl_ui5_ajs=>create_empty( ).
+        DATA li_opt LIKE temp309.
+        li_opt = temp309.
 
         " only what the app actually set travels - every MessageBox method
         " carries its OWN defaults ( confirm's [OK, CANCEL], error's [CLOSE],
@@ -27155,33 +27750,33 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
         " option object of a CONTROL_GLOBAL MESSAGE_BOX call - which is the
         " very object built here, so both ways meet in showBox( ). The icon
         " is a parameter: an app decides it
-        DATA temp303 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
-        CLEAR temp303.
-        DATA temp304 LIKE LINE OF temp303.
-        temp304-name = `title`.
-        temp304-val = ls_msg-title.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `styleClass`.
-        temp304-val = styleclass.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `onClose`.
-        temp304-val = onclose.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `emphasizedAction`.
-        temp304-val = emphasizedaction.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `initialFocus`.
-        temp304-val = initialfocus.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `details`.
-        temp304-val = ls_msg-details.
-        INSERT temp304 INTO TABLE temp303.
-        temp304-name = `icon`.
-        temp304-val = icon.
-        INSERT temp304 INTO TABLE temp303.
+        DATA temp310 TYPE z2ui5_cl_ui5_frontend=>ty_t_opt.
+        CLEAR temp310.
+        DATA temp311 LIKE LINE OF temp310.
+        temp311-name = `title`.
+        temp311-val = ls_msg-title.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `styleClass`.
+        temp311-val = styleclass.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `onClose`.
+        temp311-val = onclose.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `emphasizedAction`.
+        temp311-val = emphasizedaction.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `initialFocus`.
+        temp311-val = initialfocus.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `details`.
+        temp311-val = ls_msg-details.
+        INSERT temp311 INTO TABLE temp310.
+        temp311-name = `icon`.
+        temp311-val = icon.
+        INSERT temp311 INTO TABLE temp310.
         set_opt_strings(
             json = li_opt
-            opt  = temp303 ).
+            opt  = temp310 ).
 
         IF actions IS NOT INITIAL.
           li_opt->set( iv_path = `/actions`
@@ -27190,12 +27785,12 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
 
         " sap.m.MessageBox is a global too - and its display methods are the
         " box types, so the type IS the method of the global call
-        DATA temp305 TYPE string_table.
-        CLEAR temp305.
-        INSERT z2ui5_if_ui5_types=>cs_global_target-message_box INTO TABLE temp305.
-        INSERT ls_msg-type INTO TABLE temp305.
-        INSERT ls_msg-text INTO TABLE temp305.
-        queue_app( t_arg = temp305
+        DATA temp312 TYPE string_table.
+        CLEAR temp312.
+        INSERT z2ui5_if_ui5_types=>cs_global_target-message_box INTO TABLE temp312.
+        INSERT ls_msg-type INTO TABLE temp312.
+        INSERT ls_msg-text INTO TABLE temp312.
+        queue_app( t_arg = temp312
                    opt   = li_opt ).
 
         DATA lx_json TYPE REF TO z2ui5_cx_ui5_ajs_error.
@@ -27237,10 +27832,10 @@ CLASS z2ui5_cl_ui5_frontend IMPLEMENTATION.
     " CX_SY_CONVERSION_OVERFLOW out of a method whose only CATCH is the
     " ajson one (check_int_digits)
     IF z2ui5_cl_ui5_util_context=>check_int_digits( val ) = abap_true.
-      DATA temp307 TYPE i.
-      temp307 = condense( val ).
+      DATA temp314 TYPE i.
+      temp314 = condense( val ).
       json->set_integer( iv_path = |/{ name }|
-                         iv_val  = temp307 ).
+                         iv_val  = temp314 ).
     ENDIF.
 
   ENDMETHOD.
@@ -27269,9 +27864,9 @@ CLASS kHGwlDlmCVWAOghTmJUTzVTfeceYnU IMPLEMENTATION.
       WHEN z2ui5_if_ui5_ajs_types=>node_type-number.
         result = z2ui5_cl_ui5_util_json_fl=>check_number_initial( is_node-value ).
       WHEN z2ui5_if_ui5_ajs_types=>node_type-boolean.
-        DATA temp50 TYPE xsdboolean.
-        temp50 = boolc( is_node-value = `false` ).
-        result = temp50.
+        DATA temp52 TYPE xsdboolean.
+        temp52 = boolc( is_node-value = `false` ).
+        result = temp52.
       WHEN OTHERS.
         " an initial timestamp / timestampl is no empty text but ajson's
         " zero instant (format_timestamp) - kept, it reached a
@@ -27284,10 +27879,10 @@ CLASS kHGwlDlmCVWAOghTmJUTzVTfeceYnU IMPLEMENTATION.
         IF is_node-value IS INITIAL.
           result = abap_true.
         ELSEIF strlen( is_node-value ) >= 20 AND is_node-value(11) = `0000-00-00T`.
-          DATA temp51 TYPE xsdboolean.
-          temp51 = boolc( find( val = is_node-value
+          DATA temp53 TYPE xsdboolean.
+          temp53 = boolc( find( val = is_node-value
 regex = `^0000-00-00T00:00:00(\.0+)?Z$` ) = 0 ).
-          result = temp51 ##REGEX_POSIX.
+          result = temp53 ##REGEX_POSIX.
         ENDIF.
     ENDCASE.
 
@@ -27324,15 +27919,15 @@ CLASS kHGwlDlmCVWAOghTmJUTLFtuYFSNEz IMPLEMENTATION.
 
     " everything below mirrors ajson's own lcl_empty_filter
     IF iv_visit = z2ui5_if_ui5_ajs_filter=>visit_type-value.
-      DATA temp52 TYPE xsdboolean.
-      temp52 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
-      rv_keep = temp52.
+      DATA temp54 TYPE xsdboolean.
+      temp54 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
+      rv_keep = temp54.
     ELSE.
       " children = 0 on open for initially empty nodes and on close for
       " fully filtered ones
-      DATA temp53 TYPE xsdboolean.
-      temp53 = boolc( is_node-children > 0 ).
-      rv_keep = temp53.
+      DATA temp55 TYPE xsdboolean.
+      temp55 = boolc( is_node-children > 0 ).
+      rv_keep = temp55.
     ENDIF.
 
   ENDMETHOD.
@@ -27368,14 +27963,14 @@ CLASS kHGwlDlmCVWAOghTmJUTQkrDHMKKiV IMPLEMENTATION.
 DATA lt_parts TYPE temp14.
         SPLIT lv_name AT `/` INTO TABLE lt_parts.
         DELETE lt_parts WHERE table_line IS INITIAL.
-        DATA temp308 TYPE string.
-        CLEAR temp308.
-        DATA temp309 TYPE string.
-        READ TABLE lt_parts INTO temp309 INDEX lines( lt_parts ).
+        DATA temp315 TYPE string.
+        CLEAR temp315.
+        DATA temp316 TYPE string.
+        READ TABLE lt_parts INTO temp316 INDEX lines( lt_parts ).
         IF sy-subrc = 0.
-          temp308 = temp309.
+          temp315 = temp316.
         ENDIF.
-        lv_name = temp308.
+        lv_name = temp315.
       ENDIF.
       IF lv_name IS NOT INITIAL.
         INSERT lv_name INTO TABLE mt_names.
@@ -27393,18 +27988,18 @@ DATA lt_parts TYPE temp14.
       RETURN.
     ENDIF.
 
-    DATA temp310 TYPE string.
-    temp310 = to_upper( is_node-name ).
+    DATA temp317 TYPE string.
+    temp317 = to_upper( is_node-name ).
     DATA temp27 LIKE sy-subrc.
-    READ TABLE mt_names WITH KEY table_line = temp310 TRANSPORTING NO FIELDS.
+    READ TABLE mt_names WITH KEY table_line = temp317 TRANSPORTING NO FIELDS.
     temp27 = sy-subrc.
     IF NOT temp27 = 0. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
 
-    DATA temp54 TYPE xsdboolean.
-    temp54 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
-    rv_keep = temp54.
+    DATA temp56 TYPE xsdboolean.
+    temp56 = boolc( kHGwlDlmCVWAOghTmJUTzVTfeceYnU=>check_initial( is_node ) = abap_false ).
+    rv_keep = temp56.
 
   ENDMETHOD.
 
@@ -27443,15 +28038,15 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp311 TYPE string.
-    CLEAR temp311.
-    DATA temp312 TYPE string.
-    READ TABLE t_arg INTO temp312 INDEX 1.
+    DATA temp318 TYPE string.
+    CLEAR temp318.
+    DATA temp319 TYPE string.
+    READ TABLE t_arg INTO temp319 INDEX 1.
     IF sy-subrc = 0.
-      temp311 = temp312.
+      temp318 = temp319.
     ENDIF.
-    DATA lv_arg LIKE temp311.
-    lv_arg = temp311.
+    DATA lv_arg LIKE temp318.
+    lv_arg = temp318.
 
     CASE val.
       WHEN z2ui5_if_client=>cs_event-hash_routing.
@@ -27491,13 +28086,13 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " travels as a single space - the app_state_set_active encoding. Not
         " remembered on the app: the registration dies with an app switch,
         " and an app asserts it in view_display( ), so every render carries it
-        DATA temp313 TYPE z2ui5_if_ui5_types=>ty_s_nav-set_hash_listener.
+        DATA temp320 TYPE z2ui5_if_ui5_types=>ty_s_nav-set_hash_listener.
         IF lv_arg IS INITIAL.
-          temp313 = ` `.
+          temp320 = ` `.
         ELSE.
-          temp313 = lv_arg.
+          temp320 = lv_arg.
         ENDIF.
-        mo_action->ms_next-s_nav-set_hash_listener = temp313.
+        mo_action->ms_next-s_nav-set_hash_listener = temp320.
         RETURN.
 
       WHEN z2ui5_if_client=>cs_event-app_state_set_active.
@@ -27508,11 +28103,11 @@ CLASS z2ui5_cl_ui5_client IMPLEMENTATION.
         " `false` before still means off
         DATA lv_flag TYPE string.
         lv_flag = to_upper( condense( lv_arg ) ).
-        DATA temp55 TYPE xsdboolean.
-        temp55 = boolc( lines( t_arg ) = 0
+        DATA temp57 TYPE xsdboolean.
+        temp57 = boolc( lines( t_arg ) = 0
 OR lv_flag = `X`
 OR lv_flag = `TRUE` ).
-        z2ui5_if_client~app_state_set_active( temp55 ).
+        z2ui5_if_client~app_state_set_active( temp57 ).
         RETURN.
 
       WHEN z2ui5_if_client=>cs_event-start_timer
@@ -27537,13 +28132,13 @@ OR lv_flag = `TRUE` ).
   METHOD z2ui5_if_client~check_on_event.
 
     IF val IS NOT INITIAL.
-      DATA temp56 TYPE xsdboolean.
-      temp56 = boolc( mo_action->ms_actual-event = val ).
-      result = temp56.
+      DATA temp58 TYPE xsdboolean.
+      temp58 = boolc( mo_action->ms_actual-event = val ).
+      result = temp58.
     ELSE.
-      DATA temp57 TYPE xsdboolean.
-      temp57 = boolc( mo_action->ms_actual-event IS NOT INITIAL ).
-      result = temp57.
+      DATA temp59 TYPE xsdboolean.
+      temp59 = boolc( mo_action->ms_actual-event IS NOT INITIAL ).
+      result = temp59.
     ENDIF.
 
   ENDMETHOD.
@@ -27562,12 +28157,12 @@ OR lv_flag = `TRUE` ).
     result-s_ui5 = mo_action->mo_handler->ms_request-s_front-s_ui5.
     result-r_event_data = mo_action->ms_actual-r_data.
     result-t_model_skipped = mo_action->ms_actual-t_model_skipped.
-    DATA temp58 TYPE xsdboolean.
-    temp58 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL ).
-    result-_s_nav-check_call = temp58.
-    DATA temp59 TYPE xsdboolean.
-    temp59 = boolc( mo_action->ms_next-o_app_leave IS NOT INITIAL ).
-    result-_s_nav-check_leave = temp59.
+    DATA temp60 TYPE xsdboolean.
+    temp60 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL ).
+    result-_s_nav-check_call = temp60.
+    DATA temp61 TYPE xsdboolean.
+    temp61 = boolc( mo_action->ms_next-o_app_leave IS NOT INITIAL ).
+    result-_s_nav-check_leave = temp61.
 
     " the slice/walk below runs at most ONCE per roundtrip: the component
     " data is part of the parsed request and cannot change until the next
@@ -27609,18 +28204,20 @@ OR lv_flag = `TRUE` ).
         " each parameter's first value (the FLP convention; further array
         " entries of a multi-value parameter are deliberately dropped). The
         " element's path is `/foo/` - the parameter name between two slashes,
-        " which the two shifts below strip off.
-        DATA temp314 LIKE LINE OF lo_params->mt_json_tree.
-        DATA lr_comp LIKE REF TO temp314.
+        " which the two shifts below strip off. AJSON writes a `/` INSIDE a
+        " name as a tab in the path (`/CWM/XCWMAT`, a namespaced field) - it
+        " is turned back, or the parameter is found under no name at all.
+        DATA temp321 LIKE LINE OF lo_params->mt_json_tree.
+        DATA lr_comp LIKE REF TO temp321.
         LOOP AT lo_params->mt_json_tree                 "#EC CI_SORTSEQ
              REFERENCE INTO lr_comp
              WHERE name = `1`.
 
-          DATA temp315 TYPE z2ui5_if_client=>ty_s_name_value.
-          CLEAR temp315.
-          temp315-n = shift_left( val = shift_right( val = lr_comp->path sub = `/` ) sub = `/` ).
-          temp315-v = lr_comp->value.
-          INSERT temp315 INTO TABLE mt_comp_params.
+          DATA temp322 TYPE z2ui5_if_client=>ty_s_name_value.
+          CLEAR temp322.
+          temp322-n = replace( val = shift_left( val = shift_right( val = lr_comp->path sub = `/` ) sub = `/` ) sub = z2ui5_cl_ui5_util_context=>cv_char_util_horizontal_tab with = `/` occ = 0 ).
+          temp322-v = lr_comp->value.
+          INSERT temp322 INTO TABLE mt_comp_params.
         ENDLOOP.
       CATCH cx_root ##NO_HANDLER.
     ENDTRY.
@@ -27651,8 +28248,8 @@ OR lv_flag = `TRUE` ).
     ENDIF.
 
     " 2. the launchpad startupParameters, under the tile's own spelling
-    DATA temp316 LIKE LINE OF ls_get-t_comp_params.
-    DATA lr_param LIKE REF TO temp316.
+    DATA temp323 LIKE LINE OF ls_get-t_comp_params.
+    DATA lr_param LIKE REF TO temp323.
     LOOP AT ls_get-t_comp_params REFERENCE INTO lr_param.
       IF z2ui5_cl_ui5_util_context=>c_trim_lower( lr_param->n ) = lv_name
           AND lr_param->v IS NOT INITIAL.
@@ -27680,14 +28277,14 @@ OR lv_flag = `TRUE` ).
   ENDMETHOD.
   METHOD z2ui5_if_client~get_event_arg.
 
-    DATA temp317 TYPE string.
-    CLEAR temp317.
-    DATA temp318 TYPE string.
-    READ TABLE mo_action->ms_actual-t_event_arg INTO temp318 INDEX v.
+    DATA temp324 TYPE string.
+    CLEAR temp324.
+    DATA temp325 TYPE string.
+    READ TABLE mo_action->ms_actual-t_event_arg INTO temp325 INDEX v.
     IF sy-subrc = 0.
-      temp317 = temp318.
+      temp324 = temp325.
     ENDIF.
-    result = temp317.
+    result = temp324.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~get_app.
@@ -27701,9 +28298,9 @@ OR lv_flag = `TRUE` ).
     ELSE.
       DATA lo_app TYPE REF TO z2ui5_cl_ui5_app_cont.
       lo_app = z2ui5_cl_ui5_app_cont=>db_load( id ).
-      DATA temp319 TYPE REF TO z2ui5_if_app.
-      temp319 ?= lo_app->mo_app.
-      result = temp319.
+      DATA temp326 TYPE REF TO z2ui5_if_app.
+      temp326 ?= lo_app->mo_app.
+      result = temp326.
     ENDIF.
 
   ENDMETHOD.
@@ -27913,16 +28510,16 @@ OR lv_flag = `TRUE` ).
     ENDIF.
 
     " val and tab take the data or a data reference to it - see val_as_data_ref
-    DATA temp320 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
-    CLEAR temp320.
-    temp320-path_only = path.
-    temp320-custom_filter = li_filter.
-    temp320-tab = val_as_data_ref( tab ).
-    temp320-tab_index = tab_index.
-    temp320-switch_default_model = switch_default_model.
-    temp320-check_json = json.
+    DATA temp327 TYPE z2ui5_if_ui5_types=>ty_s_bind_config.
+    CLEAR temp327.
+    temp327-path_only = path.
+    temp327-custom_filter = li_filter.
+    temp327-tab = val_as_data_ref( tab ).
+    temp327-tab_index = tab_index.
+    temp327-switch_default_model = switch_default_model.
+    temp327-check_json = json.
     result = mo_srv_bind->main( val    = val_as_data_ref( val )
-                                config = temp320 ).
+                                config = temp327 ).
 
   ENDMETHOD.
   METHOD val_as_data_ref.
@@ -27963,9 +28560,9 @@ OR lv_flag = `TRUE` ).
     DATA lt_arg LIKE t_arg.
     lt_arg = t_arg.
     IF arg IS SUPPLIED.
-      DATA temp321 LIKE LINE OF lt_arg.
-      temp321 = arg.
-      INSERT temp321 INTO TABLE lt_arg.
+      DATA temp328 LIKE LINE OF lt_arg.
+      temp328 = arg.
+      INSERT temp328 INTO TABLE lt_arg.
     ENDIF.
 
     result = mo_srv_event->get_event( val   = val
@@ -27997,14 +28594,14 @@ OR lv_flag = `TRUE` ).
     " mv_app_state_active stays for what KEEP routing alone does not do: the
     " chain of an app-state app is not pruned (z2ui5_cl_ui5_app_cont=>db_save),
     " because every URL it handed out names a draft a bookmark may hold
-    DATA temp322 TYPE string.
+    DATA temp329 TYPE string.
     IF val = abap_true.
-      temp322 = z2ui5_if_client=>cs_nav_mode-keep.
+      temp329 = z2ui5_if_client=>cs_nav_mode-keep.
     ELSE.
-      temp322 = z2ui5_if_client=>cs_nav_mode-default.
+      temp329 = z2ui5_if_client=>cs_nav_mode-default.
     ENDIF.
-    DATA lv_mode LIKE temp322.
-    lv_mode = temp322.
+    DATA lv_mode LIKE temp329.
+    lv_mode = temp329.
     mo_action->ms_next-s_nav-set_nav_routing = lv_mode.
     mo_action->mo_app->mv_nav_mode           = lv_mode.
     mo_action->mo_app->mv_app_state_active   = val.
@@ -28045,13 +28642,13 @@ OR lv_flag = `TRUE` ).
                          iv_hash             = lr_front->hash
                          check_bare_is_shell = abap_true ).
 
-    DATA temp323 TYPE string.
+    DATA temp330 TYPE string.
     IF lv_shell IS INITIAL.
-      temp323 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#/{ lv_state }|.
+      temp330 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#/{ lv_state }|.
     ELSE.
-      temp323 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#{ lv_shell }&/{ lv_state }|.
+      temp330 = |{ lr_front->origin }{ lr_front->pathname }{ lr_front->search }#{ lv_shell }&/{ lv_state }|.
     ENDIF.
-    result = temp323.
+    result = temp330.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~set_session_stateful.
@@ -28071,13 +28668,13 @@ OR lv_flag = `TRUE` ).
     " no early return on the container's own flag: after a hop the called
     " app runs in a fresh container whose flag is down even in a stateful
     " session, and its switch-off was ignored - the session stayed pinned
-    DATA temp324 TYPE z2ui5_if_ui5_types=>ty_s_http_res-s_stateful-active.
+    DATA temp331 TYPE z2ui5_if_ui5_types=>ty_s_http_res-s_stateful-active.
     IF val = abap_true.
-      temp324 = 1.
+      temp331 = 1.
     ELSE.
-      temp324 = 0.
+      temp331 = 0.
     ENDIF.
-    mo_action->ms_next-s_stateful-active = temp324.
+    mo_action->ms_next-s_stateful-active = temp331.
     mo_action->mo_app->mv_check_sticky = val.
 
     " switched says "the state at the END of this roundtrip differs from the
@@ -28091,23 +28688,23 @@ OR lv_flag = `TRUE` ).
     " switching on in the same roundtrip toggle back to abap_false - the
     " session would never go stateful, B would still be marked sticky, its
     " draft never saved, and the next click a NO_DRAFT_ENTRY 500
-    DATA temp60 TYPE xsdboolean.
-    temp60 = boolc( val <> mo_action->mv_check_sticky_start ).
-    mo_action->ms_next-s_stateful-switched = temp60.
+    DATA temp62 TYPE xsdboolean.
+    temp62 = boolc( val <> mo_action->mv_check_sticky_start ).
+    mo_action->ms_next-s_stateful-switched = temp62.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_app_prev_stack.
 
-    DATA temp61 TYPE xsdboolean.
-    temp61 = boolc( mo_action->mo_app->ms_draft-id_prev_app_stack IS NOT INITIAL ).
-    result = temp61.
+    DATA temp63 TYPE xsdboolean.
+    temp63 = boolc( mo_action->mo_app->ms_draft-id_prev_app_stack IS NOT INITIAL ).
+    result = temp63.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_on_init.
 
-    DATA temp62 TYPE xsdboolean.
-    temp62 = boolc( mo_action->mo_app->mv_check_initialized = abap_false ).
-    result = temp62.
+    DATA temp64 TYPE xsdboolean.
+    temp64 = boolc( mo_action->mo_app->mv_check_initialized = abap_false ).
+    result = temp64.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~check_on_navigated.
@@ -28124,10 +28721,10 @@ OR lv_flag = `TRUE` ).
 
     " the same two references get( )-_s_nav reads, asked without building
     " the whole ty_s_get around them
-    DATA temp63 TYPE xsdboolean.
-    temp63 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL
+    DATA temp65 TYPE xsdboolean.
+    temp65 = boolc( mo_action->ms_next-o_app_call IS NOT INITIAL
 OR mo_action->ms_next-o_app_leave IS NOT INITIAL ).
-    result = temp63.
+    result = temp65.
 
   ENDMETHOD.
   METHOD z2ui5_if_client~get_nav_tag.
@@ -28180,9 +28777,9 @@ OR mo_action->ms_next-o_app_leave IS NOT INITIAL ).
   ENDMETHOD.
   METHOD get_if_app.
 
-    DATA temp325 TYPE REF TO z2ui5_if_app.
-    temp325 ?= mo_action->mo_app->mo_app.
-    result = temp325.
+    DATA temp332 TYPE REF TO z2ui5_if_app.
+    temp332 ?= mo_action->mo_app->mo_app.
+    result = temp332.
 
   ENDMETHOD.
 
@@ -28428,13 +29025,13 @@ CLASS z2ui5_cl_ui5_app_start IMPLEMENTATION.
     " the proposal can be typed over or completed
     DATA lv_end TYPE string.
     lv_end = |{ strlen( ms_home-classname ) }|.
-    DATA temp326 TYPE string_table.
-    CLEAR temp326.
-    INSERT c_id_input INTO TABLE temp326.
-    INSERT lv_end INTO TABLE temp326.
-    INSERT lv_end INTO TABLE temp326.
+    DATA temp333 TYPE string_table.
+    CLEAR temp333.
+    INSERT c_id_input INTO TABLE temp333.
+    INSERT lv_end INTO TABLE temp333.
+    INSERT lv_end INTO TABLE temp333.
     client->follow_up_action( val   = client->cs_event-set_focus
-                              t_arg = temp326 ).
+                              t_arg = temp333 ).
 
   ENDMETHOD.
 
@@ -29016,10 +29613,10 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD db_load.
 
-    DATA temp328 TYPE string.
-    temp328 = id.
-    DATA lv_id LIKE temp328.
-    lv_id = temp328.
+    DATA temp335 TYPE string.
+    temp335 = id.
+    DATA lv_id LIKE temp335.
+    lv_id = temp335.
 
     DATA lr_buf TYPE REF TO z2ui5_cl_ui5_app_cont=>ty_s_buffer.
     READ TABLE mt_buffer REFERENCE INTO lr_buf WITH TABLE KEY id = lv_id.
@@ -29035,18 +29632,18 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " next ones right after
     DATA ls_draft LIKE result->ms_draft.
     ls_draft = result->ms_draft.
-    DATA temp329 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
-    CREATE OBJECT temp329 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
-    temp329->main_attri_db_load( ).
+    DATA temp336 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
+    CREATE OBJECT temp336 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
+    temp336->main_attri_db_load( ).
 
-    DATA temp330 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
-    CLEAR temp330.
-    temp330-id = lv_id.
-    temp330-app = result.
-    temp330-data = ls_db-data.
-    temp330-timestampl = ls_db-timestampl.
-    temp330-s_draft = ls_draft.
-    INSERT temp330 INTO TABLE mt_buffer.
+    DATA temp337 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
+    CLEAR temp337.
+    temp337-id = lv_id.
+    temp337-app = result.
+    temp337-data = ls_db-data.
+    temp337-timestampl = ls_db-timestampl.
+    temp337-s_draft = ls_draft.
+    INSERT temp337 INTO TABLE mt_buffer.
 
   ENDMETHOD.
 
@@ -29083,9 +29680,9 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " LIVE app instance the stack is navigating to, not against the one the
     " draft deserialized into.
     result->mo_app = app.
-    DATA temp331 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
-    CREATE OBJECT temp331 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
-    temp331->main_attri_db_load( ).
+    DATA temp338 TYPE REF TO z2ui5_cl_ui5_srv_model_db.
+    CREATE OBJECT temp338 TYPE z2ui5_cl_ui5_srv_model_db EXPORTING MODEL = result->create_model( ).
+    temp338->main_attri_db_load( ).
 
     " Publish the container in the per-request buffer so a later db_load( ) of
     " the same draft id hands back THIS object instead of parsing the draft a
@@ -29102,11 +29699,11 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     " parsing the draft again. A plain INSERT would fail on the unique key
     " with sy-subrc 4, silently, and the stale container would stay
     DELETE TABLE mt_buffer WITH TABLE KEY id = app->id_draft.
-    DATA temp332 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
-    CLEAR temp332.
-    temp332-id = app->id_draft.
-    temp332-app = result.
-    INSERT temp332 INTO TABLE mt_buffer.
+    DATA temp339 TYPE z2ui5_cl_ui5_app_cont=>ty_s_buffer.
+    CLEAR temp339.
+    temp339-id = app->id_draft.
+    temp339-app = result.
+    INSERT temp339 INTO TABLE mt_buffer.
 
   ENDMETHOD.
 
@@ -29116,9 +29713,9 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA temp333 TYPE REF TO z2ui5_if_app.
-    temp333 ?= mo_app.
-    temp333->id_draft = ms_draft-id.
+    DATA temp340 TYPE REF TO z2ui5_if_app.
+    temp340 ?= mo_app.
+    temp340->id_draft = ms_draft-id.
 
   ENDMETHOD.
 
@@ -29143,10 +29740,10 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
     IF mv_app_state_active = abap_true.
       RETURN.
     ENDIF.
-    DATA temp334 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
-    CLEAR temp334.
-    DATA ls_config LIKE temp334.
-    ls_config = temp334.
+    DATA temp341 TYPE z2ui5_if_ui5_exit=>ty_s_http_config_post.
+    CLEAR temp341.
+    DATA ls_config LIKE temp341.
+    ls_config = temp341.
     z2ui5_cl_ui5_user_exit=>config_http_post( CHANGING cs_config = ls_config ).
     IF ls_config-draft_keep_per_chain <= 0.
       RETURN.
@@ -29162,10 +29759,10 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD db_load_buffered.
 
-    DATA temp335 TYPE string.
-    temp335 = id.
-    DATA lv_id LIKE temp335.
-    lv_id = temp335.
+    DATA temp342 TYPE string.
+    temp342 = id.
+    DATA lv_id LIKE temp342.
+    lv_id = temp342.
     READ TABLE mt_buffer INTO result WITH TABLE KEY id = lv_id.
     IF sy-subrc <> 0.
       CLEAR result.
@@ -29211,16 +29808,16 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD draft_keep.
 
-    DATA temp336 TYPE string.
-    temp336 = id.
-    DATA lv_id LIKE temp336.
-    lv_id = temp336.
-    DATA temp337 LIKE sy-subrc.
+    DATA temp343 TYPE string.
+    temp343 = id.
+    DATA lv_id LIKE temp343.
+    lv_id = temp343.
+    DATA temp344 LIKE sy-subrc.
     IF NOT ( lv_id IS INITIAL ).
       READ TABLE mt_draft_keep WITH KEY table_line = lv_id TRANSPORTING NO FIELDS.
-      temp337 = sy-subrc.
+      temp344 = sy-subrc.
     ENDIF.
-    IF lv_id IS INITIAL OR temp337 = 0. "#EC CI_SORTSEQ
+    IF lv_id IS INITIAL OR temp344 = 0. "#EC CI_SORTSEQ
       RETURN.
     ENDIF.
     INSERT lv_id INTO TABLE mt_draft_keep.
@@ -29234,9 +29831,9 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
     DATA lo_model TYPE REF TO z2ui5_cl_ui5_srv_model.
     lo_model = create_model( ).
-    DATA temp338 TYPE REF TO z2ui5_cl_ui5_srv_model_in.
-    CREATE OBJECT temp338 TYPE z2ui5_cl_ui5_srv_model_in EXPORTING MODEL = lo_model.
-    temp338->main_json_to_attri( model     = io_model
+    DATA temp345 TYPE REF TO z2ui5_cl_ui5_srv_model_in.
+    CREATE OBJECT temp345 TYPE z2ui5_cl_ui5_srv_model_in EXPORTING MODEL = lo_model.
+    temp345->main_json_to_attri( model     = io_model
                                                                    iv_prefix = iv_path ).
     result = lo_model->mt_skipped.
     " a delta that moved a row: the client's array has the old order, and
@@ -29286,25 +29883,25 @@ CLASS z2ui5_cl_ui5_app_cont IMPLEMENTATION.
 
   METHOD model_json_stringify.
 
-    DATA temp339 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp339 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp339->main_json_stringify( ).
+    DATA temp346 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp346 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp346->main_json_stringify( ).
 
   ENDMETHOD.
 
   METHOD model_snapshot.
 
-    DATA temp340 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp340 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp340->main_snapshot( ).
+    DATA temp347 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp347 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp347->main_snapshot( ).
 
   ENDMETHOD.
 
   METHOD model_snapshot_changed.
 
-    DATA temp341 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
-    CREATE OBJECT temp341 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
-    result = temp341->main_snapshot_changed( snapshot ).
+    DATA temp348 TYPE REF TO z2ui5_cl_ui5_srv_mdl_out.
+    CREATE OBJECT temp348 TYPE z2ui5_cl_ui5_srv_mdl_out EXPORTING MODEL = create_model( ).
+    result = temp348->main_snapshot_changed( snapshot ).
 
   ENDMETHOD.
 
@@ -29373,21 +29970,21 @@ DATA lt_map  TYPE temp15.
     DATA lv_seq TYPE i VALUE 0.
     DATA ls_tok LIKE LINE OF lt_tok.
     LOOP AT lt_tok INTO ls_tok.
-      DATA temp342 LIKE sy-subrc.
-      DATA temp343 LIKE sy-subrc.
-      temp343 = sy-subrc.
+      DATA temp349 LIKE sy-subrc.
+      DATA temp350 LIKE sy-subrc.
+      temp350 = sy-subrc.
       READ TABLE lt_refs WITH KEY id = ls_tok-id TRANSPORTING NO FIELDS.
-      temp342 = sy-subrc.
-      sy-subrc = temp343.
+      temp349 = sy-subrc.
+      sy-subrc = temp350.
       DATA temp28 LIKE sy-subrc.
       DATA temp29 LIKE sy-subrc.
-      IF temp342 = 0.
+      IF temp349 = 0.
         temp29 = sy-subrc.
         READ TABLE lt_defs WITH KEY id = ls_tok-id TRANSPORTING NO FIELDS.
         temp28 = sy-subrc.
         sy-subrc = temp29.
       ENDIF.
-      IF NOT (     temp342 = 0
+      IF NOT (     temp349 = 0
                AND temp28 = 0 ). "#EC CI_SORTSEQ
         CONTINUE.
       ENDIF.
@@ -29395,11 +29992,11 @@ DATA lt_map  TYPE temp15.
       READ TABLE lt_map REFERENCE INTO lr_map WITH TABLE KEY orig = ls_tok-id.
       IF sy-subrc <> 0.
         lv_seq = lv_seq + 1.
-        DATA temp344 TYPE ty_s_map.
-        CLEAR temp344.
-        temp344-orig = ls_tok-id.
-        temp344-norm = |{ ls_tok-id(1) }{ lv_seq }|.
-        INSERT temp344
+        DATA temp351 TYPE ty_s_map.
+        CLEAR temp351.
+        temp351-orig = ls_tok-id.
+        temp351-norm = |{ ls_tok-id(1) }{ lv_seq }|.
+        INSERT temp351
                INTO TABLE lt_map REFERENCE INTO lr_map.
       ENDIF.
       IF ls_tok-off > lv_pos.
@@ -29438,16 +30035,16 @@ DATA lt_map  TYPE temp15.
                                      iv_start      = lv_start
                                      iv_allow_open = iv_allow_open ).
       IF lv_val IS NOT INITIAL.
-        DATA temp345 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_tok.
-        CLEAR temp345.
-        temp345-off = lv_start.
-        temp345-len = strlen( lv_val ).
-        temp345-id = lv_val.
-        INSERT temp345 INTO TABLE ct_tok.
-        DATA temp346 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_id.
-        CLEAR temp346.
-        temp346-id = lv_val.
-        INSERT temp346 INTO TABLE ct_ids.
+        DATA temp352 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_tok.
+        CLEAR temp352.
+        temp352-off = lv_start.
+        temp352-len = strlen( lv_val ).
+        temp352-id = lv_val.
+        INSERT temp352 INTO TABLE ct_tok.
+        DATA temp353 TYPE z2ui5_cl_ui5_app_cont=>ty_s_heap_id.
+        CLEAR temp353.
+        temp353-id = lv_val.
+        INSERT temp353 INTO TABLE ct_ids.
       ENDIF.
     ENDLOOP.
 
@@ -32508,16 +33105,36 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " the request's start state is the session's - see factory_first_start
     result->mv_check_sticky_start        = mo_handler->mv_session_sticky.
 
-    DATA temp347 TYPE REF TO z2ui5_if_app.
-    temp347 ?= result->mo_app->mo_app.
-    temp347->id_draft = result->mo_app->ms_draft-id.
+    DATA temp354 TYPE REF TO z2ui5_if_app.
+    temp354 ?= result->mo_app->mo_app.
+    temp354->id_draft = result->mo_app->ms_draft-id.
+
+  ENDMETHOD.
+
+  METHOD nav_intent_carry.
+
+    result = ms_next-s_nav.
+
+    " not the explicit routing-mode request: that one belongs to the app that
+    " queued it. main_end recomputes the mode to send from the CALLED app's
+    " mv_nav_mode (check_on_navigated forces the re-send), so a caller that
+    " set its own mode in the same roundtrip as the hop must not leak it into
+    " the called app's response
+    CLEAR result-set_nav_routing.
+
+    " nor the hash listener: it names an event of the app that queued it and
+    " dies with the app switch (z2ui5_if_client, hash_attach_changed). The
+    " frontend drops the leaving app's listener before it reads the NAV
+    " section (View1), so a carried one was registered again - for the app
+    " navigated to
+    CLEAR result-set_hash_listener.
 
   ENDMETHOD.
 
   METHOD messages_queued.
 
-    DATA temp348 LIKE LINE OF ms_next-s_action-t_custom.
-    DATA lr_action LIKE REF TO temp348.
+    DATA temp355 LIKE LINE OF ms_next-s_action-t_custom.
+    DATA lr_action LIKE REF TO temp355.
     LOOP AT ms_next-s_action-t_custom REFERENCE INTO lr_action.
       TRY.
           " ["MESSAGE_TOAST","show",...] as the client's own methods queue
@@ -32573,9 +33190,9 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
   METHOD check_sticky_at_end.
 
     IF ms_next-s_stateful-switched = abap_true.
-      DATA temp64 TYPE xsdboolean.
-      temp64 = boolc( ms_next-s_stateful-active = 1 ).
-      result = temp64.
+      DATA temp66 TYPE xsdboolean.
+      temp66 = boolc( ms_next-s_stateful-active = 1 ).
+      result = temp66.
       RETURN.
     ENDIF.
     result = mo_handler->mv_session_sticky.
@@ -32591,10 +33208,10 @@ CLASS z2ui5_cl_ui5_action IMPLEMENTATION.
     " unless that app declares one of its own (check_timer_end, carried
     " across every hop of the request)
     DATA lv_timer_end TYPE abap_bool.
-    DATA temp65 TYPE xsdboolean.
-    temp65 = boolc( ms_next-check_timer_end = abap_true
+    DATA temp67 TYPE xsdboolean.
+    temp67 = boolc( ms_next-check_timer_end = abap_true
 OR mo_app->ms_timer_sent IS NOT INITIAL ).
-    lv_timer_end = temp65.
+    lv_timer_end = temp67.
     CLEAR mo_app->ms_timer_sent.
 
     mo_app->db_save( ).
@@ -32608,10 +33225,10 @@ OR mo_app->ms_timer_sent IS NOT INITIAL ).
     " itself the instance IS the caller's, and the save writes the caller's
     " id back onto it
     DATA lv_on_stack TYPE abap_bool.
-    DATA temp66 TYPE xsdboolean.
-    temp66 = boolc( check_call = abap_true AND val->id_draft IS NOT INITIAL
+    DATA temp68 TYPE xsdboolean.
+    temp68 = boolc( check_call = abap_true AND val->id_draft IS NOT INITIAL
 AND check_draft_on_stack( val->id_draft ) = abap_true ).
-    lv_on_stack = temp66.
+    lv_on_stack = temp68.
     IF lv_on_stack = abap_true.
       CLEAR val->id_draft.
     ENDIF.
@@ -32672,8 +33289,17 @@ AND check_draft_on_stack( val->id_draft ) = abap_true ).
 
     " routing is inherited by the app being navigated to, unless it already
     " chose a mode of its own - so enabling it once in the entry app is enough
-    " for the whole app stack (see z2ui5_cl_ui5_app_cont->mv_nav_mode)
-    IF result->mo_app->mv_nav_mode IS INITIAL.
+    " for the whole app stack (see z2ui5_cl_ui5_app_cont->mv_nav_mode).
+    " Forward only: a call, or a leave to an instance that has no draft and
+    " takes the leaving app's place. An app RETURNED to comes back with the
+    " mode its own draft holds - an initial one means it never asked, and the
+    " hop switches routing off for it (z2ui5_cl_ui5_handler=>main_end_nav).
+    " Inherited on the way back as well, a plain caller took the KEEP of the
+    " routed app it had called, kept that app's draft route in the address
+    " bar, saved the mode with its draft and handed it on with every later
+    " nav_app_call( )
+    IF result->mo_app->mv_nav_mode IS INITIAL
+        AND ( check_call = abap_true OR result->mv_stack_loaded = abap_false ).
       result->mo_app->mv_nav_mode = mo_app->mv_nav_mode.
     ENDIF.
 
@@ -32690,13 +33316,7 @@ AND check_draft_on_stack( val->id_draft ) = abap_true ).
     " belongs to the app being navigated to, and the nav_app_call_prev_*
     " guard ( only the FIRST hop of a request records the caller ) can only
     " hold if the earlier hop's value is still here.
-    result->ms_next-s_nav      = ms_next-s_nav.
-    " ... except the explicit routing-mode request: that one belongs to the
-    " app that queued it. main_end recomputes the mode to send from the
-    " CALLED app's mv_nav_mode (check_on_navigated forces the re-send), so a
-    " caller that set its own mode in the same roundtrip as the hop must not
-    " leak it into the called app's response
-    CLEAR result->ms_next-s_nav-set_nav_routing.
+    result->ms_next-s_nav      = nav_intent_carry( ).
     result->ms_next-s_stateful = ms_next-s_stateful.
     result->mv_check_sticky_start = mv_check_sticky_start.
     result->ms_next-check_timer_end = lv_timer_end.
@@ -32712,10 +33332,10 @@ AND check_draft_on_stack( val->id_draft ) = abap_true ).
     " check_on_init( ) is true once per INSTANCE (z2ui5_if_client), and the
     " fresh container started with the latch down - the init block ran
     " again and reset the app's data and the user's input
-    DATA temp67 TYPE xsdboolean.
-    temp67 = boolc( result->mo_app->mv_check_initialized = abap_true
+    DATA temp69 TYPE xsdboolean.
+    temp69 = boolc( result->mo_app->mv_check_initialized = abap_true
 OR lv_on_stack = abap_true ).
-    result->mo_app->mv_check_initialized = temp67.
+    result->mo_app->mv_check_initialized = temp69.
 
     " ... unless the app asked to keep its MESSAGES (nav_app_call/
     " nav_app_leave with keep_messages): a "Saved." toast or an error box
@@ -32740,13 +33360,13 @@ OR lv_on_stack = abap_true ).
     " view of its own (a popup-as-app). Its DISPLAYS do not: they describe
     " the screen being replaced. The called app's own displays still win
     " over a carried destroy through slot_reset( ).
-    DATA temp349 TYPE z2ui5_if_ui5_types=>ty_t_system_action.
-    CLEAR temp349.
+    DATA temp356 TYPE z2ui5_if_ui5_types=>ty_t_system_action.
+    CLEAR temp356.
     DATA ls_front LIKE LINE OF ms_next-t_action_front.
     LOOP AT ms_next-t_action_front INTO ls_front WHERE method = z2ui5_if_ui5_types=>cs_slot_action-destroy.
-      INSERT ls_front INTO TABLE temp349.
+      INSERT ls_front INTO TABLE temp356.
     ENDLOOP.
-    result->ms_next-t_action_front = temp349.
+    result->ms_next-t_action_front = temp356.
 
     " The two standalone slots (POPUP/POPOVER) die on every app switch - they
     " live OUTSIDE the MAIN control tree, so they do not fall with the page
